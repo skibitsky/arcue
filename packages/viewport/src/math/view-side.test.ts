@@ -1,7 +1,15 @@
 import type { CameraAnchor, Vec3 } from "@arcue/scene";
 import { describe, expect, it } from "vitest";
-import type { ViewSide } from "./view-side";
-import { cameraSide, oppositeCamera, orbitCamera, sideCamera, toggleProjection } from "./view-side";
+import type { SideAxis, ViewSide } from "./view-side";
+import {
+  angledCamera,
+  cameraSide,
+  oppositeCamera,
+  orbitCamera,
+  sideAxes,
+  sideCamera,
+  toggleProjection,
+} from "./view-side";
 
 const free: CameraAnchor = { position: [3, 2, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
 
@@ -97,5 +105,59 @@ describe("toggleProjection", () => {
     expect(orthographic).toEqual({ ...free, projection: "orthographic" });
     expect(toggleProjection(orthographic)).toEqual(free);
     expect("projection" in toggleProjection(orthographic)).toBe(false);
+  });
+});
+
+describe("the angled view", () => {
+  it("looks from in front, to the side and above, in perspective, at the same target and distance", () => {
+    const camera = angledCamera(sideCamera(free, "top"));
+    expect(direction(camera)).toEqual(direction({ ...free, position: [-0.42, 1.3, 0.86] }));
+    expect(camera.target).toEqual(free.target);
+    expect(distance(camera)).toBeCloseTo(distance(free), 9);
+    expect(camera.projection).toBeUndefined();
+    expect(cameraSide(camera)).toBeNull();
+  });
+
+  it("looks from the direction of another camera, at its own target and distance", () => {
+    const top = sideCamera({ ...free, target: [1, 1, 1] }, "top");
+    const camera = angledCamera(top, free);
+    expect(direction(camera)).toEqual(direction(free));
+    expect(camera.target).toEqual([1, 1, 1]);
+    expect(distance(camera)).toBeCloseTo(distance(top), 9);
+    expect(camera.projection).toBeUndefined();
+  });
+});
+
+describe("the axis gizmo", () => {
+  function axes(camera: CameraAnchor): Record<ViewSide, Omit<SideAxis, "side">> {
+    const round = (value: number) => Math.round(value * 1e4) / 1e4 + 0;
+    return Object.fromEntries(
+      sideAxes(camera).map(({ side, x, y, depth }) => [side, { x: round(x), y: round(y), depth: round(depth) }]),
+    ) as Record<ViewSide, Omit<SideAxis, "side">>;
+  }
+
+  it("shows the right side to the right and the top up from the front, with the front toward the camera", () => {
+    const shown = axes(sideCamera(free, "front"));
+    expect(shown.right).toEqual({ x: 1, y: 0, depth: 0 });
+    expect(shown.left).toEqual({ x: -1, y: 0, depth: 0 });
+    expect(shown.top).toEqual({ x: 0, y: -1, depth: 0 });
+    expect(shown.front).toEqual({ x: 0, y: 0, depth: 1 });
+    expect(shown.back).toEqual({ x: 0, y: 0, depth: -1 });
+  });
+
+  it("shows the back up on screen from the top", () => {
+    const shown = axes(sideCamera(free, "top"));
+    expect(shown.back).toEqual({ x: 0, y: -1, depth: 0 });
+    expect(shown.right).toEqual({ x: 1, y: 0, depth: 0 });
+    expect(shown.top.depth).toBe(1);
+  });
+
+  it("turns with the camera, and survives a camera whose up is its view direction", () => {
+    const shown = axes(sideCamera(free, "right"));
+    expect(shown.back).toEqual({ x: 1, y: 0, depth: 0 });
+    const straightDown = axes({ position: [0, 5, 0], target: [0, 0, 0], up: [0, 1, 0], fov: 30 });
+    expect(straightDown.right).toEqual({ x: 1, y: 0, depth: 0 });
+    expect(straightDown.back).toMatchObject({ x: 0, y: -1 });
+    expect(straightDown.top.depth).toBe(1);
   });
 });

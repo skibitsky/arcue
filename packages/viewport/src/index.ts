@@ -1,8 +1,8 @@
 import { ThreeViewport } from "./three-viewport";
 import type { CreateViewport } from "./viewport";
 
-export type { ViewSide } from "./math/view-side";
-export { cameraSide, oppositeCamera, sideCamera, toggleProjection } from "./math/view-side";
+export type { SideAxis, ViewSide } from "./math/view-side";
+export { angledCamera, cameraSide, oppositeCamera, sideAxes, sideCamera, toggleProjection } from "./math/view-side";
 export type {
   CommentOverlay,
   CreateViewport,

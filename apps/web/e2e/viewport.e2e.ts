@@ -149,6 +149,21 @@ test("the canvas renders the model and orbiting changes the view", async ({ page
   await expect.poll(async () => difference(page, before, await canvas.screenshot())).toBeGreaterThan(0.02);
 });
 
+test("the axis gizmo looks from a side in orthographic, and Alt+G goes back to the free view", async ({ page }) => {
+  const canvas = await openWalk(page);
+  const gizmo = page.getByRole("group", { name: "View orientation" });
+  const center = gizmo.getByRole("button", { name: "Orthographic" });
+  const before = await canvas.screenshot();
+  await gizmo.getByRole("button", { name: "Top" }).click();
+  await expect(gizmo.getByRole("button", { name: "Top" })).toHaveCount(0);
+  await expect(center).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => difference(page, before, await canvas.screenshot())).toBeGreaterThan(0.02);
+
+  await page.keyboard.press("Alt+G");
+  await expect(center).toHaveAttribute("aria-pressed", "false");
+  await expect(gizmo.getByRole("button", { name: "Top" })).toBeVisible();
+});
+
 test("playing a clip advances the thin red playhead", async ({ page }) => {
   await openWalk(page);
   const head = page.locator(".tl-head");

@@ -2,11 +2,11 @@ import type { CameraAnchor, Vec3 } from "@arcue/scene";
 import { MathUtils, MOUSE, OrthographicCamera, PerspectiveCamera, Spherical, TOUCH, Vector3 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { WheelIntentTracker, type WheelSample, wheelSample } from "../interaction/wheel";
-import { cameraSide } from "../math/view-side";
+import { ANGLED_DIRECTION, cameraSide } from "../math/view-side";
 import { matchOrthographic, type ViewCamera } from "./view-camera";
 
 const TWEEN_MS = 520;
-const INITIAL_DIRECTION = new Vector3(-0.42, 0.3, 0.86).normalize();
+const INITIAL_DIRECTION = new Vector3(...ANGLED_DIRECTION);
 
 interface Tween {
   fromTarget: Vector3;

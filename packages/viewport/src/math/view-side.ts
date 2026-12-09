@@ -25,6 +25,17 @@ const OPPOSITE: Record<ViewSide, ViewSide> = {
   bottom: "top",
 };
 
+/** Where a camera between sides looks from, seen from its target: in front, a little to the model's right and above. */
+export const ANGLED_DIRECTION: Vec3 = normalized(-0.42, 0.3, 0.86);
+
+/** A side's axis as the camera shows it: `x` to the right and `y` down, both from -1 to 1, and `depth` toward the camera. */
+export interface SideAxis {
+  side: ViewSide;
+  x: number;
+  y: number;
+  depth: number;
+}
+
 /** A camera within this angle of a side, in radians, looks from that side. */
 const SIDE_TOLERANCE = 1e-4;
 const POLE_MARGIN = 1e-6;
@@ -79,6 +90,31 @@ export function orbitCamera(camera: CameraAnchor, yaw: number, pitch: number): C
   return leftSide ? withProjection(turned, "perspective") : turned;
 }
 
+/**
+ * Looks at the camera's target from the direction `like` looks from, or from in front and above, in perspective, at the
+ * same distance.
+ */
+export function angledCamera(camera: CameraAnchor, like?: CameraAnchor): CameraAnchor {
+  const direction = (like && unit(offset(like))) ?? ANGLED_DIRECTION;
+  return { ...placed(camera, direction), up: [0, 1, 0], fov: camera.fov };
+}
+
+/** Where each side's axis points on screen, for an axis gizmo. A camera looking along its up turns as three.js turns it. */
+export function sideAxes(camera: CameraAnchor): SideAxis[] {
+  let back = unit(offset(camera)) ?? [0, 0, 1];
+  let right = unit(cross(camera.up, back));
+  if (!right) {
+    const [x, y, z] = back;
+    back = unit(Math.abs(camera.up[2]) === 1 ? [x + 1e-4, y, z] : [x, y, z + 1e-4]) ?? back;
+    right = unit(cross(camera.up, back)) ?? [1, 0, 0];
+  }
+  const up = cross(back, right);
+  return (Object.entries(SIDES) as [ViewSide, Vec3][]).map(([side, axis]) => {
+    const direction = unit(axis) ?? axis;
+    return { side, x: dot(direction, right), y: -dot(direction, up), depth: dot(direction, back) };
+  });
+}
+
 /** Switches between perspective and orthographic, keeping the camera where it is. */
 export function toggleProjection(camera: CameraAnchor): CameraAnchor {
   return withProjection(copy(camera), camera.projection === "orthographic" ? "perspective" : "orthographic");
@@ -120,6 +156,15 @@ function offset(camera: CameraAnchor): Vec3 {
 function unit(vector: Vec3): Vec3 | null {
   const length = Math.hypot(...vector);
   return length > 0 ? [vector[0] / length, vector[1] / length, vector[2] / length] : null;
+}
+
+function normalized(x: number, y: number, z: number): Vec3 {
+  const length = Math.hypot(x, y, z);
+  return [x / length, y / length, z / length];
+}
+
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
 function dot(a: Vec3, b: Vec3): number {
