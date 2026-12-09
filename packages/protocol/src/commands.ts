@@ -277,7 +277,16 @@ export const commands = {
       "Show an asset in a tab of this window, at a clip and frame if given. The core sends it to one window before announcing the asset.",
     runsIn: "view",
     internal: true,
-    input: z.object({ ...assetRef, clip: clipNameSchema.optional(), frame: indexSchema.optional() }),
+    input: z.object({
+      ...assetRef,
+      /**
+       * The asset's file, which the core sends so that a window can name a new tab before the asset is announced, and
+       * put it in place of the tab that showed the file opening.
+       */
+      path: z.string().min(1).optional(),
+      clip: clipNameSchema.optional(),
+      frame: indexSchema.optional(),
+    }),
     output: z.void(),
   }),
   "view.moveAsset": command({

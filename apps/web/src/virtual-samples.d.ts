@@ -6,6 +6,7 @@ declare module "virtual:arcue-samples" {
     file: string;
     description: string;
     files: readonly string[];
+    bytes: number;
     composition?: CompositionFile;
   }[];
   export default samples;

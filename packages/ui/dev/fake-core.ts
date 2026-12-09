@@ -319,6 +319,7 @@ export class FakeCoreClient implements CoreClient {
         name: "view.showAsset",
         input: {
           assetId,
+          path: args.path,
           ...(args.clip !== undefined ? { clip: args.clip } : {}),
           ...(args.frame !== undefined ? { frame: args.frame } : {}),
         },

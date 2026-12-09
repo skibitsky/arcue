@@ -110,7 +110,7 @@ describe("view state", () => {
     const second = new FakeWindow(test.core, "window-2");
     await second.client.execute("view.showAsset", { assetId: test.assetId, frame: 12 });
     expect(second.requests).toEqual([
-      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId, frame: 12 } },
+      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId, path: HERO, frame: 12 } },
     ]);
     await test.core.client.execute("view.setLoop", { assetId: test.assetId, loop: true });
     expect(second.requestNames).toEqual(["view.showAsset", "view.setLoop"]);
@@ -132,8 +132,8 @@ describe("view state", () => {
     await showing;
     expect(test.window.requestNames).toEqual(["view.releaseAsset"]);
     expect(second.requests).toEqual([
-      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId } },
-      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId, frame: 12 } },
+      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId, path: HERO } },
+      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId, path: HERO, frame: 12 } },
     ]);
   });
 
@@ -175,7 +175,9 @@ describe("moving a tab between windows", () => {
     expect(test.window.requests).toEqual([
       { kind: "command", name: "view.releaseAsset", input: { assetId: test.assetId } },
     ]);
-    expect(second.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId: test.assetId } }]);
+    expect(second.requests).toEqual([
+      { kind: "command", name: "view.showAsset", input: { assetId: test.assetId, path: HERO } },
+    ]);
     await expect(test.core.client.query("viewState.get", { assetId: test.assetId })).resolves.toEqual(state);
     await test.core.client.execute("view.setFrame", { assetId: test.assetId, frame: 3 });
     expect(second.requestNames).toEqual(["view.showAsset", "view.setFrame"]);

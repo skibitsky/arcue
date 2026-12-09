@@ -23,6 +23,7 @@ export { AssetSession, NEW_COMMENT_OVERLAY, RoundNotPosted } from "./store/asset
 export type { HistoryAction, HistoryItem, HistoryRound, HistoryStatus } from "./store/history";
 export type { Readable } from "./store/observable";
 export { Store, useSelect } from "./store/observable";
+export type { OpeningTab } from "./store/opening-tab";
 export type { ReleasedTab, ReopenOptions } from "./store/tab-restore";
 export { TabRestore } from "./store/tab-restore";
 export type { ClipGroup, DropChoice, DropPrompt, FileHost, FileKind, PickedFiles } from "./store/view-files";

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { CompositionFile } from "@arcue/protocol";
 import type { Plugin } from "vite";
@@ -12,6 +12,8 @@ export interface SampleEntry {
   description: string;
   /** Every file to fetch, `file` first. */
   files: string[];
+  /** The size of all of `files` together, in bytes. */
+  bytes: number;
   /** The model's composition, which the web host writes where the core reads it before opening the model. */
   composition?: CompositionFile;
 }
@@ -42,19 +44,18 @@ export function readSampleEntries(folder: string): SampleEntry[] {
     compositions?: ManifestComposition[];
   };
   const present = (file: string) => SAFE_NAME.test(file) && existsSync(join(folder, file));
+  const bytes = (files: string[]) => files.reduce((sum, file) => sum + statSync(join(folder, file)).size, 0);
   return manifest.files
     .filter((entry) => /\.fbx$/i.test(entry.file) && present(entry.file))
     .map((entry) => {
       const sample = { id: entry.file.replace(/\.fbx$/i, ""), file: entry.file };
       const set = manifest.compositions?.find((candidate) => candidate.model === entry.file);
       const members = set ? namedFiles(set.composition) : [];
-      if (!set || !members.every(present)) return { ...sample, description: entry.description, files: [entry.file] };
-      return {
-        ...sample,
-        description: set.description,
-        files: [entry.file, ...members],
-        composition: set.composition,
-      };
+      if (!set || !members.every(present)) {
+        return { ...sample, description: entry.description, files: [entry.file], bytes: bytes([entry.file]) };
+      }
+      const files = [entry.file, ...members];
+      return { ...sample, description: set.description, files, bytes: bytes(files), composition: set.composition };
     });
 }
 

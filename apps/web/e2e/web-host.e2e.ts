@@ -7,7 +7,7 @@ import { readSampleEntries } from "../samples-plugin.ts";
 interface ArcueGlobal {
   client: CoreClient;
   store: { session(assetId: string): { addTextComment(text: string): Promise<boolean> } | null };
-  openSample(id: string, at?: { clip?: string; frame?: number }): Promise<string>;
+  openSample(id: string, at?: { clip?: string; frame?: number }): Promise<string | null>;
 }
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
@@ -77,6 +77,46 @@ test("opens every sample from the gallery with its clips", async ({ page }) => {
     await page.screenshot({ path: `${SHOTS}sample-${sample.id}.png` });
   }
   await expect(page.getByRole("tab")).toHaveCount(samples.length);
+});
+
+test("shows a sample's tab at once while it downloads, and opens the model in that tab", async ({ page }) => {
+  await page.goto("/");
+  const held = Promise.withResolvers<void>();
+  await page.route("**/samples/stone-striker.fbx", async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: /^stone-striker\.fbx/ }).click();
+
+  await expect(page.getByRole("tab", { name: "stone-striker.fbx" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("progressbar", { name: "Downloading" })).toHaveAttribute("aria-valuenow", "0");
+  await expect(page.getByRole("region", { name: "Open an asset" })).toHaveCount(0);
+  held.resolve();
+
+  await readyAsset(page, "stone-striker.fbx");
+  await expect(page.getByRole("tab")).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: "stone-striker.fbx" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Clip: Charge" })).toBeVisible();
+});
+
+test("opens nothing when a sample's tab is closed while it downloads", async ({ page }) => {
+  await page.goto("/");
+  const held = Promise.withResolvers<void>();
+  await page.route("**/samples/crate.fbx", async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  const opened = page.evaluate(() => (window as unknown as { arcue: ArcueGlobal }).arcue.openSample("crate"));
+  await page.getByRole("button", { name: "Close tab" }).click();
+  await expect(page.getByRole("region", { name: "Open an asset" })).toBeVisible();
+  held.resolve();
+
+  expect(await opened).toBeNull();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  const { assets } = await page.evaluate(() =>
+    (window as unknown as { arcue: ArcueGlobal }).arcue.client.query("asset.list", {}),
+  );
+  expect(assets).toEqual([]);
 });
 
 test("opens the modular beetle: its shells ride the Body bone, the spiked one hidden, with the turn's clip", async ({
