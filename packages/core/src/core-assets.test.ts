@@ -46,7 +46,7 @@ describe("asset.open", () => {
       frame: 34,
     });
     expect(test.window.requests).toEqual([
-      { kind: "command", name: "view.showAsset", input: { assetId, clip: "Armature|Charge", frame: 34 } },
+      { kind: "command", name: "view.showAsset", input: { assetId, path: HERO, clip: "Armature|Charge", frame: 34 } },
     ]);
     expect(events[0]).toMatchObject({ name: "asset.opened", payload: { asset: { assetId, status: "loading" } } });
     await test.core.idle();

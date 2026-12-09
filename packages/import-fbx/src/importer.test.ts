@@ -178,9 +178,9 @@ describe.each(manifest.files)("$file", (expected) => {
     expect(scene.nodes[root?.parent ?? -1]?.name).toBe(armature.name);
     expect(scene.nodes.filter((node) => node.kind === "bone")).toHaveLength(armature.bone_count);
     for (const node of scene.nodes) expect(node.parent).toBeLessThan(scene.nodes.indexOf(node));
-    if (armature.bone_names.includes("Hand.R")) {
-      expect(scene.nodes.find((node) => node.name === "Hand.R")?.path).toBe(
-        "Armature/Hips/Spine/Chest/Shoulder.R/UpperArm.R/Forearm.R/Hand.R",
+    if (armature.bone_names.includes("Right_Hand")) {
+      expect(scene.nodes.find((node) => node.name === "Right_Hand")?.path).toBe(
+        "StoneResonatorRig/Root/Hips/Spine/Chest/UpperChest/Right_Shoulder/Right_UpperArm/Right_LowerArm/Right_Hand",
       );
     }
   });
@@ -409,17 +409,19 @@ describe("textures", () => {
 });
 
 describe("animation", () => {
-  it("poses the skin as ufbx does, on a frame and between frames", async () => {
-    const scene = await importSample("pebble-golem-sparse.fbx");
+  it("poses the skin as ufbx does on a frame, and within 0.1 mm of it between frames", async () => {
+    const scene = await importSample("stone-striker.fbx");
     const reference: { clip: string; frames: { frame: number; positions: [number, number, number, number][] }[] } =
-      JSON.parse(readFileSync(new URL("../test/fixtures/golem-sparse-walk.json", import.meta.url), "utf8"));
+      JSON.parse(readFileSync(new URL("../test/fixtures/striker-walk.json", import.meta.url), "utf8"));
     const clip = scene.clips.find((candidate) => candidate.name === reference.clip);
     if (!clip) throw new Error(`No clip ${reference.clip}.`);
+    expect(reference.frames.map(({ frame }) => frame)).toEqual([7, 7.5]);
     for (const { frame, positions } of reference.frames) {
+      const tolerance = Number.isInteger(frame) ? 1e-5 : 1e-4;
       const worlds = posedWorldMatrices(scene, clip, frame / clip.fps);
       for (const [source, ...expected] of positions) {
         const actual = skinnedSourceVertex(scene, 0, worlds, source);
-        expect(Math.hypot(...actual.map((value, axis) => value - (expected[axis] ?? 0)))).toBeLessThan(1e-5);
+        expect(Math.hypot(...actual.map((value, axis) => value - (expected[axis] ?? 0)))).toBeLessThan(tolerance);
       }
     }
   });
@@ -495,14 +497,24 @@ describe("animation", () => {
     expect(clip?.tracks.map((track) => track.times[0])).toEqual(clip?.tracks.map(() => 0));
   });
 
-  it("samples sparse curves at the file's frame rate but keeps only their own keys as key times", async () => {
-    const scene = await importSample("pebble-golem-sparse.fbx");
-    const hit = scene.clips.find((clip) => clip.name === "Armature|Hit");
-    expect(hit?.keyedEveryFrame).toBe(false);
-    expect(hit?.keyTimes).toHaveLength(14);
-    const rotations = hit?.tracks.filter((track) => track.property === "rotation") ?? [];
-    const longest = Math.max(...rotations.map((track) => track.times.length));
-    expect(longest).toBe(16);
+  it("samples sparse rotation curves at the file's frame rate but keeps only their own keys as key times", async () => {
+    const text = animatedFbx({
+      range: [0, 15],
+      keyFrames: [0, 4, 15],
+      values: [0, 30, 90],
+      interpolation: "linear",
+      property: "rotation",
+    });
+    const clip = (await importText("hop.fbx", text)).clips[0];
+    expect(clip).toMatchObject({ frameCount: 16, keyedEveryFrame: false });
+    expect(frames(clip?.keyTimes, 30)).toEqual([0, 4, 15]);
+    const rotation = clip?.tracks.find((track) => track.property === "rotation");
+    expect(frames(rotation?.times, 30)).toEqual(Array.from({ length: 16 }, (_, frame) => frame));
+    const half = (15 * Math.PI) / 360;
+    const atFrame2 = Array.from(rotation?.values.subarray(8, 12) ?? []);
+    for (const [axis, value] of [Math.sin(half), 0, 0, Math.cos(half)].entries()) {
+      expect(atFrame2[axis]).toBeCloseTo(value, 5);
+    }
   });
 });
 

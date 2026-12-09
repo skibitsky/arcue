@@ -78,9 +78,9 @@ describe("the extension for Claude", () => {
     expect(JSON.parse(files.get("server/package.json")?.toString("utf8") ?? "")).toEqual({ type: "module" });
   });
 
-  it("is the file the Release workflow publishes and the release notes link", async () => {
+  it("is the file the Package workflow builds for releases and the release notes link", async () => {
     const notes = await readFile(fromRoot("apps/desktop/packaging/release-notes.ts"), "utf8");
-    const workflow = await readFile(fromRoot(".github/workflows/release.yml"), "utf8");
+    const workflow = await readFile(fromRoot(".github/workflows/package.yml"), "utf8");
 
     expect(/^export const CLAUDE_EXTENSION = "(.+)";$/m.exec(notes)?.[1]).toBe(MCPB_FILE);
     expect(workflow).toContain(`path: apps/plugin/out/${MCPB_FILE}\n`);

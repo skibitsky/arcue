@@ -233,14 +233,24 @@ ${triangleModel(2004, "RockLow", 0)}`,
 interface TakeOptions {
   /** The take's range in frames at 30 fps, or null for a take without LocalStart and LocalStop. */
   range: [start: number, stop: number] | null;
-  /** Frames at 30 fps of the keys on the triangle's X translation. */
+  /** Frames at 30 fps of the keys on the triangle's X translation or X rotation. */
   keyFrames: number[];
+  /** The keys' values, in meters or degrees. */
   values: number[];
   interpolation: "constant" | "linear";
+  /** The property the curve animates. Translation unless given. */
+  property?: "translation" | "rotation";
 }
 
-/** The triangle and one take, "Hop", that animates its X translation. */
-export function animatedFbx({ range, keyFrames, values, interpolation }: TakeOptions): string {
+/** The triangle and one take, "Hop", that animates its X translation or X rotation. */
+export function animatedFbx({
+  range,
+  keyFrames,
+  values,
+  interpolation,
+  property = "translation",
+}: TakeOptions): string {
+  const [node, connection] = property === "rotation" ? ["R", "Lcl Rotation"] : ["T", "Lcl Translation"];
   const ticks = (frame: number) => Math.round(frame * FRAME);
   const stackRange = range
     ? `
@@ -256,7 +266,7 @@ ${TRIANGLE_MODEL}
 	}
 	AnimationLayer: 5001, "AnimLayer::BaseLayer", "" {
 	}
-	AnimationCurveNode: 5002, "AnimCurveNode::T", "" {
+	AnimationCurveNode: 5002, "AnimCurveNode::${node}", "" {
 		Properties70:  {
 			P: "d|X", "Number", "", "A",0
 			P: "d|Y", "Number", "", "A",0
@@ -285,7 +295,7 @@ ${TRIANGLE_MODEL}
     `${TRIANGLE_CONNECTIONS}
 	C: "OO",5001,5000
 	C: "OO",5002,5001
-	C: "OP",5002,2000, "Lcl Translation"
+	C: "OP",5002,2000, "${connection}"
 	C: "OP",5003,5002, "d|X"`,
   );
 }

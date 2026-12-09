@@ -13,7 +13,7 @@ export default defineConfig({
   workers: 1,
   timeout: softwareRendering ? 120_000 : 30_000,
   expect: { timeout: softwareRendering ? 20_000 : 5000 },
-  reporter: process.env.CI ? "github" : "list",
+  reporter: process.env.CI ? [["github"], ["list"]] : "list",
   use: {
     browserName: "chromium",
     viewport: { width: 1440, height: 900 },

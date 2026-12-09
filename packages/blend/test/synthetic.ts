@@ -31,8 +31,11 @@ export interface FileDefinition {
 
 const BASIC_SIZES: Readonly<Record<string, number>> = { char: 1, short: 2, int: 4, uint: 4, float: 4, void: 0 };
 
+const ENCODER = new TextEncoder();
+
 class Writer {
-  readonly #chunks: number[] = [];
+  #buffer = new Uint8Array(256);
+  #length = 0;
   readonly #little: boolean;
 
   constructor(little: boolean) {
@@ -40,40 +43,58 @@ class Writer {
   }
 
   get length(): number {
-    return this.#chunks.length;
+    return this.#length;
   }
 
   bytes(values: ArrayLike<number>): void {
-    for (let i = 0; i < values.length; i++) this.#chunks.push(values[i] ?? 0);
+    const at = this.#reserve(values.length);
+    if (values instanceof Uint8Array) this.#buffer.set(values, at);
+    else for (let i = 0; i < values.length; i++) this.#buffer[at + i] = values[i] ?? 0;
   }
 
   text(value: string): void {
-    this.bytes(new TextEncoder().encode(value));
+    this.bytes(ENCODER.encode(value));
   }
 
   number(value: number, size: number, float = false): void {
-    const view = new DataView(new ArrayBuffer(size));
+    const view = this.#view(size);
     if (float) view.setFloat32(0, value, this.#little);
     else if (size === 1) view.setUint8(0, value);
     else if (size === 2) view.setInt16(0, value, this.#little);
     else if (size === 4) view.setInt32(0, value, this.#little);
     else view.setBigInt64(0, BigInt(value), this.#little);
-    this.bytes(new Uint8Array(view.buffer));
   }
 
   pointer(value: bigint, size: number): void {
-    const view = new DataView(new ArrayBuffer(size));
+    const view = this.#view(size);
     if (size === 4) view.setUint32(0, Number(value), this.#little);
     else view.setBigUint64(0, value, this.#little);
-    this.bytes(new Uint8Array(view.buffer));
   }
 
   align(): void {
-    while (this.#chunks.length % 4 !== 0) this.#chunks.push(0);
+    this.#reserve((4 - (this.#length % 4)) % 4);
   }
 
   result(): Uint8Array {
-    return Uint8Array.from(this.#chunks);
+    return this.#buffer.slice(0, this.#length);
+  }
+
+  /** Room for `size` zero bytes at the end, and where they start. */
+  #reserve(size: number): number {
+    const at = this.#length;
+    const end = at + size;
+    if (end > this.#buffer.length) {
+      const grown = new Uint8Array(Math.max(end, this.#buffer.length * 2));
+      grown.set(this.#buffer.subarray(0, at));
+      this.#buffer = grown;
+    }
+    this.#length = end;
+    return at;
+  }
+
+  #view(size: number): DataView {
+    const at = this.#reserve(size);
+    return new DataView(this.#buffer.buffer, at, size);
   }
 }
 
@@ -114,6 +135,17 @@ export function writeBlend(given: FileDefinition): Uint8Array {
     sizes.set(struct.type, size);
   }
   const types = [...sizes.keys()];
+  const structs = new Map<string, StructDefinition>();
+  for (const struct of definition.structs) if (!structs.has(struct.type)) structs.set(struct.type, struct);
+  const parsed = new Map<StructDefinition, ParsedField[]>();
+  const fieldsOf = (struct: StructDefinition): ParsedField[] => {
+    let fields = parsed.get(struct);
+    if (!fields) {
+      fields = struct.fields.map(parseField);
+      parsed.set(struct, fields);
+    }
+    return fields;
+  };
   const names = [...new Set(definition.structs.flatMap((struct) => struct.fields.map(([, name]) => name)))];
 
   const out = new Writer(little);
@@ -141,20 +173,23 @@ export function writeBlend(given: FileDefinition): Uint8Array {
     struct: StructDefinition | null | undefined,
     record: Record<string, FieldValue>,
   ) => {
-    for (const field of (struct?.fields ?? []).map(parseField)) {
+    for (const field of struct ? fieldsOf(struct) : []) {
       const value = record[field.name];
-      const nested = definition.structs.find((candidate) => candidate.type === field.type);
+      const nested = structs.get(field.type);
       if (nested && !field.pointer) {
         const inner = typeof value === "object" && !Array.isArray(value) ? value : {};
         writeRecord(data, nested, inner);
         continue;
       }
       const values = Array.isArray(value) ? value : value === undefined || typeof value === "object" ? [] : [value];
-      for (let i = 0; i < field.count; i++) {
-        if (field.pointer) data.pointer(BigInt(values[i] ?? 0), pointerSize);
-        else if (field.type === "char" && typeof value === "string") {
-          data.bytes([new TextEncoder().encode(value)[i] ?? 0]);
-        } else data.number(Number(values[i] ?? 0), sizes.get(field.type) ?? 0, field.type === "float");
+      if (field.pointer) {
+        for (let i = 0; i < field.count; i++) data.pointer(BigInt(values[i] ?? 0), pointerSize);
+      } else if (field.type === "char" && typeof value === "string") {
+        const encoded = ENCODER.encode(value);
+        for (let i = 0; i < field.count; i++) data.bytes([encoded[i] ?? 0]);
+      } else {
+        const size = sizes.get(field.type) ?? 0;
+        for (let i = 0; i < field.count; i++) data.number(Number(values[i] ?? 0), size, field.type === "float");
       }
     }
   };
@@ -162,8 +197,7 @@ export function writeBlend(given: FileDefinition): Uint8Array {
   for (const block of definition.blocks) {
     const data = new Writer(little);
     let count = 1;
-    const struct =
-      block.struct === null ? null : definition.structs.find((candidate) => candidate.type === block.struct);
+    const struct = block.struct === null ? null : structs.get(block.struct);
     if (block.data instanceof Uint8Array) data.bytes(block.data);
     else {
       count = block.data.length;

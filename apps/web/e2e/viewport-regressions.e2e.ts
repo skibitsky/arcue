@@ -27,7 +27,7 @@ interface ViewportWindow extends Window {
 }
 
 async function openFixture(page: Page, kind: "sides" | "cutout"): Promise<void> {
-  await page.goto("/?sample=pebble-golem");
+  await page.goto("/?sample=crate");
   await expect(page.locator(".arcue-vp-canvas")).toBeVisible();
   await expect
     .poll(() =>
@@ -199,11 +199,11 @@ test("hidden animated tabs freeze without drawing and resume while allowing scre
       return drawElements.apply(this, args);
     };
   });
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=5");
-  await expect(page.getByRole("img", { name: /^Frame \d+ of 30$/ })).toBeVisible();
+  await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=5");
+  await expect(page.getByRole("img", { name: /^Frame \d+ of 60$/ })).toBeVisible();
   const assetId = await page.evaluate(() => {
     const session = (window as unknown as ViewportWindow).arcue.store.activeSession();
-    if (!session) throw new Error("No golem session.");
+    if (!session) throw new Error("No Stone Striker session.");
     session.setPlaying(true);
     return session.assetId;
   });
@@ -238,7 +238,7 @@ test("hidden animated tabs freeze without drawing and resume while allowing scre
   const afterScreenshot = await sample();
   await page.waitForTimeout(200);
   expect(await sample()).toEqual(afterScreenshot);
-  await page.getByRole("tab", { name: "pebble-golem.fbx", exact: true }).click();
+  await page.getByRole("tab", { name: "stone-striker.fbx", exact: true }).click();
   await expect
     .poll(() =>
       page.evaluate((id) => (window as unknown as ViewportWindow).arcue.store.session(id)?.time.get().seconds, assetId),

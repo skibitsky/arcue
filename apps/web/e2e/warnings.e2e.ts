@@ -12,10 +12,10 @@ interface ArcueGlobal {
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
 
-/** A composition of the golem that names a missing animation file, texture, material and part. */
-const GOLEM_COMPOSITION = JSON.stringify({
+/** A composition of the Stone Striker that names a missing animation file, texture, material and part. */
+const STRIKER_COMPOSITION = JSON.stringify({
   version: 1,
-  animations: ["pebble-golem-extra.fbx"],
+  animations: ["stone-striker-extra.fbx"],
   materials: { Stone: { baseColor: "Textures/Stone_BaseColor.png" }, Moss: { normal: "moss.png" } },
   hidden: ["Helmet"],
 });
@@ -44,17 +44,17 @@ async function drop(page: Page, files: { name: string; sample?: string; text?: s
   await page.dispatchEvent("section.empty", "drop", { dataTransfer: transfer });
 }
 
-/** Drops the golem on the empty tab and gives it a composition that names missing files. */
-async function openGolemWithProblems(page: Page): Promise<string> {
-  await drop(page, [{ name: "pebble-golem.fbx", sample: "pebble-golem.fbx" }]);
-  const assetId = await readyAsset(page, "pebble-golem.fbx");
+/** Drops the Stone Striker on the empty tab and gives it a composition that names missing files. */
+async function openStrikerWithProblems(page: Page): Promise<string> {
+  await drop(page, [{ name: "stone-striker.fbx", sample: "stone-striker.fbx" }]);
+  const assetId = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(
     (text) =>
       (window as unknown as { arcue: ArcueGlobal }).arcue.writeComposition(
-        "/files/pebble-golem/pebble-golem.fbx",
+        "/files/stone-striker/stone-striker.fbx",
         text,
       ),
-    GOLEM_COMPOSITION,
+    STRIKER_COMPOSITION,
   );
   return assetId;
 }
@@ -85,7 +85,7 @@ test("lists import warnings above the status bar, tints a row's subject, and tur
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
-  const assetId = await openGolemWithProblems(page);
+  const assetId = await openStrikerWithProblems(page);
   const status = page.locator(".sb-warn");
   await expect(status).toHaveText(/\+4$/);
   await page.screenshot({ path: `${SHOTS}warnings-status.png` });
@@ -109,10 +109,12 @@ test("lists import warnings above the status bar, tints a row's subject, and tur
   await expect(texture.locator(".warn-draft")).toHaveText("1");
   const panel = page.getByRole("complementary", { name: "Comments" });
   await expect(panel.getByRole("button", { name: /^Comment 1: Texture not found/ })).toBeVisible();
-  await rows.filter({ hasText: "File not found: pebble-golem-extra.fbx" }).hover();
-  await expect(rows.filter({ hasText: "pebble-golem-extra.fbx" }).getByRole("button", { name: "Retry" })).toBeVisible();
+  await rows.filter({ hasText: "File not found: stone-striker-extra.fbx" }).hover();
   await expect(
-    rows.filter({ hasText: "pebble-golem-extra.fbx" }).getByRole("button", { name: "Remove from view" }),
+    rows.filter({ hasText: "stone-striker-extra.fbx" }).getByRole("button", { name: "Retry" }),
+  ).toBeVisible();
+  await expect(
+    rows.filter({ hasText: "stone-striker-extra.fbx" }).getByRole("button", { name: "Remove from view" }),
   ).toBeVisible();
   await page.screenshot({ path: `${SHOTS}warnings-draft.png` });
 
@@ -124,7 +126,7 @@ test("lists import warnings above the status bar, tints a row's subject, and tur
   await list.getByRole("button", { name: "Copy as prompt" }).click();
   await expect(page.getByText("Copied 4 warnings")).toBeVisible();
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
-  expect(prompt.split("\n")[0]).toBe("Fix these import warnings for /files/pebble-golem/pebble-golem.fbx.");
+  expect(prompt.split("\n")[0]).toBe("Fix these import warnings for /files/stone-striker/stone-striker.fbx.");
   expect(prompt).toContain("Texture not found: Stone_BaseColor.png");
   expect(prompt).not.toContain("Helmet");
 
@@ -173,7 +175,7 @@ test("offers an unused texture as the base color, after which the warning is gon
 test("fits the warnings list on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
-  await openGolemWithProblems(page);
+  await openStrikerWithProblems(page);
   const status = page.locator(".sb-warn");
   await status.scrollIntoViewIfNeeded();
   await status.click();

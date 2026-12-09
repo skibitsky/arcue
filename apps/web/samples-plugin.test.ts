@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compositionFileSchema } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
@@ -11,8 +13,6 @@ describe("readSampleEntries", () => {
     expect(entries.map((entry) => entry.id)).toEqual([
       "crate",
       "stone-striker",
-      "pebble-golem",
-      "pebble-golem-sparse",
       "blob",
       "textured-rock",
       "beetle",
@@ -23,12 +23,8 @@ describe("readSampleEntries", () => {
     ]);
     expect(entries[0]?.description).toMatch(/^Static prop/);
     expect(entries[0]?.files).toEqual(["crate.fbx"]);
+    expect(entries[0]?.bytes).toBe(statSync(join(folder, "crate.fbx")).size);
     expect(entries[0]?.composition).toBeUndefined();
-  });
-
-  it("keeps the golem test fixtures out of the gallery", () => {
-    const hidden = readSampleEntries(folder).filter((entry) => !entry.gallery);
-    expect(hidden.map((entry) => entry.id)).toEqual(["pebble-golem", "pebble-golem-sparse"]);
   });
 
   it("gives a model its composition from the manifest, with every file the composition names", () => {
@@ -38,6 +34,8 @@ describe("readSampleEntries", () => {
       description: expect.stringMatching(/^Modular beetle/),
       files: ["beetle.fbx", "beetle-turn.fbx", "beetle-shells.fbx"],
     });
+    const sizes = beetle?.files.map((file) => statSync(join(folder, file)).size) ?? [];
+    expect(beetle?.bytes).toBe(sizes.reduce((sum, size) => sum + size, 0));
     expect(compositionFileSchema.parse(beetle?.composition)).toEqual(beetle?.composition);
   });
 });

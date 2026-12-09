@@ -25,7 +25,7 @@ declare global {
     arcue: {
       client: CoreClient;
       store: WorkspaceStore;
-      openSample(id: string, at?: OpenAt): Promise<string>;
+      openSample(id: string, at?: OpenAt): Promise<string | null>;
       writeComposition(model: string, text: string): Promise<void>;
       renameFile(from: string, to: string): Promise<void>;
     };

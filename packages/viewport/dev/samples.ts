@@ -7,11 +7,9 @@ import beetleShellsUrl from "../../../samples/beetle-shells.fbx?url";
 import beetleTurnUrl from "../../../samples/beetle-turn.fbx?url";
 import blobUrl from "../../../samples/blob.fbx?url";
 import manifestText from "../../../samples/manifest.json?raw";
-import golemUrl from "../../../samples/pebble-golem.fbx?url";
 import rockUrl from "../../../samples/textured-rock.fbx?url";
 
 export const SAMPLES = {
-  "pebble-golem": golemUrl,
   "textured-rock": rockUrl,
   blob: blobUrl,
 } as const;

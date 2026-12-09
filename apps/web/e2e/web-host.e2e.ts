@@ -7,13 +7,11 @@ import { readSampleEntries } from "../samples-plugin.ts";
 interface ArcueGlobal {
   client: CoreClient;
   store: { session(assetId: string): { addTextComment(text: string): Promise<boolean> } | null };
-  openSample(id: string, at?: { clip?: string; frame?: number }): Promise<string>;
+  openSample(id: string, at?: { clip?: string; frame?: number }): Promise<string | null>;
 }
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
-const samples = readSampleEntries(fileURLToPath(new URL("../../../samples/", import.meta.url))).filter(
-  (sample) => sample.gallery,
-);
+const samples = readSampleEntries(fileURLToPath(new URL("../../../samples/", import.meta.url)));
 const clipsOf: Record<string, string[]> = {
   "stone-striker": [
     "Charge",
@@ -49,11 +47,9 @@ async function readyAsset(page: Page, file: string): Promise<{ assetId: string; 
   }, file);
 }
 
-test("opens every sample from the gallery with its clips", async ({ page }) => {
-  await page.goto("/");
-  expect(samples.map((sample) => sample.id)).not.toContain("StoneResonator");
-  for (const [index, sample] of samples.entries()) {
-    if (index > 0) await page.getByRole("button", { name: "New tab" }).click();
+for (const sample of samples) {
+  test(`opens ${sample.file} from the gallery with its clips`, async ({ page }) => {
+    await page.goto("/");
     await page.getByRole("button", { name: new RegExp(`^${sample.file.replace(/\./g, "\\.")}`) }).click();
     await expect(page.getByRole("tab", { name: sample.file })).toHaveAttribute("aria-selected", "true");
     await readyAsset(page, sample.file);
@@ -77,8 +73,47 @@ test("opens every sample from the gallery with its clips", async ({ page }) => {
       await expect(page.locator(".ws:not([hidden]) .timeline")).toHaveCount(0);
     }
     await page.screenshot({ path: `${SHOTS}sample-${sample.id}.png` });
-  }
-  await expect(page.getByRole("tab")).toHaveCount(samples.length);
+  });
+}
+
+test("shows a sample's tab at once while it downloads, and opens the model in that tab", async ({ page }) => {
+  await page.goto("/");
+  const held = Promise.withResolvers<void>();
+  await page.route("**/samples/stone-striker.fbx", async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: /^stone-striker\.fbx/ }).click();
+
+  await expect(page.getByRole("tab", { name: "stone-striker.fbx" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("progressbar", { name: "Downloading" })).toHaveAttribute("aria-valuenow", "0");
+  await expect(page.getByRole("region", { name: "Open an asset" })).toHaveCount(0);
+  held.resolve();
+
+  await readyAsset(page, "stone-striker.fbx");
+  await expect(page.getByRole("tab")).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: "stone-striker.fbx" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Clip: Charge" })).toBeVisible();
+});
+
+test("opens nothing when a sample's tab is closed while it downloads", async ({ page }) => {
+  await page.goto("/");
+  const held = Promise.withResolvers<void>();
+  await page.route("**/samples/crate.fbx", async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  const opened = page.evaluate(() => (window as unknown as { arcue: ArcueGlobal }).arcue.openSample("crate"));
+  await page.getByRole("button", { name: "Close tab" }).click();
+  await expect(page.getByRole("region", { name: "Open an asset" })).toBeVisible();
+  held.resolve();
+
+  expect(await opened).toBeNull();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  const { assets } = await page.evaluate(() =>
+    (window as unknown as { arcue: ArcueGlobal }).arcue.client.query("asset.list", {}),
+  );
+  expect(assets).toEqual([]);
 });
 
 test("opens the modular beetle: its shells ride the Body bone, the spiked one hidden, with the turn's clip", async ({
@@ -122,15 +157,8 @@ test("opens the modular beetle: its shells ride the Body bone, the spiked one hi
   await page.screenshot({ path: `${SHOTS}sample-beetle-turn.png` });
 });
 
-test("a deep link opens a sample at a clip and frame", async ({ page }) => {
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=12");
-  await expect(page.getByRole("tab", { name: "pebble-golem.fbx" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Clip: Walk" })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Frame 12 of 30" })).toBeVisible();
-});
-
 async function addComment(page: Page, text: string): Promise<void> {
-  const { assetId, version } = await readyAsset(page, "pebble-golem.fbx");
+  const { assetId, version } = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(
     async ({ assetId, version, text }) => {
       const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
@@ -138,7 +166,7 @@ async function addComment(page: Page, text: string): Promise<void> {
         assetId,
         text,
         version,
-        time: { kind: "frame", clip: "Armature|Walk", frame: 12 },
+        time: { kind: "frame", clip: "StoneResonatorRig|Walk", frame: 12 },
         target: null,
         camera: { position: [0, 1, 4], target: [0, 0.8, 0], up: [0, 1, 0], fov: 30 },
         context: { vertexCount: 0, bones: [], centroid: null, joints: [], viewLabel: "front" },
@@ -151,33 +179,18 @@ async function addComment(page: Page, text: string): Promise<void> {
   await expect(panel.getByRole("button", { name: `Comment 1: ${text}` })).toBeVisible();
 }
 
-test("copies a round with a comment made through window.arcue", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=12");
-  await addComment(page, "Plant the left foot earlier.");
-  await page.getByRole("button", { name: /Copy prompt/ }).click();
-  await expect(page.getByText("Copied 1 comment as round 1")).toBeVisible();
-
-  const prompt = await page.evaluate(() => navigator.clipboard.readText());
-  expect(prompt).toContain("3D review · round 1 · 1 comment");
-  expect(prompt).toContain("Asset: /samples/pebble-golem.fbx");
-  expect(prompt).toContain('1. Clip "Walk", frame 12 · no surface target');
-  expect(prompt).toContain("Plant the left foot earlier.");
-  await page.screenshot({ path: `${SHOTS}copied-round.png` });
-});
-
 test("hides a part through view commands, keeps it in the view state and names it in the prompt", async ({
   page,
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("/?sample=pebble-golem");
-  const { assetId } = await readyAsset(page, "pebble-golem.fbx");
+  await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12");
+  const { assetId } = await readyAsset(page, "stone-striker.fbx");
   const result = await page.evaluate(async (assetId) => {
     const { client, store } = (window as unknown as { arcue: ArcueGlobal }).arcue;
     const { parts } = await client.query("scene.parts", { assetId });
     const part = parts[0];
-    if (!part) throw new Error("The golem has no parts.");
+    if (!part) throw new Error("The Stone Striker has no parts.");
     for (let tries = 0; ; tries++) {
       try {
         await client.execute("view.setPartVisible", { assetId, part: part.id, visible: false });
@@ -202,14 +215,17 @@ test("hides a part through view commands, keeps it in the view state and names i
   await page.getByRole("button", { name: /Copy prompt/ }).click();
   await expect(page.getByText("Copied 1 comment as round 1")).toBeVisible();
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
-  expect(prompt).toContain(`· no surface target · ${result.part.name} hidden\n`);
+  expect(prompt).toContain("3D review · round 1 · 1 comment");
+  expect(prompt).toContain("Asset: /samples/stone-striker.fbx");
+  expect(prompt).toContain(`1. Clip "Walk", frame 12 · no surface target · ${result.part.name} hidden\n`);
+  expect(prompt).toContain("The hidden part leaves a gap.");
 });
 
 test("shows the prompt in a sheet when the browser blocks the clipboard", async ({ page }) => {
   await page.addInitScript(() => {
     navigator.clipboard.writeText = () => Promise.reject(new DOMException("Blocked", "NotAllowedError"));
   });
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=12");
+  await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12");
   await addComment(page, "Raise the chin.");
   await page.getByRole("button", { name: /Copy prompt/ }).click();
   const sheet = page.getByRole("dialog");

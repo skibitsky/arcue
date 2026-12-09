@@ -826,7 +826,7 @@
 }
 
 .vp-status:not(.is-alert) {
-  animation-delay: 0.25s;
+  animation-delay: calc(0.25s - var(--vp-status-elapsed, 0ms));
 }
 
 @keyframes fade-in {
@@ -858,6 +858,12 @@
   width: 40%;
   background: var(--text-muted);
   animation: vp-indeterminate 1.4s ease-in-out infinite;
+}
+
+.vp-bar .vp-fill {
+  width: 0;
+  animation: none;
+  transition: width var(--duration-fast) linear;
 }
 
 @keyframes vp-indeterminate {

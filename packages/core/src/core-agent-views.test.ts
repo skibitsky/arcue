@@ -52,9 +52,11 @@ describe("opening in an agent session's view", () => {
 
     expect([hero.shown, villain.shown]).toEqual(["view", "view"]);
     expect(pageA.requests).toEqual([
-      { kind: "command", name: "view.showAsset", input: { assetId: hero.assetId, frame: 12 } },
+      { kind: "command", name: "view.showAsset", input: { assetId: hero.assetId, path: HERO, frame: 12 } },
     ]);
-    expect(pageB.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId: villain.assetId } }]);
+    expect(pageB.requests).toEqual([
+      { kind: "command", name: "view.showAsset", input: { assetId: villain.assetId, path: VILLAIN } },
+    ]);
     expect(test.window.requests).toEqual([]);
     await cli.execute("view.setFrame", { assetId: hero.assetId, frame: 3 });
     expect(pageA.requestNames).toEqual(["view.showAsset", "view.setFrame"]);
@@ -97,7 +99,7 @@ describe("opening in an agent session's view", () => {
     expect(test.window.requests.at(-1)).toEqual({
       kind: "command",
       name: "view.showAsset",
-      input: { assetId, frame: 5 },
+      input: { assetId, path: HERO, frame: 5 },
     });
   });
 });
@@ -126,7 +128,9 @@ describe("opening in an agent session's view in arcue serve", () => {
     const page = browserPage(test, "browser-2", "a");
     await page.client.execute("view.moveAsset", { assetId, unlessShown: true });
 
-    expect(page.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId, frame: 12 } }]);
+    expect(page.requests).toEqual([
+      { kind: "command", name: "view.showAsset", input: { assetId, path: HERO, frame: 12 } },
+    ]);
     await cli.execute("view.setFrame", { assetId, frame: 3 });
     expect(page.requestNames).toEqual(["view.showAsset", "view.setFrame"]);
     expect(plain.requests).toEqual([]);
@@ -140,7 +144,7 @@ describe("opening in an agent session's view in arcue serve", () => {
 
     const { assetId } = await bridge(test).execute("asset.open", { path: HERO });
 
-    expect(plain.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId } }]);
+    expect(plain.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId, path: HERO } }]);
     expect(page.requests).toEqual([]);
   });
 
@@ -201,7 +205,7 @@ describe("holding a model for its view's page", () => {
       heldOrder: 1,
     });
     expect(page.requests).toEqual([
-      { kind: "command", name: "view.showAsset", input: { assetId, clip: "Armature|Run", frame: 7 } },
+      { kind: "command", name: "view.showAsset", input: { assetId, path: HERO, clip: "Armature|Run", frame: 7 } },
     ]);
     await cli.execute("view.setFrame", { assetId, frame: 3 });
     expect(page.requestNames).toEqual(["view.showAsset", "view.setFrame"]);
@@ -221,7 +225,7 @@ describe("holding a model for its view's page", () => {
 
     const page = new FakeWindow(test.core, "page-a", "a");
     await page.client.execute("view.moveAsset", { assetId, unlessShown: true });
-    expect(page.requests[0]?.input).toEqual({ assetId, frame: 9 });
+    expect(page.requests[0]?.input).toEqual({ assetId, path: HERO, frame: 9 });
   });
 
   it("holds the model for the view when its page closes before it shows the model, as when it reloads", async () => {
@@ -242,7 +246,9 @@ describe("holding a model for its view's page", () => {
     });
     const reloaded = browserPage(test, "page-a-2", "a");
     await reloaded.client.execute("view.moveAsset", { assetId, unlessShown: true });
-    expect(reloaded.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId, frame: 12 } }]);
+    expect(reloaded.requests).toEqual([
+      { kind: "command", name: "view.showAsset", input: { assetId, path: HERO, frame: 12 } },
+    ]);
   });
 
   it("holds the model for the view when its page closes just after it answers that it shows the model", async () => {
@@ -262,7 +268,9 @@ describe("holding a model for its view's page", () => {
     expect(shown).toBe("held");
     const reloaded = browserPage(test, "page-a-2", "a");
     await reloaded.client.execute("view.moveAsset", { assetId, unlessShown: true });
-    expect(reloaded.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId, frame: 12 } }]);
+    expect(reloaded.requests).toEqual([
+      { kind: "command", name: "view.showAsset", input: { assetId, path: HERO, frame: 12 } },
+    ]);
   });
 
   it("lets a page of the view take back for a while a model another page adopted after both dropped", async () => {
@@ -320,7 +328,9 @@ describe("holding a model for its view's page", () => {
     await page.client.execute("view.moveAsset", { assetId, unlessShown: true, viewState: state });
 
     await expect(test.core.client.query("viewState.get", { assetId })).resolves.toEqual(state);
-    expect(page.requests).toEqual([{ kind: "command", name: "view.showAsset", input: { assetId, frame: 7 } }]);
+    expect(page.requests).toEqual([
+      { kind: "command", name: "view.showAsset", input: { assetId, path: HERO, frame: 7 } },
+    ]);
     page.close();
     await flush();
     const reloaded = browserPage(test, "page-b", "a");

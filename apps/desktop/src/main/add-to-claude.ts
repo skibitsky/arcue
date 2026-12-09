@@ -7,7 +7,7 @@ import { appBundle, moveFirst } from "./command-line";
 
 let adding: Promise<void> | null = null;
 
-/** Adds the app's `arcue mcp` to the Claude desktop app's MCP servers, which its chat and Cowork both start. */
+/** Adds the app's `arcue mcp` to the Claude desktop app's MCP servers, which its chats start. */
 export function addToClaude(): Promise<void> {
   adding ??= add().finally(() => {
     adding = null;
@@ -58,7 +58,7 @@ async function add(): Promise<void> {
     });
     return;
   }
-  const ask = "ask Claude, in a chat or in Cowork, to show you a model or read its comments.";
+  const ask = "ask Claude in a chat to show you a model or read its comments.";
   const detail = outcomes.includes("added") ? `Quit Claude and open it again. Then ${ask}` : `To use it, ${ask}`;
   await dialog.showMessageBox({
     type: failures.length > 0 ? "warning" : "info",

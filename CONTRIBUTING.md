@@ -4,7 +4,7 @@
 
 ## Develop
 
-Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 or later, which the agent plugin runs it on, and CI runs `pnpm test` on Node 24.
+Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 or later, which the agent plugin runs it on, and CI runs the tests on Node 24.
 
 ```sh
 pnpm install
@@ -51,11 +51,13 @@ pnpm --filter @arcue/desktop smoke     # checks the arcue command on PATH agains
 
 `package` builds an app for the current platform and architecture, or for the ones it is given, such as `package darwin x64`. On Apple Silicon, open `apps/desktop/out/Arcue-darwin-arm64/Arcue.app`. The app's `arcue` command is `Contents/Resources/bin/arcue` in the macOS app and `bin/arcue` in the Linux app, a shell script that runs the command line on the app's own Electron as Node, and `bin\arcue.exe` in the Windows app, a small console program that does the same without cmd.exe. macOS builds use local ad-hoc signing and do not need an Apple developer certificate. Packaging for Windows compiles `arcue.exe` with Visual Studio's C++ build tools, and its setup program needs Inno Setup 6.3 or later; the Debian package needs `dpkg-deb`. It uses the app icon in `assets/branding/`; `pnpm icons` regenerates the icon formats from the approved master image.
 
+The Package workflow builds the installers on macOS, Windows and Linux, for Arm and x64, on every pull request that changes the packaging, other than its tests. It installs each one and checks that `arcue` runs from PATH on the app's own Node and opens models in the app. A manual run of the workflow builds and checks everything the same way, unsigned.
+
 ## Release the desktop app
 
-The Release workflow builds the installers on macOS, Windows and Linux, for Arm and x64, on every pull request that changes the packaging. It installs each one and checks that `arcue` runs from PATH on the app's own Node and opens models in the app. A manual run of the workflow builds and checks everything the same way, unsigned.
+The Release workflow runs only for a tag `v<version>`. It runs the Package workflow, signed, and publishes a release with what it built.
 
-Before the first release, create the `release` environment in the repository's Settings > Environments. Limit its deployment branches and tags to tags that match `v*`, and give it the `MACOS_*`, `APPLE_*` and `AZURE_*` secrets and the `ARTIFACT_SIGNING_*` variables that the workflow's header lists, as environment secrets and variables. Then delete any repository-level copies of them, and add a tag ruleset for `v*` that restricts creations, updates and deletions and that only you can bypass, or make yourself a required reviewer of the environment. Anyone who can push a `v*` tag can otherwise read its secrets: the tagged commit's own workflow runs with them, and can drop its check that the commit is on main.
+Before the first release, create the `release` environment in the repository's Settings > Environments. Limit its deployment branches and tags to tags that match `v*`, and give it the `MACOS_*`, `APPLE_*` and `AZURE_*` secrets and the `ARTIFACT_SIGNING_*` variables that the Package workflow's header lists, as environment secrets and variables. Then delete any repository-level copies of them, and add a tag ruleset for `v*` that restricts creations, updates and deletions and that only you can bypass, or make yourself a required reviewer of the environment. Anyone who can push a `v*` tag can otherwise read its secrets: the tagged commit's own workflow runs with them, and can drop its check that the commit is on main.
 
 Only a tag push signs, with that environment's values. A tag pushed before the environment exists gets an empty one, which GitHub creates, and publishes unsigned installers. A platform with none of its values builds unsigned, and one with only some fails. The release notes say which macOS and Windows installers are not signed, and how to open them.
 
