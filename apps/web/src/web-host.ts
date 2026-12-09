@@ -6,9 +6,10 @@ import {
   MODEL_FILE_EXTENSIONS,
   portEndpoint,
 } from "@arcue/protocol";
-import type { FileHost, FileKind, SampleAsset, WorkspaceStore } from "@arcue/ui";
+import type { FileHost, FileKind, OpeningTab, SampleAsset, WorkspaceStore } from "@arcue/ui";
 import { createWorkspaceStore, isImageFile, isModelFile } from "@arcue/ui";
 import { chooseFiles } from "./choose-files";
+import { readBody } from "./download";
 import type { SampleInfo } from "./files";
 import { besideAsset, openedFilePath, partitionFiles, planOpen, samplePath } from "./files";
 import type {
@@ -48,6 +49,14 @@ export interface OpenAt {
   frame?: number;
 }
 
+/** A sample's download until its files are written, and the tabs that show how much of it arrived. */
+interface SampleDownload {
+  written: Promise<void>;
+  done: boolean;
+  progress: number | null;
+  tabs: Set<OpeningTab>;
+}
+
 /**
  * The page's side of the web host: starts the core worker, connects this page to it as a window, and seeds sample and
  * opened files into the core's in-memory platform before opening them.
@@ -61,7 +70,7 @@ export class WebHost {
   readonly #baseUrl: string;
   readonly #host: Peer;
   readonly #ready: Promise<unknown>;
-  readonly #seededSamples = new Map<string, Promise<void>>();
+  readonly #samples = new Map<string, SampleDownload>();
   readonly #importWorkers = new Map<number, Worker>();
   /** The copies dropped and picked files made beside assets, until they open in a tab or are dismissed. */
   readonly #copies = new PlacedCopies<File>();
@@ -116,43 +125,57 @@ export class WebHost {
     return info ? sampleAsset(info) : null;
   }
 
-  /** Fetches the sample once, then opens it, at a clip and frame if given. Resolves to the asset id. */
-  async openSample(sample: SampleAsset | string, at: OpenAt = {}): Promise<string> {
+  /**
+   * Fetches the sample once, then opens it, at a clip and frame if given. A tab shows the download until the model's
+   * tab takes its place. Resolves to the asset id, or null when that tab was closed first.
+   */
+  async openSample(sample: SampleAsset | string, at: OpenAt = {}): Promise<string | null> {
     const asset = typeof sample === "string" ? this.sampleById(sample) : sample;
     if (!asset) throw new Error(`No sample named "${String(sample)}".`);
-    let seeded = this.#seededSamples.get(asset.path);
-    if (!seeded) {
-      seeded = this.#seedSample(asset).catch((error: unknown) => {
-        this.#seededSamples.delete(asset.path);
-        throw error;
-      });
-      this.#seededSamples.set(asset.path, seeded);
+    const opening = this.#samples.get(asset.path)?.done ? null : this.store.beginOpening(asset.path);
+    try {
+      await this.#download(asset, opening);
+      if (opening?.cancelled) return null;
+      return await this.#open(asset.path, opening, at);
+    } catch (error) {
+      if (opening?.cancelled) return null;
+      throw error;
+    } finally {
+      opening?.end();
     }
-    await seeded;
-    const { assetId } = await this.client.execute("asset.open", { path: asset.path, ...at });
-    return assetId;
   }
 
-  /** Writes each model into its own folder with copies of the files picked with it, then opens them; see `planOpen`. */
+  /**
+   * Writes each model into its own folder with copies of the files picked with it, then opens them; see `planOpen`. A
+   * tab for each model shows it opening until the model's tab takes its place. Resolves to the asset ids, leaving out
+   * the models whose tab was closed first.
+   */
   async openFiles(files: readonly File[]): Promise<string[]> {
     const { models } = partitionFiles(files);
     if (models.length === 0) throw new Error("Choose an .fbx or .blend file. Its textures can come along with it.");
     const plans = planOpen(files);
-    const seeds = await Promise.all(
-      plans.flatMap((plan) =>
-        plan.files.map(async (file) => ({
-          path: openedFilePath(plan.open.name, file.name),
-          bytes: new Uint8Array(await file.arrayBuffer()),
-        })),
-      ),
-    );
-    await this.#seed(seeds);
-    const opened: string[] = [];
-    for (const plan of plans) {
-      const { assetId } = await this.client.execute("asset.open", { path: openedFilePath(plan.open.name) });
-      opened.push(assetId);
+    const openings = plans.map((plan) => this.store.beginOpening(openedFilePath(plan.open.name)));
+    try {
+      const seeds = await Promise.all(
+        plans.flatMap((plan) =>
+          plan.files.map(async (file) => ({
+            path: openedFilePath(plan.open.name, file.name),
+            bytes: new Uint8Array(await file.arrayBuffer()),
+          })),
+        ),
+      );
+      await this.#seed(seeds);
+      const opened: string[] = [];
+      for (const [index, plan] of plans.entries()) {
+        const opening = openings[index] ?? null;
+        if (opening?.cancelled) continue;
+        const assetId = await this.#open(openedFilePath(plan.open.name), opening, {});
+        if (assetId !== null) opened.push(assetId);
+      }
+      return opened;
+    } finally {
+      for (const opening of openings) opening?.end();
     }
-    return opened;
   }
 
   /**
@@ -200,6 +223,14 @@ export class WebHost {
     await this.#host.request("command", hostRequests.renameFile, input);
   }
 
+  /** Opens the file, and closes it again when its opening tab was closed while the core opened it. */
+  async #open(path: string, opening: OpeningTab | null, at: OpenAt): Promise<string | null> {
+    const { assetId } = await this.client.execute("asset.open", { path, ...at });
+    if (!opening?.cancelled || this.store.state.get().tabs.some((tab) => tab.id === assetId)) return assetId;
+    await this.client.execute("asset.close", { assetId });
+    return null;
+  }
+
   #alert(error: unknown): void {
     this.store.notify({ message: error instanceof Error ? error.message : String(error), kind: "alert" });
   }
@@ -234,20 +265,63 @@ export class WebHost {
   }
 
   /**
-   * Downloads the sample's files, its composition's members with it, and writes them beside each other, then writes its
-   * composition where the core reads it.
+   * Downloads and writes the sample's files once, and shows how much of them arrived in the opening tab until they are
+   * written.
    */
-  async #seedSample(sample: SampleAsset): Promise<void> {
+  async #download(sample: SampleAsset, opening: OpeningTab | null): Promise<void> {
+    let download = this.#samples.get(sample.path);
+    if (!download) {
+      const started: SampleDownload = { written: Promise.resolve(), done: false, progress: null, tabs: new Set() };
+      started.written = this.#seedSample(sample, (progress) => {
+        started.progress = progress;
+        for (const tab of started.tabs) tab.setProgress(progress);
+      }).then(
+        () => {
+          started.done = true;
+        },
+        (error: unknown) => {
+          this.#samples.delete(sample.path);
+          throw error;
+        },
+      );
+      this.#samples.set(sample.path, started);
+      download = started;
+    }
+    if (!opening) return download.written;
+    download.tabs.add(opening);
+    opening.setProgress(download.progress);
+    try {
+      await download.written;
+    } finally {
+      download.tabs.delete(opening);
+      opening.setProgress(null);
+    }
+  }
+
+  /**
+   * Downloads the sample's files, its composition's members with it, and writes them beside each other, then writes its
+   * composition where the core reads it. `onProgress` gets the share of the files' bytes that arrived, and null once
+   * they all did.
+   */
+  async #seedSample(sample: SampleAsset, onProgress: (progress: number | null) => void): Promise<void> {
     const file = sample.path.slice(sample.path.lastIndexOf("/") + 1);
     const info = this.#sampleInfo.find((entry) => entry.file === file);
     const files = info?.files ?? [file];
+    const received = files.map(() => 0);
+    const size = info?.bytes ?? 0;
+    if (size > 0) onProgress(0);
     const seeds = await Promise.all(
-      files.map(async (name) => {
+      files.map(async (name, index) => {
         const response = await fetch(`${this.#baseUrl}samples/${encodeURIComponent(name)}`);
         if (!response.ok) throw new Error(`Could not download ${name} (${response.status}).`);
-        return { path: samplePath(name), bytes: new Uint8Array(await response.arrayBuffer()) };
+        const bytes = await readBody(response, (arrived) => {
+          received[index] = arrived;
+          if (size > 0) onProgress(received.reduce((sum, count) => sum + count, 0) / size);
+        });
+        return { path: samplePath(name), bytes };
       }),
     );
+    onProgress(null);
     await this.#seed(seeds);
     if (info?.composition) await this.writeComposition(sample.path, `${JSON.stringify(info.composition, null, 2)}\n`);
   }

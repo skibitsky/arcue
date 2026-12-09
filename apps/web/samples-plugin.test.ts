@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compositionFileSchema } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
@@ -21,6 +23,7 @@ describe("readSampleEntries", () => {
     ]);
     expect(entries[0]?.description).toMatch(/^Static prop/);
     expect(entries[0]?.files).toEqual(["crate.fbx"]);
+    expect(entries[0]?.bytes).toBe(statSync(join(folder, "crate.fbx")).size);
     expect(entries[0]?.composition).toBeUndefined();
   });
 
@@ -31,6 +34,8 @@ describe("readSampleEntries", () => {
       description: expect.stringMatching(/^Modular beetle/),
       files: ["beetle.fbx", "beetle-turn.fbx", "beetle-shells.fbx"],
     });
+    const sizes = beetle?.files.map((file) => statSync(join(folder, file)).size) ?? [];
+    expect(beetle?.bytes).toBe(sizes.reduce((sum, size) => sum + size, 0));
     expect(compositionFileSchema.parse(beetle?.composition)).toEqual(beetle?.composition);
   });
 });

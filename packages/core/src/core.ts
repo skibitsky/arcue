@@ -483,7 +483,7 @@ export class ArcueCore {
   }
 
   async #showAsset(asset: OpenAsset, window: string, { clip, frame }: ShowAt): Promise<void> {
-    const input: CommandArgs<"view.showAsset"> = { assetId: asset.id };
+    const input: CommandArgs<"view.showAsset"> = { assetId: asset.id, path: asset.path };
     if (clip !== undefined) input.clip = clip;
     if (frame !== undefined) input.frame = frame;
     await this.#windows.request(window, VIEW_SHOW_ASSET, input, {

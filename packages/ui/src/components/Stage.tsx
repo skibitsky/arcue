@@ -1,8 +1,8 @@
 import { fileNameOf } from "@arcue/scene";
 import type { CreateViewport } from "@arcue/viewport";
 import { DropdownMenu } from "radix-ui";
-import type { DragEvent } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, DragEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import { offersAnimation } from "../store/view-files";
@@ -58,7 +58,7 @@ export function Stage({
           }}
         >
           <ViewportHost session={session} active={active} createViewport={createViewport} />
-          <ViewportStatus session={session} />
+          <ViewportStatus session={session} since={store.openedSince(session.assetId)} />
           <RelinkOffer session={session} />
           <CommentBoxLayer session={session} />
           {active ? <DropMenu store={store} assetId={session.assetId} /> : null}
@@ -165,7 +165,7 @@ export function ViewportHost({
   return <div className="viewport" ref={containerRef} data-testid="viewport" />;
 }
 
-function ViewportStatus({ session }: { session: AssetSession }) {
+function ViewportStatus({ session, since }: { session: AssetSession; since: number | null }) {
   const summary = useSelect(session.state, (state) => state.summary);
   const hasScene = useSelect(session.state, (state) => state.scene !== null);
   const ready = useSelect(session.state, (state) => state.viewportReady);
@@ -188,15 +188,46 @@ function ViewportStatus({ session }: { session: AssetSession }) {
       </div>
     );
   }
-  if (!ready) {
-    return (
-      <div className="vp-status" role="status">
-        <span>Loading model</span>
-        <span className="vp-bar">
-          <i />
-        </span>
-      </div>
-    );
-  }
+  if (!ready) return <LoadingStatus progress={null} since={since} />;
   return null;
+}
+
+/**
+ * The status of a 3D view that is not ready: a bar that fills while a download of a known size runs, otherwise one that
+ * runs. `since` is the `performance.now()` time the tab began loading: the status fades in a moment after it, and the
+ * running bar keeps its pace from it, so a tab that takes another's place goes on from where that one was.
+ */
+export function LoadingStatus({ progress, since }: { progress: number | null; since: number | null }) {
+  const [elapsed] = useState(() => (since === null ? 0 : Math.max(0, performance.now() - since)));
+  const labelId = useId();
+  const label = progress === null ? "Loading model" : "Downloading";
+  const style = elapsed > 0 ? ({ "--vp-status-elapsed": `${Math.round(elapsed)}ms` } as CSSProperties) : undefined;
+  return (
+    <div className="vp-status" role="status" style={style}>
+      <span id={labelId}>{label}</span>
+      {progress === null ? (
+        <RunningBar since={since} />
+      ) : (
+        <span
+          className="vp-bar"
+          role="progressbar"
+          aria-labelledby={labelId}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress * 100)}
+        >
+          <i className="vp-fill" style={{ width: `${progress * 100}%` }} />
+        </span>
+      )}
+    </div>
+  );
+}
+
+function RunningBar({ since }: { since: number | null }) {
+  const [elapsed] = useState(() => (since === null ? 0 : Math.max(0, performance.now() - since)));
+  return (
+    <span className="vp-bar">
+      <i style={elapsed > 0 ? { animationDelay: `${-Math.round(elapsed)}ms` } : undefined} />
+    </span>
+  );
 }

@@ -15,6 +15,8 @@ export interface SampleInfo {
   description: string;
   /** Every file to fetch, the model first. */
   files: readonly string[];
+  /** The size of all of `files` together, in bytes. */
+  bytes: number;
   /** The model's composition, which the web host writes where the core reads it before opening the model. */
   composition?: CompositionFile;
 }
@@ -39,8 +41,9 @@ export function openedFilePath(model: string, file: string = model): string {
 export function openedModelFolder(model: string): string {
   const name = safeName(model);
   const dot = name.lastIndexOf(".");
-  const fbx = dot > 0 && name.slice(dot).toLowerCase() === ".fbx";
-  return `${FILES_FOLDER}/${fbx ? name.slice(0, dot) : name}`;
+  const stem = name.slice(0, dot);
+  const fbx = dot > 0 && name.slice(dot).toLowerCase() === ".fbx" && stem !== "." && stem !== "..";
+  return `${FILES_FOLDER}/${fbx ? stem : name}`;
 }
 
 /**

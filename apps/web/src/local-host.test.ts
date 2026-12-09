@@ -492,7 +492,7 @@ describe("LocalHost", () => {
     expect(requests).toContainEqual({
       kind: "command",
       name: "view.showAsset",
-      input: { assetId: opened.assetId, frame: 12 },
+      input: { assetId: opened.assetId, path: GOLEM, frame: 12 },
     });
     expect(page.activePath()).toBe(GOLEM);
     expect(page.saved()?.active).toBe(2);
@@ -809,7 +809,7 @@ describe("LocalHost", () => {
     expect(requests).toContainEqual({
       kind: "command",
       name: "view.showAsset",
-      input: { assetId: opened.assetId, frame: 12 },
+      input: { assetId: opened.assetId, path: HERO, frame: 12 },
     });
   });
 

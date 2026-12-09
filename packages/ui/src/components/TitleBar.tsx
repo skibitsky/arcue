@@ -2,6 +2,7 @@ import type { DragEvent, KeyboardEvent, ReactNode } from "react";
 import { modShortcut } from "../format";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
+import type { OpeningTab } from "../store/opening-tab";
 import type { TabEntry, WorkspaceStore } from "../store/workspace-store";
 import { Tip } from "./controls";
 import { Icon } from "./Icon";
@@ -92,7 +93,7 @@ export function TitleBar({
           }}
         >
           {tabs.map((tab) => (
-            <Tab key={tab.id} store={store} tab={tab} active={tab.id === active} drag={drag} />
+            <Tab key={store.tabKey(tab.id)} store={store} tab={tab} active={tab.id === active} drag={drag} />
           ))}
         </div>
         <Tip label="New tab" shortcut={modShortcut("T")} side="bottom">
@@ -127,6 +128,7 @@ function Tab({
   drag: TabDragHandlers;
 }) {
   const session = tab.kind === "asset" ? store.session(tab.id) : null;
+  const opening = tab.kind === "opening" ? store.openingTab(tab.id) : null;
   return (
     <div className={`tab${active ? " is-active" : ""}`}>
       <button
@@ -149,7 +151,13 @@ function Tab({
           if (tab.kind === "asset") drag.onTabDragEnd?.(tab.id, event);
         }}
       >
-        {session ? <AssetTabLabel session={session} /> : <EmptyTabLabel />}
+        {session ? (
+          <AssetTabLabel session={session} />
+        ) : opening ? (
+          <OpeningTabLabel opening={opening} />
+        ) : (
+          <EmptyTabLabel />
+        )}
       </button>
       <button
         type="button"
@@ -172,6 +180,17 @@ function AssetTabLabel({ session }: { session: AssetSession }) {
       <Icon name="cube" className={`tab-ic${summary.status === "failed" ? " is-alert" : ""}`} />
       <span className="tab-name" title={summary.path}>
         {name}
+      </span>
+    </>
+  );
+}
+
+function OpeningTabLabel({ opening }: { opening: OpeningTab }) {
+  return (
+    <>
+      <Icon name="cube" className="tab-ic" />
+      <span className="tab-name" title={opening.path}>
+        {opening.name}
       </span>
     </>
   );

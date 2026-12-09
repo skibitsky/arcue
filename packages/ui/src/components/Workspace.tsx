@@ -10,6 +10,7 @@ import type { WorkspaceStore } from "../store/workspace-store";
 import { CommentsPanel } from "./CommentsPanel";
 import type { SampleAsset } from "./EmptyState";
 import { EmptyState } from "./EmptyState";
+import { OpeningView } from "./OpeningView";
 import { CopySheet, ToastView } from "./Overlays";
 import { Stage } from "./Stage";
 import { StatusBar } from "./StatusBar";
@@ -71,6 +72,7 @@ export function Workspace(props: WorkspaceProps) {
   const active = useSelect(store.state, (state) => state.active);
   const connection = useSelect(store.state, (state) => state.connection);
   const activeTab = tabs.find((tab) => tab.id === active);
+  const opening = activeTab?.kind === "opening" ? store.openingTab(activeTab.id) : null;
 
   useEffect(() => store.start(), [store]);
 
@@ -107,7 +109,9 @@ export function Workspace(props: WorkspaceProps) {
             />
           ) : null;
         })}
-        {activeTab?.kind !== "asset" ? (
+        {opening ? (
+          <OpeningView key={opening.id} opening={opening} onDropFiles={onDropFiles} />
+        ) : activeTab?.kind !== "asset" ? (
           <EmptyState
             store={store}
             samples={samples}

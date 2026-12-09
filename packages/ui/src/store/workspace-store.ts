@@ -19,6 +19,7 @@ import { objectUrls } from "../image-urls";
 import type { RoundSender, SessionHost, ToastInput } from "./asset-session";
 import { AssetSession, messageOf, NEW_COMMENT_OVERLAY } from "./asset-session";
 import { Store } from "./observable";
+import { OpeningTab } from "./opening-tab";
 import type { DropChoice, DropPrompt, DroppedModel, FileHost } from "./view-files";
 import {
   besideModel,
@@ -30,7 +31,7 @@ import {
   sortDropped,
 } from "./view-files";
 
-export type TabEntry = { kind: "asset"; id: string } | { kind: "empty"; id: string };
+export type TabEntry = { kind: "asset"; id: string } | { kind: "empty"; id: string } | { kind: "opening"; id: string };
 
 export interface Toast extends ToastInput {
   id: number;
@@ -118,11 +119,15 @@ export class WorkspaceStore {
   readonly state: Store<WorkspaceState>;
   readonly #sessions = new Map<string, AssetSession>();
   readonly #summaries = new Map<string, AssetSummary>();
+  readonly #openings = new Map<string, OpeningTab>();
+  /** The opening tabs that asset tabs took the place of, by asset id. */
+  readonly #openedFrom = new Map<string, OpeningTab>();
   readonly #setTimer: (delayMs: number, callback: () => void) => () => void;
   readonly #writeClipboard: (text: string) => Promise<void>;
   readonly #host: SessionHost;
   readonly #files: FileHost | null;
   #nextEmptyTab = 1;
+  #nextOpeningTab = 1;
   #nextToast = 1;
   #cancelToast: (() => void) | null = null;
   #stop: (() => void) | null = null;
@@ -249,12 +254,16 @@ export class WorkspaceStore {
     return id;
   }
 
-  /** Closes an empty tab, or asks the core to close an asset. */
+  /** Closes an empty or opening tab, or asks the core to close an asset. */
   async closeTab(id: string): Promise<void> {
     const tab = this.state.get().tabs.find((entry) => entry.id === id);
     if (!tab) return;
     if (tab.kind === "empty") {
       this.#removeTab(id);
+      return;
+    }
+    if (tab.kind === "opening") {
+      this.#openings.get(id)?.close();
       return;
     }
     try {
@@ -275,6 +284,7 @@ export class WorkspaceStore {
     const state = session?.viewState() ?? null;
     session?.dispose();
     this.#sessions.delete(assetId);
+    this.#openedFrom.delete(assetId);
     this.#removeTab(assetId);
     return state;
   }
@@ -295,6 +305,7 @@ export class WorkspaceStore {
       session.dispose();
       this.#sessions.delete(assetId);
     }
+    this.#openedFrom.delete(assetId);
     this.#removeTab(assetId);
   }
 
@@ -316,15 +327,19 @@ export class WorkspaceStore {
     }
   }
 
-  /** Adds a tab for the asset, or focuses its tab, at a clip and frame if given. */
+  /**
+   * Adds a tab for the asset, or focuses its tab, at a clip and frame if given. A new asset's tab takes the place of the
+   * tab opening its file, and is focused only when that tab was; it gets no tab when that tab was closed meanwhile.
+   */
   showAsset(args: CommandArgs<"view.showAsset">): void {
-    const { assetId } = args;
+    const { assetId, path } = args;
     let session = this.#sessions.get(assetId);
+    let focus = true;
     if (!session) {
       const summary = this.#summaries.get(assetId) ?? {
         assetId,
-        path: "",
-        name: "",
+        path: path ?? "",
+        name: path === undefined ? "" : fileNameOf(path),
         status: "loading" as const,
         version: null,
         error: null,
@@ -332,10 +347,22 @@ export class WorkspaceStore {
       session = new AssetSession(summary, this.#host);
       this.#sessions.set(assetId, session);
       const { tabs, active } = this.state.get();
-      const activeTab = tabs.find((tab) => tab.id === active);
+      const opening = path === undefined ? undefined : this.#openingOf(path);
       const entry: TabEntry = { kind: "asset", id: assetId };
-      const next =
-        activeTab?.kind === "empty" ? tabs.map((tab) => (tab.id === activeTab.id ? entry : tab)) : [...tabs, entry];
+      let next: TabEntry[];
+      if (opening?.cancelled) {
+        focus = false;
+        next = [...tabs];
+      } else if (opening) {
+        this.#openings.delete(opening.id);
+        this.#openedFrom.set(assetId, opening);
+        focus = active === opening.id;
+        next = tabs.map((tab) => (tab.id === opening.id ? entry : tab));
+      } else {
+        const activeTab = tabs.find((tab) => tab.id === active);
+        next =
+          activeTab?.kind === "empty" ? tabs.map((tab) => (tab.id === activeTab.id ? entry : tab)) : [...tabs, entry];
+      }
       this.state.patch({ tabs: next });
       void session.refresh();
     }
@@ -343,7 +370,78 @@ export class WorkspaceStore {
       ...(args.clip !== undefined ? { clip: args.clip } : {}),
       ...(args.frame !== undefined ? { frame: args.frame } : {}),
     });
-    this.state.patch({ active: assetId });
+    if (focus) this.state.patch({ active: assetId });
+  }
+
+  /**
+   * Shows a tab for a file the host must download or read before the core can open it at `path`, in place of the
+   * active empty tab. The asset's tab takes its place when the core shows the file here. The tab already opening the
+   * file is focused and returned; null when a tab shows the file already.
+   */
+  beginOpening(path: string): OpeningTab | null {
+    if ([...this.#sessions.values()].some((session) => session.state.get().summary.path === path)) return null;
+    const existing = this.#openingOf(path);
+    if (existing && !existing.cancelled) {
+      this.activate(existing.id);
+      return existing;
+    }
+    const { tabs, active } = this.state.get();
+    const activeTab = tabs.find((tab) => tab.id === active);
+    const replaced = activeTab?.kind === "empty" ? activeTab.id : null;
+    const opening = new OpeningTab(`opening-${this.#nextOpeningTab++}`, path, replaced, (tab, ended) =>
+      this.#removeOpening(tab, ended),
+    );
+    this.#openings.set(opening.id, opening);
+    const entry: TabEntry = { kind: "opening", id: opening.id };
+    this.state.patch({
+      tabs: replaced === null ? [...tabs, entry] : tabs.map((tab) => (tab.id === replaced ? entry : tab)),
+      active: opening.id,
+    });
+    return opening;
+  }
+
+  openingTab(id: string): OpeningTab | null {
+    return this.#openings.get(id) ?? null;
+  }
+
+  /**
+   * When the tab that showed the asset opening appeared, in `performance.now()` time, for an asset whose tab took the
+   * place of an opening tab; otherwise null.
+   */
+  openedSince(assetId: string): number | null {
+    return this.#openedFrom.get(assetId)?.startedAt ?? null;
+  }
+
+  /** The key a tab renders with, which an asset's tab keeps from the opening tab it took the place of. */
+  tabKey(id: string): string {
+    return this.#openedFrom.get(id)?.id ?? id;
+  }
+
+  /** The tab opening the file at `path`, one the person did not close first. */
+  #openingOf(path: string): OpeningTab | undefined {
+    const openings = [...this.#openings.values()].filter((tab) => tab.path === path);
+    return openings.find((tab) => !tab.cancelled) ?? openings[0];
+  }
+
+  /**
+   * Takes an opening tab out of the window. A closed one stays known until its open `ended`, so the asset it opens
+   * meanwhile gets no tab. An ended one puts back the empty tab it replaced, unless the window has another.
+   */
+  #removeOpening(opening: OpeningTab, ended: boolean): void {
+    if (!this.#openings.has(opening.id)) return;
+    if (ended) this.#openings.delete(opening.id);
+    const { tabs, active } = this.state.get();
+    const replaced = opening.replaced;
+    if (!tabs.some((tab) => tab.id === opening.id)) return;
+    if (!ended || replaced === null || tabs.some((tab) => tab.kind === "empty")) {
+      this.#removeTab(opening.id);
+      return;
+    }
+    const empty: TabEntry = { kind: "empty", id: replaced };
+    this.state.patch({
+      tabs: tabs.map((tab) => (tab.id === opening.id ? empty : tab)),
+      active: active === opening.id ? replaced : active,
+    });
   }
 
   /**
@@ -767,6 +865,8 @@ export class WorkspaceStore {
     this.#cancelToast?.();
     for (const session of this.#sessions.values()) session.dispose();
     this.#sessions.clear();
+    this.#openings.clear();
+    this.#openedFrom.clear();
   }
 }
 
