@@ -175,10 +175,14 @@ export class AssetSession {
   readonly state: Store<SessionState>;
   readonly time = new Store<TimeState>({ seconds: 0, playing: false });
   /**
-   * Bumped on every camera move and focus change between panes, so the comment box can follow its pin; `view` is the
-   * focused pane's camera as drawn.
+   * Bumped on every camera move and focus change between panes, so the comment box can follow its pin; `views` holds
+   * each pane's camera as drawn, and `focuses` counts focus changes, which every layout change makes.
    */
-  readonly camera = new Store<{ tick: number; view: CameraAnchor | null }>({ tick: 0, view: null });
+  readonly camera = new Store<{ tick: number; views: readonly CameraAnchor[]; focuses: number }>({
+    tick: 0,
+    views: [],
+    focuses: 0,
+  });
   readonly thumbnails = new Store<{ urls: Readonly<Record<string, string | null>> }>({ urls: {} });
 
   readonly #host: SessionHost;
@@ -414,13 +418,16 @@ export class AssetSession {
         this.time.patch({ seconds, playing });
         if (wasPlaying && !playing) this.#scheduleReport();
       }),
-      viewport.on("cameraChange", ({ camera }) => {
+      viewport.on("cameraChange", ({ camera, pane }) => {
         this.#rememberFree(viewport.getCamera());
-        this.camera.set({ tick: this.camera.get().tick + 1, view: camera });
+        const views = [...this.camera.get().views];
+        views[pane] = camera;
+        this.camera.patch({ tick: this.camera.get().tick + 1, views });
         this.#scheduleReport();
       }),
       viewport.on("focusChange", () => {
-        this.camera.set({ tick: this.camera.get().tick + 1, view: viewport.getCamera() });
+        const { tick, focuses } = this.camera.get();
+        this.camera.set({ tick: tick + 1, views: viewport.getLayout().cameras, focuses: focuses + 1 });
         this.#scheduleReport();
       }),
     ];
@@ -638,7 +645,7 @@ export class AssetSession {
     if (!viewport || !this.state.get().viewportReady || this.state.get().layout === layout) return;
     viewport.setLayout(layout);
     this.state.patch({ layout });
-    this.camera.set({ tick: this.camera.get().tick + 1, view: viewport.getCamera() });
+    this.camera.patch({ tick: this.camera.get().tick + 1, views: viewport.getLayout().cameras });
     this.#scheduleReport();
   }
 
@@ -838,14 +845,25 @@ export class AssetSession {
     this.#scheduleReport();
   }
 
-  /** The side the camera looks from, or null between sides. */
-  viewSide(): ViewSide | null {
-    const camera = this.#viewport?.getCamera();
+  /** The side a pane's camera looks from, by default the focused pane's, or null between sides. */
+  viewSide(pane?: number): ViewSide | null {
+    const camera = this.#paneCamera(pane);
     return camera ? cameraSide(camera) : null;
   }
 
-  orthographic(): boolean {
-    return this.#viewport?.getCamera().projection === "orthographic";
+  orthographic(pane?: number): boolean {
+    return this.#paneCamera(pane)?.projection === "orthographic";
+  }
+
+  /** Gives a pane the focus, so the view keys, framing and new comments use its camera. */
+  focusPane(pane: number): void {
+    this.#viewport?.focusPane(pane);
+  }
+
+  #paneCamera(pane: number | undefined): CameraAnchor | null {
+    const viewport = this.#viewport;
+    if (!viewport) return null;
+    return pane === undefined ? viewport.getCamera() : (viewport.getLayout().cameras[pane] ?? null);
   }
 
   /** The F shortcut: frames the target in the comment box, else the selected comment's target, else the model. */

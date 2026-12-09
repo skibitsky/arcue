@@ -174,6 +174,10 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   await page.getByRole("menuitemradio", { name: /^Four views/ }).click();
   await expect(page.locator(".arcue-vp-pane-label")).toHaveText(["Top", "Perspective", "Front", "Right"]);
   await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Perspective");
+  await expect(page.getByRole("group", { name: /^View orientation \d$/ })).toHaveCount(4);
+  await page.getByRole("group", { name: "View orientation 4" }).getByRole("button", { name: "Back" }).click();
+  await expect(page.locator(".arcue-vp-pane-label")).toHaveText(["Top", "Perspective", "Front", "Back"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Back");
   const panes = page.locator(".arcue-vp-pane");
   for (const index of [0, 1, 2, 3]) {
     await expect

@@ -70,7 +70,7 @@ export interface ViewportEvents {
    * A pane's camera moved, by the user or by an animation, sent on every rendered frame while it moves.
    * The UI uses it with `screenPosition` to keep the comment box beside its pin.
    */
-  cameraChange: { camera: CameraAnchor };
+  cameraChange: { camera: CameraAnchor; pane: number };
   /** Another pane took the focus, as when the pointer goes down in it, or the layout changed. */
   focusChange: { pane: number };
   /**
@@ -145,6 +145,13 @@ export interface Viewport {
    */
   setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void;
   getLayout(): PaneLayout;
+  /** Gives a pane the focus, as a pointer going down in it does. A pane keeps the focus while a gesture in it lasts. */
+  focusPane(pane: number): void;
+  /**
+   * An element over each pane, in pane order, for the host's own controls. A pointer going down on them focuses the pane
+   * but does not reach its camera controls. Read them again after the layout changes.
+   */
+  paneOverlays(): readonly HTMLElement[];
   /** The focused pane's size in CSS pixels. */
   paneSize(): { width: number; height: number };
   /** The focused pane's camera, or where it is animating to. */

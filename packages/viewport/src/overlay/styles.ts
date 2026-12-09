@@ -60,6 +60,12 @@ export const VIEWPORT_CSS = `
   pointer-events: none;
   overflow: hidden;
 }
+.arcue-vp-pane-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
 .arcue-vp-pin {
   position: absolute;
   left: 0;

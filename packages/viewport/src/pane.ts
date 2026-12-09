@@ -68,6 +68,8 @@ export class Pane {
   readonly idPass: IdPass;
   readonly pins: PinLayer;
   readonly brush: BrushCursor;
+  /** Holds the host's own controls for the pane, above its pins. */
+  readonly host: HTMLDivElement;
   private readonly label: HTMLDivElement;
   readonly detach: (() => void)[] = [];
   /** The side the pane was made to look from, which it keeps when the first scene is framed. */
@@ -99,7 +101,9 @@ export class Pane {
     this.label = document.createElement("div");
     this.label.className = "arcue-vp-pane-label";
     this.label.hidden = true;
-    this.element.append(this.surface, overlay, this.label);
+    this.host = document.createElement("div");
+    this.host.className = "arcue-vp-pane-host";
+    this.element.append(this.surface, overlay, this.label, this.host);
     root.append(this.element);
     this.rig = new CameraRig(this.surface, callbacks.onCameraChange);
     this.idPass = new IdPass(renderer);

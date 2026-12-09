@@ -29,6 +29,7 @@ import type {
   Viewport,
   ViewportEventName,
   ViewportEvents,
+  ViewportOptions,
 } from "@arcue/viewport";
 import { FakeCoreClient } from "../dev/fake-core";
 import {
@@ -44,7 +45,10 @@ import { createWorkspaceStore } from "./store/workspace-store";
 
 export const NOW = new Date(2026, 9, 8, 15, 0, 0);
 
-/** A viewport that records what the UI asks of it and lets a test send its events. */
+/**
+ * A viewport that records what the UI asks of it and lets a test send its events. Given the container, it keeps the
+ * elements over its panes there, as the real view does.
+ */
 export class TestViewport implements Viewport {
   scene: SceneDescription | null = null;
   clip: string | null = null;
@@ -71,6 +75,12 @@ export class TestViewport implements Viewport {
   screenshots: ScreenshotOptions[] = [];
   framed: (SpatialAnchor | null)[] = [];
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
+  #overlays: (HTMLElement | undefined)[] = [];
+  readonly #container: HTMLElement;
+
+  constructor(options?: ViewportOptions) {
+    this.#container = options?.container ?? document.body;
+  }
 
   async setScene(scene: SceneDescription | null) {
     this.scene = scene;
@@ -114,6 +124,10 @@ export class TestViewport implements Viewport {
   setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }) {
     const count = layout === "quad" ? 4 : layout === "columns" ? 2 : 1;
     const free = layout === "quad" ? 1 : 0;
+    const kept = this.#overlays[this.panes.focused];
+    for (const overlay of this.#overlays) if (overlay !== kept) overlay?.remove();
+    this.#overlays = [];
+    this.#overlays[free] = kept;
     const cameras = Array.from(
       { length: count },
       (_, index): CameraAnchor =>
@@ -125,15 +139,27 @@ export class TestViewport implements Viewport {
     this.camera = structuredClone(cameras[focused] ?? this.camera);
     this.panes = { layout, cameras, focused };
     this.emit("focusChange", { pane: focused });
-    this.emit("cameraChange", { camera: this.getCamera() });
+    this.emit("cameraChange", { camera: this.getCamera(), pane: focused });
   }
   getLayout(): PaneLayout {
     const cameras = this.panes.cameras.length > 0 ? structuredClone(this.panes.cameras) : [this.getCamera()];
     cameras[this.panes.focused] = this.getCamera();
     return { layout: this.panes.layout, cameras, focused: this.panes.focused };
   }
+  /** An element per pane, for the controls the UI puts over each pane; a layout change keeps the focused pane's. */
+  paneOverlays(): HTMLElement[] {
+    return Array.from({ length: Math.max(this.panes.cameras.length, 1) }, (_, index) => {
+      const known = this.#overlays[index];
+      if (known) return known;
+      const overlay = document.createElement("div");
+      this.#container.append(overlay);
+      this.#overlays[index] = overlay;
+      return overlay;
+    });
+  }
   /** Moves the focus as a pointer going down in another pane does. */
   focusPane(index: number) {
+    if (index === this.panes.focused || index < 0 || index >= Math.max(this.panes.cameras.length, 1)) return;
     if (this.panes.cameras.length > 0) this.panes.cameras[this.panes.focused] = this.getCamera();
     this.panes.focused = index;
     this.camera = structuredClone(this.panes.cameras[index] ?? this.camera);
@@ -187,7 +213,9 @@ export class TestViewport implements Viewport {
     this.screenshots.push(options);
     return new Uint8Array([137, 80, 78, 71]);
   }
-  dispose() {}
+  dispose() {
+    for (const overlay of this.#overlays.splice(0)) overlay?.remove();
+  }
 }
 
 export const POINT: SurfaceAnchor = {

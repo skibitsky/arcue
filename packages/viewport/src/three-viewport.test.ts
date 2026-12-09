@@ -555,6 +555,39 @@ describe("panes", () => {
     expect(container.querySelectorAll(".arcue-vp-pane")[2]?.classList.contains("is-focused")).toBe(true);
   });
 
+  it("keeps an element over each pane that focuses it without moving a camera, and names the pane a camera moved in", () => {
+    const moves: number[] = [];
+    view.on("cameraChange", ({ pane }) => moves.push(pane));
+    view.setLayout("quad");
+    const overlays = view.paneOverlays();
+    expect(overlays).toHaveLength(4);
+    const before = view.getLayout().cameras;
+    const control = document.createElement("button");
+    overlays[3]?.append(control);
+    control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+    control.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1 }));
+    expect(view.getLayout()).toMatchObject({ focused: 3, cameras: before });
+
+    view.focusPane(0);
+    view.focusPane(7);
+    expect(focuses).toEqual([1, 3, 0]);
+    runFrames();
+    moves.length = 0;
+    const top = before[0];
+    if (!top) throw new Error("No top pane.");
+    view.setCamera({ ...top, position: [top.position[0], top.position[1] + 2, top.position[2]] });
+    runFrames();
+    expect(moves).toEqual([0]);
+    view.setLayout("single");
+    const single = view.paneOverlays();
+    expect(single).toHaveLength(1);
+    expect(single[0]).toBe(overlays[0]);
+    view.setLayout("columns");
+    const columns = view.paneOverlays();
+    expect(columns[0]).toBe(overlays[0]);
+    expect(overlays.includes(columns[1] as HTMLElement)).toBe(false);
+  });
+
   it("places a pin from the pane it is clicked in", () => {
     view.setLayout("columns");
     view.setTool("comment");

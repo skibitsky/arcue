@@ -20,8 +20,8 @@ async function renderStone(options: Parameters<typeof setup>[0] = {}) {
   const view = render(
     <Workspace
       store={context.store}
-      createViewport={() => {
-        const viewport = new TestViewport();
+      createViewport={(viewportOptions) => {
+        const viewport = new TestViewport(viewportOptions);
         viewports.push(viewport);
         return viewport;
       }}
@@ -284,7 +284,7 @@ describe("Workspace", () => {
     const user = userEvent.setup();
     const show = () => {
       const shown = viewport();
-      if (shown) act(() => shown.emit("cameraChange", { camera: shown.camera }));
+      if (shown) act(() => shown.emit("cameraChange", { camera: shown.camera, pane: shown.getLayout().focused }));
     };
     const gizmo = () => within(screen.getByRole("group", { name: "View orientation" }));
     expect(gizmo().queryByRole("button", { name: "Front" })).toBeNull();
@@ -384,8 +384,9 @@ describe("Workspace", () => {
     expect(session.viewState()?.split).toBeUndefined();
   });
 
-  it("turns the focused pane with the numpad keys and shows its side in the view menu", async () => {
+  it("turns the focused pane with the numpad keys, and each pane's gizmo turns its own pane", async () => {
     const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
     act(() => session.setLayout("quad"));
     const shown = viewport();
     if (!shown) throw new Error("No view.");
@@ -397,12 +398,38 @@ describe("Workspace", () => {
     expect(session.viewSide()).toBe("top");
     expect(after[0]?.projection).toBe("orthographic");
     expect(after.slice(1)).toEqual(before.slice(1));
-    act(() => shown.emit("cameraChange", { camera: shown.camera }));
-    const gizmo = within(screen.getByRole("group", { name: "View orientation" }));
-    fireEvent.contextMenu(gizmo.getByRole("button", { name: "Orthographic" }));
-    expect(
-      within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Top/ }).getAttribute("aria-checked"),
-    ).toBe("true");
+    act(() => shown.emit("cameraChange", { camera: shown.camera, pane: 0 }));
+
+    expect(screen.getAllByRole("group", { name: /^View orientation \d$/ })).toHaveLength(4);
+    expect(document.querySelector(".gizmo-name")).toBeNull();
+    const center = (pane: number) =>
+      within(screen.getByRole("group", { name: `View orientation ${pane}` })).getByRole("button", {
+        name: "Orthographic",
+      });
+    expect([1, 2, 3, 4].map((pane) => center(pane).getAttribute("aria-pressed"))).toEqual([
+      "true",
+      "false",
+      "false",
+      "false",
+    ]);
+    const third = within(screen.getByRole("group", { name: "View orientation 3" }));
+    fireEvent.contextMenu(third.getByRole("button", { name: "Orthographic" }));
+    expect(shown.getLayout().focused).toBe(2);
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitemradio", { name: /^Free/ }).getAttribute("aria-checked")).toBe("true");
+    await user.click(menu.getByRole("menuitemradio", { name: /^Left/ }));
+    expect(session.viewSide(2)).toBe("left");
+    expect(session.viewSide(0)).toBe("top");
+
+    await user.click(
+      within(screen.getByRole("group", { name: "View orientation 1" })).getByRole("button", { name: "Orthographic" }),
+    );
+    expect(shown.getLayout().focused).toBe(0);
+    expect(session.orthographic(0)).toBe(false);
+    expect(session.orthographic(2)).toBe(true);
+
+    act(() => center(4).focus());
+    expect(shown.getLayout().focused).toBe(3);
   });
 
   it("leaves the undo and redo keys to the host's menu when the host turns history keys off", async () => {

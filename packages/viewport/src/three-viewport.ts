@@ -254,8 +254,8 @@ export class ThreeViewport implements Viewport {
     if (pane && !this.gesture) this.focusPane(this.panes.indexOf(pane));
   }
 
-  private focusPane(index: number): void {
-    if (index === this.focused || index < 0 || index >= this.panes.length) return;
+  focusPane(index: number): void {
+    if (this.gesture || index === this.focused || index < 0 || index >= this.panes.length) return;
     this.focused = index;
     this.updateLabels();
     this.emitter.emit("focusChange", { pane: index });
@@ -320,6 +320,10 @@ export class ThreeViewport implements Viewport {
       const { center, radius } = this.posedBounds(model);
       pane.rig.frameSphere(center, radius, false);
     }
+  }
+
+  paneOverlays(): HTMLElement[] {
+    return this.panes.map((pane) => pane.host);
   }
 
   getLayout(): PaneLayout {
@@ -868,12 +872,12 @@ export class ThreeViewport implements Viewport {
         this.renderer.setViewport(0, 0, this.width, this.height);
       }
     }
-    for (const pane of this.panes) {
+    for (const [index, pane] of this.panes.entries()) {
       this.placePins(pane);
       if (pane.rig.revision !== pane.lastCameraRevision) {
         pane.lastCameraRevision = pane.rig.revision;
         if (split) this.updateLabels();
-        this.emitter.emit("cameraChange", { camera: pane.rig.getAnchor() });
+        this.emitter.emit("cameraChange", { camera: pane.rig.getAnchor(), pane: index });
       }
     }
     for (const pane of this.panes) this.checkVisibility(pane);

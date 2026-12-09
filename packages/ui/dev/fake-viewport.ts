@@ -467,6 +467,8 @@ export class FakeViewport implements Viewport {
   readonly #canvas: HTMLCanvasElement;
   readonly #layer: HTMLDivElement;
   readonly #brush: HTMLDivElement;
+  readonly #paneHost: HTMLDivElement;
+  readonly #hiddenHosts: HTMLDivElement[] = [];
   readonly #maxPixelRatio: number;
   readonly #listeners = new Map<ViewportEventName, Set<(payload: never) => void>>();
   readonly #pins = new Map<string, HTMLButtonElement>();
@@ -504,7 +506,9 @@ export class FakeViewport implements Viewport {
     this.#brush.className = "fv-brush";
     this.#brush.hidden = true;
     this.#layer.append(this.#brush);
-    this.#container.append(this.#canvas, this.#layer);
+    this.#paneHost = document.createElement("div");
+    this.#paneHost.style.cssText = "position: absolute; inset: 0; pointer-events: none;";
+    this.#container.append(this.#canvas, this.#layer, this.#paneHost);
     this.#canvas.addEventListener("pointerdown", this.#onPointerDown);
     this.#canvas.addEventListener("pointermove", this.#onHover);
     this.#canvas.addEventListener("pointerleave", () => {
@@ -517,7 +521,7 @@ export class FakeViewport implements Viewport {
         ? null
         : new ResizeObserver(() => {
             this.#resize();
-            this.#emit("cameraChange", { camera: this.getCamera() });
+            this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
           });
     this.#observer?.observe(this.#container);
     this.#resize();
@@ -613,7 +617,28 @@ export class FakeViewport implements Viewport {
     this.#cameraTween = null;
     this.#camera = structuredClone(cameras[focused] ?? this.#camera);
     this.#emit("focusChange", { pane: focused });
-    this.#emit("cameraChange", { camera: this.getCamera() });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
+    this.#requestRender();
+  }
+
+  /** Draws only the focused pane, so the other panes' controls go to elements outside the document. */
+  paneOverlays(): HTMLElement[] {
+    return this.#panes.cameras.map((_, index) => {
+      if (index === this.#panes.focused) return this.#paneHost;
+      const hidden = this.#hiddenHosts[index] ?? document.createElement("div");
+      this.#hiddenHosts[index] = hidden;
+      return hidden;
+    });
+  }
+
+  focusPane(pane: number): void {
+    if (pane === this.#panes.focused || pane < 0 || pane >= this.#panes.cameras.length) return;
+    this.#panes.cameras[this.#panes.focused] = this.getCamera();
+    this.#panes = { ...this.#panes, focused: pane };
+    this.#cameraTween = null;
+    this.#camera = structuredClone(this.#panes.cameras[pane] ?? this.#camera);
+    this.#emit("focusChange", { pane });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane });
     this.#requestRender();
   }
 
@@ -637,7 +662,7 @@ export class FakeViewport implements Viewport {
     } else {
       this.#cameraTween = null;
       this.#camera = structuredClone(camera);
-      this.#emit("cameraChange", { camera: this.getCamera() });
+      this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
     }
     this.#requestRender();
   }
@@ -771,7 +796,7 @@ export class FakeViewport implements Viewport {
         ...(to.projection ? { projection: to.projection } : {}),
       };
       if (t >= 1) this.#cameraTween = null;
-      this.#emit("cameraChange", { camera: this.getCamera() });
+      this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
       again = this.#cameraTween !== null;
     }
     if (this.#playing) {
@@ -791,7 +816,7 @@ export class FakeViewport implements Viewport {
         }
         this.#seconds = seconds;
         this.#emitTime();
-        this.#emit("cameraChange", { camera: this.getCamera() });
+        this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
         again ||= this.#playing;
       }
     }
@@ -882,7 +907,7 @@ export class FakeViewport implements Viewport {
     const offset = sub(this.#camera.position, this.#camera.target);
     const factor = Math.exp(event.deltaY * 0.001);
     this.#camera = { ...this.#camera, position: add(this.#camera.target, scale(offset, factor)) };
-    this.#emit("cameraChange", { camera: this.getCamera() });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
     this.#requestRender();
   };
 
@@ -944,7 +969,7 @@ export class FakeViewport implements Viewport {
     yaw = ((yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
     const direction: Vec3 = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
     this.#camera = { ...this.#camera, position: add(this.#camera.target, scale(direction, distance)) };
-    this.#emit("cameraChange", { camera: this.getCamera() });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
     this.#requestRender();
   }
 
