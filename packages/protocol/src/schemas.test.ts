@@ -469,6 +469,15 @@ describe("viewStateSchema", () => {
     expect(viewStateSchema.parse(saved).outlineOpen).toBe(false);
     expect(viewStateSchema.parse({ ...saved, outlineOpen: true }).outlineOpen).toBe(true);
   });
+
+  it("keeps a split view's panes, which a view state saved before split views lacks", () => {
+    const saved = { camera, clip: null, frame: 0, range: null, display: { mode: "lit", skeleton: false } };
+    expect(viewStateSchema.parse(saved).split).toBeUndefined();
+    const split = { layout: "quad", cameras: [camera, camera, camera, camera], focused: 2 };
+    expect(viewStateSchema.parse({ ...saved, split }).split).toEqual(split);
+    expect(viewStateSchema.safeParse({ ...saved, split: { ...split, layout: "single" } }).success).toBe(false);
+    expect(viewStateSchema.safeParse({ ...saved, split: { ...split, cameras: [] } }).success).toBe(false);
+  });
 });
 
 describe("command definitions", () => {

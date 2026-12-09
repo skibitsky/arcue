@@ -119,10 +119,13 @@ export class TestViewport implements Viewport {
       (_, index): CameraAnchor =>
         structuredClone(options?.cameras?.[index] ?? { ...this.camera, position: [index, 1, 4] }),
     );
-    const focused = options?.focused ?? free;
+    const asked = options?.focused ?? free;
+    const focused = Number.isInteger(asked) && asked >= 0 && asked < count ? asked : free;
     if (!options?.cameras) cameras[free] = structuredClone(this.camera);
     this.camera = structuredClone(cameras[focused] ?? this.camera);
     this.panes = { layout, cameras, focused };
+    this.emit("focusChange", { pane: focused });
+    this.emit("cameraChange", { camera: this.getCamera() });
   }
   getLayout(): PaneLayout {
     const cameras = this.panes.cameras.length > 0 ? structuredClone(this.panes.cameras) : [this.getCamera()];
@@ -137,7 +140,8 @@ export class TestViewport implements Viewport {
     this.emit("focusChange", { pane: index });
   }
   paneSize() {
-    return { width: 400, height: 300 };
+    const { layout } = this.panes;
+    return { width: layout === "single" ? 400 : 200, height: layout === "quad" ? 150 : 300 };
   }
   getCamera() {
     return structuredClone(this.camera);

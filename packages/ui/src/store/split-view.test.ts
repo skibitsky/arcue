@@ -42,7 +42,6 @@ describe("split view", () => {
     session.setLayout("columns");
     viewport.focusPane(1);
     session.setCamera(FRONT, false);
-    viewport.paneSize = () => ({ width: 200, height: 300 });
     viewport.emit("pinPlaced", { anchor: POINT });
     session.setBoxText("Lean the head forward.");
     await session.submitBox();
@@ -51,6 +50,25 @@ describe("split view", () => {
     expect(create?.input).toMatchObject({ camera: FRONT });
     const shot = viewport.screenshots.at(-1);
     expect(shot && shot.height / shot.width).toBeCloseTo(1.5, 2);
+  });
+
+  it("restores the saved camera in the focused pane, whatever the saved panes hold", async () => {
+    const { client, store, session, assetId } = await openStone();
+    session.setLayout("columns");
+    const saved = store.releaseAsset(assetId);
+    if (!saved?.split) throw new Error("The tab had a split view.");
+    await client.execute("view.reportState", {
+      assetId,
+      state: { ...saved, camera: FRONT, split: { ...saved.split, cameras: [saved.camera], focused: 1 } },
+    });
+    await client.execute("asset.open", { path: session.state.get().summary.path });
+    const again = store.session(assetId);
+    if (!again) throw new Error("The tab came back.");
+    const shown = new TestViewport();
+    again.attachViewport(shown);
+    await flush();
+    expect(shown.getLayout()).toMatchObject({ layout: "columns", focused: 1 });
+    expect(shown.getCamera()).toEqual(FRONT);
   });
 
   it("refuses a layout before the view shows the model", async () => {

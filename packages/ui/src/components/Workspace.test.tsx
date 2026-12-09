@@ -386,19 +386,22 @@ describe("Workspace", () => {
 
   it("turns the focused pane with the numpad keys and shows its side in the view menu", async () => {
     const { session, viewport } = await renderStone();
-    const user = userEvent.setup();
     act(() => session.setLayout("quad"));
     const shown = viewport();
     if (!shown) throw new Error("No view.");
     act(() => shown.focusPane(0));
-    fireEvent.keyDown(window, { key: "1", code: "Numpad1" });
+    const before = shown.getLayout().cameras;
+    fireEvent.keyDown(window, { key: "7", code: "Numpad7" });
+    const after = shown.getLayout().cameras;
     expect(session.viewState()?.split?.focused).toBe(0);
-    expect(session.viewSide()).toBe("front");
-    await user.click(screen.getByRole("button", { name: "View from" }));
+    expect(session.viewSide()).toBe("top");
+    expect(after[0]?.projection).toBe("orthographic");
+    expect(after.slice(1)).toEqual(before.slice(1));
+    act(() => shown.emit("cameraChange", { camera: shown.camera }));
+    const gizmo = within(screen.getByRole("group", { name: "View orientation" }));
+    fireEvent.contextMenu(gizmo.getByRole("button", { name: "Orthographic" }));
     expect(
-      within(screen.getByRole("menu"))
-        .getByRole("menuitemradio", { name: /^Front/ })
-        .getAttribute("aria-checked"),
+      within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Top/ }).getAttribute("aria-checked"),
     ).toBe("true");
   });
 

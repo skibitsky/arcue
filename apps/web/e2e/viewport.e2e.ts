@@ -168,6 +168,45 @@ test("the axis gizmo looks from a side, its center switches orthographic, and Al
   await expect(gizmo.getByRole("button", { name: "Top" })).toBeVisible();
 });
 
+test("four views share the pose and comments, and a pin takes the camera of its pane", async ({ page }) => {
+  await openWalk(page);
+  await page.getByRole("button", { name: "Split view" }).click();
+  await page.getByRole("menuitemradio", { name: /^Four views/ }).click();
+  await expect(page.locator(".arcue-vp-pane-label")).toHaveText(["Top", "Perspective", "Front", "Right"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Perspective");
+  const panes = page.locator(".arcue-vp-pane");
+  for (const index of [0, 1, 2, 3]) {
+    await expect
+      .poll(async () => (await pixelStats(page, await panes.nth(index).screenshot())).covered)
+      .toBeGreaterThan(0.02);
+  }
+
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  const front = await box(page.locator(".arcue-vp-surface").nth(2));
+  await page.mouse.click(front.x + front.width / 2, front.y + front.height * 0.48);
+  await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Front");
+  const commentBox = page.getByRole("form", { name: "Comment 1" });
+  await commentBox.getByRole("textbox", { name: "Comment text" }).fill("Widen the stance.");
+  await page.keyboard.press("Enter");
+  await expect(commentBox).toBeHidden();
+  await expect(page.locator(".arcue-vp-pin-dot", { hasText: /^1$/ })).toHaveCount(4);
+  await page.mouse.move(5, 5);
+  await settle(page);
+  await page.screenshot({ path: `${SHOTS}walk-four-views.png` });
+
+  const camera = await page.evaluate(async () => {
+    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { assets } = await client.query("asset.list", {});
+    const asset = assets[0];
+    if (!asset) throw new Error("No asset.");
+    const { comments } = await client.query("review.get", { assetId: asset.assetId });
+    return comments[0]?.camera ?? null;
+  });
+  expect(camera?.projection).toBe("orthographic");
+  expect(camera && camera.position[2] - camera.target[2]).toBeGreaterThan(0);
+  expect(camera && Math.abs(camera.position[0] - camera.target[0])).toBeLessThan(1e-6);
+});
+
 test("playing a clip advances the thin red playhead", async ({ page }) => {
   await openWalk(page);
   const head = page.locator(".tl-head");

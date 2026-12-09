@@ -372,7 +372,7 @@ export const commands = {
     output: z.void(),
   }),
   "view.setCamera": command({
-    description: "Move the camera.",
+    description: "Move the camera, the focused pane's in a split view.",
     runsIn: "view",
     input: z.object({ ...assetRef, camera: cameraAnchorSchema, animate: z.boolean().default(true) }),
     output: z.void(),
@@ -385,7 +385,8 @@ export const commands = {
     output: z.void(),
   }),
   "view.frame": command({
-    description: "Fit the model in the view, or a comment's target when commentId is given.",
+    description:
+      "Fit the model in the view, or a comment's target when commentId is given, in the focused pane of a split view.",
     runsIn: "view",
     input: z.object({ ...assetRef, commentId: commentIdSchema.nullable().default(null) }),
     output: z.void(),
@@ -437,14 +438,14 @@ export const commands = {
   }),
   "view.selectComment": command({
     description:
-      "Select a comment, jump to its time and restore its camera and the parts it showed, always showing the part that holds its target. Null clears the selection.",
+      "Select a comment, jump to its time and restore its camera, in the focused pane of a split view, and the parts it showed, always showing the part that holds its target. Null clears the selection.",
     runsIn: "view",
     input: z.object({ ...assetRef, commentId: commentIdSchema.nullable() }),
     output: z.void(),
   }),
   "view.screenshot": command({
     description:
-      "Render a PNG of the asset at a time and camera, by default the ones on screen. A range renders its start frame.",
+      "Render a PNG of the asset at a time and camera, by default the time on screen and the focused pane's camera. A range renders its start frame.",
     runsIn: "view",
     input: z.object({
       ...assetRef,

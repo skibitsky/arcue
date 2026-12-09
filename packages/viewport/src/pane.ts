@@ -84,6 +84,8 @@ export class Pane {
   visibilityInFlight = false;
   hoverRevision = -1;
   moving = false;
+  /** Looks from its side but waits for the model and a size to fit it. */
+  unframed = false;
 
   constructor(root: HTMLElement, renderer: WebGLRenderer, side: ViewSide | null, callbacks: PaneCallbacks) {
     const document = root.ownerDocument;
@@ -136,7 +138,7 @@ export class Pane {
     this.element.classList.toggle("has-right-edge", edges.right);
     this.element.classList.toggle("has-bottom-edge", edges.bottom);
     this.stamp++;
-    this.rig.setAspect(rect.width / rect.height);
+    this.rig.setAspect(Math.max(rect.width, 1) / Math.max(rect.height, 1));
     this.idPass.setSize(rect.width, rect.height);
   }
 

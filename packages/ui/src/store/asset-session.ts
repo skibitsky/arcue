@@ -474,10 +474,9 @@ export class AssetSession {
     if (saved?.split) {
       viewport.setLayout(saved.split.layout, { cameras: saved.split.cameras, focused: saved.split.focused });
       this.state.patch({ layout: saved.split.layout });
-    } else if (saved) {
-      viewport.setCamera(saved.camera, { animate: false });
     }
     if (saved) {
+      viewport.setCamera(saved.camera, { animate: false });
       this.setDisplayMode(saved.display.mode);
       this.setSkeleton(saved.display.skeleton);
       this.setPartView(saved.parts);

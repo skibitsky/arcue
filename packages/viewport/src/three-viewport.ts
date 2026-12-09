@@ -142,6 +142,8 @@ export class ThreeViewport implements Viewport {
 
   private width = 1;
   private height = 1;
+  /** The container had a size once, so panes can fit the model. */
+  private sized = false;
   private frameRequest = 0;
   private lastTick = 0;
   private contextLost = false;
@@ -212,9 +214,12 @@ export class ThreeViewport implements Viewport {
   }
 
   private createPane(side: ViewSide | null): Pane {
-    const pane = new Pane(this.root, this.renderer, side, {
+    const pane: Pane = new Pane(this.root, this.renderer, side, {
       onCameraChange: () => this.requestRender(),
-      onPinClick: (id) => this.emitter.emit("overlayClicked", { id }),
+      onPinClick: (id) => {
+        this.focusPane(this.panes.indexOf(pane));
+        this.emitter.emit("overlayClicked", { id });
+      },
       onPinHover: (id) => this.setHoveredOverlay(id),
     });
     this.listen(pane.surface, "pointermove", (event) => this.onPointerMove(pane, event), false, pane.detach);
@@ -246,7 +251,7 @@ export class ThreeViewport implements Viewport {
 
   private focusPaneAt(target: EventTarget | null): void {
     const pane = this.paneOf(target);
-    if (pane) this.focusPane(this.panes.indexOf(pane));
+    if (pane && !this.gesture) this.focusPane(this.panes.indexOf(pane));
   }
 
   private focusPane(index: number): void {
@@ -271,6 +276,7 @@ export class ThreeViewport implements Viewport {
     const base = kept.rig.destination();
     this.cancelGesture();
     this.dropStroke();
+    this.setHoveredOverlay(null);
     if (this.pointer.pane) this.onPointerLeave(this.pointer.pane);
     for (const pane of this.panes) if (pane !== kept) pane.dispose();
     const second: ViewSide = cameraSide(base) === "front" ? "right" : "front";
@@ -297,14 +303,23 @@ export class ThreeViewport implements Viewport {
     this.scheduleHover();
   }
 
-  /** Looks from a side of the model, fitting it when there is one. */
+  /** Looks from a side of the model, fitting it once there is one and the pane has its size. */
   private lookFromSide(pane: Pane, side: ViewSide, base: CameraAnchor): void {
     pane.rig.setAnchor(sideCamera(base, side), false);
+    pane.unframed = true;
+    this.frameUnframed();
+  }
+
+  private frameUnframed(): void {
     const model = this.model;
-    if (!model) return;
-    this.ensurePose();
-    const { center, radius } = this.posedBounds(model);
-    pane.rig.frameSphere(center, radius, false);
+    if (!model || !this.sized) return;
+    for (const pane of this.panes) {
+      if (!pane.unframed) continue;
+      pane.unframed = false;
+      this.ensurePose();
+      const { center, radius } = this.posedBounds(model);
+      pane.rig.frameSphere(center, radius, false);
+    }
   }
 
   getLayout(): PaneLayout {
@@ -870,9 +885,11 @@ export class ThreeViewport implements Viewport {
     if (width <= 0 || height <= 0 || this.disposed) return;
     this.width = width;
     this.height = height;
+    this.sized = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
     this.renderer.setSize(width, height, false);
     this.layoutPanes();
+    this.frameUnframed();
     this.renderNow();
   }
 
@@ -1033,7 +1050,7 @@ export class ThreeViewport implements Viewport {
     const pane = this.paneOf(event.target);
     if (!pane) return;
     if (this.gesture) {
-      if (event.target === this.gesture.pane.surface) this.cancelGesture();
+      if (this.panes.some((candidate) => candidate.surface === event.target)) this.cancelGesture();
       return;
     }
     this.focusPane(this.panes.indexOf(pane));
@@ -1346,7 +1363,6 @@ export class ThreeViewport implements Viewport {
     this.stopPixelRatioWatch();
     for (const detach of this.detach) detach();
     for (const pane of this.panes) pane.dispose();
-    this.panes = [];
     this.model?.dispose();
     this.skeleton?.dispose();
     this.model = null;

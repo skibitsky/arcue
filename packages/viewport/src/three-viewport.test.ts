@@ -578,6 +578,69 @@ describe("panes", () => {
     expect(rounded(view.getCamera())).toEqual(rounded(saved.cameras[3]));
   });
 
+  it("fits the side panes of a view in a hidden tab once it has a size", async () => {
+    const hidden = document.createElement("div");
+    let size = 0;
+    Object.defineProperty(hidden, "clientWidth", { get: () => size * 4 });
+    Object.defineProperty(hidden, "clientHeight", { get: () => size * 3 });
+    document.body.append(hidden);
+    const late = new ThreeViewport({ container: hidden });
+    try {
+      await late.setScene(stripScene());
+      late.setLayout("quad");
+      const finite = () => late.getLayout().cameras.every((camera) => camera.position.every(Number.isFinite));
+      expect(finite()).toBe(true);
+      const unfitted = late.getLayout().cameras[3];
+      size = 100;
+      late.setActive(false);
+      late.setActive(true);
+      expect(finite()).toBe(true);
+      expect(late.getLayout().cameras[3]).not.toEqual(unfitted);
+      expect(late.getLayout().cameras[3]?.projection).toBe("orthographic");
+    } finally {
+      late.dispose();
+      hidden.remove();
+    }
+  });
+
+  it("forgets a hovered pin of a pane that goes away, and focuses a pane whose pin is pressed from the keyboard", () => {
+    view.setOverlays([{ id: "c1", number: 1, state: "draft", anchor: surface(0), selected: false }]);
+    view.setLayout("columns");
+    const pinIn = (pane: number) => {
+      const element = container
+        .querySelectorAll<HTMLElement>(".arcue-vp-pane")
+        [pane]?.querySelector("[data-overlay-id]");
+      if (!element) throw new Error(`No pin in pane ${pane}.`);
+      return element;
+    };
+    const clicked: string[] = [];
+    view.on("overlayClicked", ({ id }) => clicked.push(id));
+    pinIn(1).dispatchEvent(new PointerEvent("pointerenter"));
+    expect(pinIn(0).classList.contains("is-hovered")).toBe(true);
+    (pinIn(1) as HTMLButtonElement).click();
+    expect(view.getLayout().focused).toBe(1);
+    expect(clicked).toEqual(["c1"]);
+    view.setLayout("single");
+    expect(pin("c1").classList.contains("is-hovered")).toBe(false);
+  });
+
+  it("keeps the focus on the pane of a gesture while the wheel turns over another", () => {
+    view.setLayout("columns");
+    sendTo(0, "pointerdown", 40, 40);
+    paneSurface(1).dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    expect(view.getLayout().focused).toBe(0);
+    sendTo(0, "pointerup", 40, 40);
+    paneSurface(1).dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    expect(view.getLayout().focused).toBe(1);
+  });
+
+  it("still gives its camera after it is disposed", () => {
+    view.setLayout("quad");
+    const camera = view.getCamera();
+    view.dispose();
+    expect(view.getCamera()).toEqual(camera);
+  });
+
   it("gives screen positions in the focused pane, from the view's top left", () => {
     const anchor = surface(0);
     const single = view.screenPosition(anchor);
