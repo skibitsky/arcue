@@ -214,6 +214,28 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   expect(camera && Math.abs(camera.position[0] - camera.target[0])).toBeLessThan(1e-6);
 });
 
+test("dragging the line between two views resizes them, and a double click evens them", async ({ page }) => {
+  await openWalk(page);
+  await page.getByRole("button", { name: "Split view" }).click();
+  await page.getByRole("menuitemradio", { name: /^Two views/ }).click();
+  const panes = page.locator(".arcue-vp-pane");
+  const line = page.getByRole("separator", { name: "Resize the left and right views" });
+  const start = await box(line);
+  const even = (await box(panes.nth(0))).width;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + start.width / 2 + 120, start.y + start.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await box(panes.nth(0))).width).toBeCloseTo(even + 120, -1);
+  for (const index of [0, 1]) {
+    await expect
+      .poll(async () => (await pixelStats(page, await panes.nth(index).screenshot())).covered)
+      .toBeGreaterThan(0.02);
+  }
+  await line.dblclick();
+  await expect.poll(async () => (await box(panes.nth(0))).width).toBeCloseTo(even, -1);
+});
+
 test("playing a clip advances the thin red playhead", async ({ page }) => {
   await openWalk(page);
   const head = page.locator(".tl-head");

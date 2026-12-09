@@ -601,7 +601,12 @@ describe("panes", () => {
     view.setLayout("quad");
     const saved = view.getLayout();
     view.setLayout("single");
-    expect(view.getLayout()).toEqual({ layout: "single", cameras: [saved.cameras[1]], focused: 0 });
+    expect(view.getLayout()).toEqual({
+      layout: "single",
+      cameras: [saved.cameras[1]],
+      focused: 0,
+      dividers: { x: 0.5, y: 0.5 },
+    });
     expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(0);
     view.setLayout("quad", { cameras: saved.cameras, focused: 3 });
     const restored = view.getLayout();
@@ -689,6 +694,65 @@ describe("panes", () => {
     view.paneOverlays()[1]?.append(control);
     control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
     expect(view.getLayout().focused).toBe(1);
+  });
+
+  function divider(kind: "vertical" | "horizontal" | "corner"): HTMLElement {
+    const element = container.querySelector<HTMLElement>(`.arcue-vp-divider.is-${kind}`);
+    if (!element) throw new Error(`No ${kind} divider.`);
+    return element;
+  }
+
+  function dragDivider(element: HTMLElement, from: [number, number], to: [number, number]): void {
+    const init = { bubbles: true, button: 0, buttons: 1, pointerId: 2, pointerType: "mouse" };
+    element.dispatchEvent(new PointerEvent("pointerdown", { ...init, clientX: from[0], clientY: from[1] }));
+    element.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: to[0], clientY: to[1] }));
+    element.dispatchEvent(new PointerEvent("pointerup", { ...init, buttons: 0, clientX: to[0], clientY: to[1] }));
+  }
+
+  it("moves the line between two panes with a drag, keeps each pane wide enough, and evens them on a double click", () => {
+    const moves: unknown[] = [];
+    view.on("dividersChange", ({ dividers }) => moves.push(dividers));
+    expect(divider("vertical").hidden).toBe(true);
+    view.setLayout("columns");
+    expect(divider("vertical").hidden).toBe(false);
+    expect(divider("horizontal").hidden).toBe(true);
+    const before = view.getLayout().cameras;
+    dragDivider(divider("vertical"), [200, 100], [260, 100]);
+    expect(view.getLayout().dividers).toEqual({ x: 0.65, y: 0.5 });
+    expect(view.paneSize()).toEqual({ width: 260, height: 300 });
+    expect(moves).toEqual([{ x: 0.65, y: 0.5 }]);
+    expect(view.getLayout().focused).toBe(0);
+    expect(view.getLayout().cameras.map((camera) => camera.position)).toEqual(before.map((camera) => camera.position));
+    runFrames();
+    expect(fake.renderer.viewports.slice(-3)).toEqual([
+      [0, 0, 260, 300],
+      [260, 0, 140, 300],
+      [0, 0, 400, 300],
+    ]);
+
+    dragDivider(divider("vertical"), [260, 100], [390, 100]);
+    expect(view.getLayout().dividers.x).toBeCloseTo(0.7);
+    divider("vertical").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(view.getLayout().dividers).toEqual({ x: 0.5, y: 0.5 });
+    divider("vertical").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(view.getLayout().dividers.x).toBeCloseTo(0.48);
+    expect(divider("vertical").getAttribute("aria-valuenow")).toBe("48");
+    expect(moves).toHaveLength(4);
+  });
+
+  it("moves both lines of four panes from where they cross, and keeps given lines until the layout changes", () => {
+    view.setLayout("quad");
+    dragDivider(divider("corner"), [200, 150], [160, 180]);
+    expect(view.getLayout().dividers).toEqual({ x: 0.4, y: 0.6 });
+    dragDivider(divider("horizontal"), [100, 180], [100, 120]);
+    expect(view.getLayout().dividers).toEqual({ x: 0.4, y: 0.4 });
+    const saved = view.getLayout();
+    view.setLayout("single");
+    view.setLayout("quad", { cameras: saved.cameras, focused: saved.focused, dividers: saved.dividers });
+    expect(view.getLayout().dividers).toEqual({ x: 0.4, y: 0.4 });
+    expect(view.paneSize()).toEqual({ width: 240, height: 120 });
+    view.setLayout("columns");
+    expect(view.getLayout().dividers).toEqual({ x: 0.5, y: 0.5 });
   });
 
   it("keeps the focus on the pane of a gesture while the wheel turns over another", () => {

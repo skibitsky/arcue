@@ -1,6 +1,8 @@
+import type { PaneDividers } from "@arcue/protocol";
 import type { WebGLRenderer } from "three";
 import type { ViewSide } from "./math/view-side";
 import { BrushCursor } from "./overlay/brush";
+import { clampDivider, EVEN_DIVIDERS } from "./overlay/dividers";
 import { PinLayer } from "./overlay/pins";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { CameraRig } from "./render/camera-rig";
@@ -145,10 +147,22 @@ export class Pane {
   }
 }
 
+/** Where the lines between panes sit, in whole CSS pixels from the view's top left. */
+export function dividerLines(width: number, height: number, dividers: PaneDividers): { x: number; y: number } {
+  return {
+    x: Math.round(width * clampDivider(dividers.x, width)),
+    y: Math.round(height * clampDivider(dividers.y, height)),
+  };
+}
+
 /** Each pane's rectangle, whole pixels that tile the view, left to right and then top to bottom. */
-export function paneRects(count: number, width: number, height: number): PaneRect[] {
-  const left = Math.round(width / 2);
-  const top = Math.round(height / 2);
+export function paneRects(
+  count: number,
+  width: number,
+  height: number,
+  dividers: PaneDividers = EVEN_DIVIDERS,
+): PaneRect[] {
+  const { x: left, y: top } = dividerLines(width, height, dividers);
   if (count === 2) {
     return [
       { x: 0, y: 0, width: left, height },

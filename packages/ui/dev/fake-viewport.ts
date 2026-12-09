@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection, ViewLayout } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneDividers, TimeSelection, ViewLayout } from "@arcue/protocol";
 import type {
   CameraAnchor,
   Clip,
@@ -486,7 +486,7 @@ export class FakeViewport implements Viewport {
   #tool: ToolId = "view";
   #brushRadius = 22;
   #camera: CameraAnchor = DEFAULT_CAMERA;
-  #panes: PaneLayout = { layout: "single", cameras: [DEFAULT_CAMERA], focused: 0 };
+  #panes: PaneLayout = { layout: "single", cameras: [DEFAULT_CAMERA], focused: 0, dividers: { x: 0.5, y: 0.5 } };
   #overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] = [];
   #stroke: Vec3[] = [];
@@ -605,7 +605,10 @@ export class FakeViewport implements Viewport {
   }
 
   /** Keeps every pane's camera, but draws only the focused pane's. */
-  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void {
+  setLayout(
+    layout: ViewLayout,
+    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
+  ): void {
     const sides = { single: [null], columns: [null, "front"], quad: ["top", null, "front", "right"] } as const;
     const free = sides[layout].indexOf(null);
     const cameras = sides[layout].map((side, index) =>
@@ -616,7 +619,7 @@ export class FakeViewport implements Viewport {
     );
     const asked = options?.focused ?? free;
     const focused = Number.isInteger(asked) && asked >= 0 && asked < cameras.length ? asked : free;
-    this.#panes = { layout, cameras, focused };
+    this.#panes = { layout, cameras, focused, dividers: { ...(options?.dividers ?? { x: 0.5, y: 0.5 }) } };
     this.#cameraTween = null;
     this.#camera = structuredClone(cameras[focused] ?? this.#camera);
     this.#emit("focusChange", { pane: focused });

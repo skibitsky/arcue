@@ -425,6 +425,7 @@ export class AssetSession {
         this.camera.patch({ tick: this.camera.get().tick + 1, views });
         this.#scheduleReport();
       }),
+      viewport.on("dividersChange", () => this.#scheduleReport()),
       viewport.on("focusChange", () => {
         const { tick, views, focuses } = this.camera.get();
         const { cameras } = viewport.getLayout();
@@ -482,8 +483,9 @@ export class AssetSession {
     this.#savedView = null;
     this.#pendingShow = null;
     if (saved?.split) {
-      viewport.setLayout(saved.split.layout, { cameras: saved.split.cameras, focused: saved.split.focused });
-      this.state.patch({ layout: saved.split.layout });
+      const { layout, cameras, focused, dividers } = saved.split;
+      viewport.setLayout(layout, { cameras, focused, ...(dividers ? { dividers } : {}) });
+      this.state.patch({ layout });
       this.#freeCameras = [];
     }
     if (saved) {
@@ -1590,7 +1592,14 @@ export class AssetSession {
       ...(box ? { box: savedBox(box) } : {}),
       ...(note !== "" ? { note } : {}),
       ...(panes.layout !== "single"
-        ? { split: { layout: panes.layout, cameras: panes.cameras, focused: panes.focused } }
+        ? {
+            split: {
+              layout: panes.layout,
+              cameras: panes.cameras,
+              focused: panes.focused,
+              ...(panes.dividers.x !== 0.5 || panes.dividers.y !== 0.5 ? { dividers: panes.dividers } : {}),
+            },
+          }
         : {}),
     };
   }

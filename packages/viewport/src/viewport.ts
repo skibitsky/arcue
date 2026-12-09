@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection, ViewLayout } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneDividers, TimeSelection, ViewLayout } from "@arcue/protocol";
 import type {
   CameraAnchor,
   PartView,
@@ -73,6 +73,8 @@ export interface ViewportEvents {
   cameraChange: { camera: CameraAnchor; pane: number };
   /** Another pane took the focus, as when the pointer goes down in it, or the layout changed. */
   focusChange: { pane: number };
+  /** A drag, key or double click moved the lines between panes, sent once it is done. */
+  dividersChange: { dividers: PaneDividers };
   /**
    * The browser took the view's graphics context away, as after a GPU reset. The view draws nothing until the context
    * comes back, then rebuilds itself and sends `contextRestored`.
@@ -90,6 +92,8 @@ export interface PaneLayout {
   cameras: CameraAnchor[];
   /** The pane that the camera, framing, `screenPosition`, `computeContext` and screenshots use. */
   focused: number;
+  /** Where the lines between panes sit; a layout change makes them even. */
+  dividers: PaneDividers;
 }
 
 /** Where an anchor's point is on screen, in CSS pixels from the container's top left. */
@@ -143,7 +147,10 @@ export interface Viewport {
    * cameras, the focused pane's camera moves to the free pane, the focused one, and the others look from the front, or
    * in four panes from the top, front and right, orthographic and fitting the model.
    */
-  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void;
+  setLayout(
+    layout: ViewLayout,
+    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
+  ): void;
   getLayout(): PaneLayout;
   /** Gives a pane the focus, as a pointer going down in it does. A pane keeps the focus while a gesture in it lasts. */
   focusPane(pane: number): void;

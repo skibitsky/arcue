@@ -3,6 +3,7 @@ import type {
   CommandName,
   CommandOutput,
   ComputedContext,
+  PaneDividers,
   QueryOutput,
   TimeSelection,
   ViewLayout,
@@ -65,10 +66,11 @@ export class TestViewport implements Viewport {
   parts: PartView | null = null;
   camera: CameraAnchor = { position: [0, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
   /** The other panes' cameras, by pane; the focused pane's is `camera`. */
-  panes: { layout: ViewLayout; cameras: CameraAnchor[]; focused: number } = {
+  panes: { layout: ViewLayout; cameras: CameraAnchor[]; focused: number; dividers: PaneDividers } = {
     layout: "single",
     cameras: [],
     focused: 0,
+    dividers: { x: 0.5, y: 0.5 },
   };
   overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] | null = null;
@@ -121,7 +123,10 @@ export class TestViewport implements Viewport {
   setBrushSize(radius: number) {
     this.brush = radius;
   }
-  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }) {
+  setLayout(
+    layout: ViewLayout,
+    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
+  ) {
     const count = layout === "quad" ? 4 : layout === "columns" ? 2 : 1;
     const free = layout === "quad" ? 1 : 0;
     const kept = this.#overlays[this.panes.focused];
@@ -137,14 +142,15 @@ export class TestViewport implements Viewport {
     const focused = Number.isInteger(asked) && asked >= 0 && asked < count ? asked : free;
     if (!options?.cameras) cameras[free] = structuredClone(this.camera);
     this.camera = structuredClone(cameras[focused] ?? this.camera);
-    this.panes = { layout, cameras, focused };
+    this.panes = { layout, cameras, focused, dividers: { ...(options?.dividers ?? { x: 0.5, y: 0.5 }) } };
     this.emit("focusChange", { pane: focused });
     this.emit("cameraChange", { camera: this.getCamera(), pane: focused });
   }
   getLayout(): PaneLayout {
     const cameras = this.panes.cameras.length > 0 ? structuredClone(this.panes.cameras) : [this.getCamera()];
     cameras[this.panes.focused] = this.getCamera();
-    return { layout: this.panes.layout, cameras, focused: this.panes.focused };
+    const { layout, focused, dividers } = this.panes;
+    return { layout, cameras, focused, dividers: { ...dividers } };
   }
   /** An element per pane, for the controls the UI puts over each pane; a layout change keeps the focused pane's. */
   paneOverlays(): HTMLElement[] {

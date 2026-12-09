@@ -52,6 +52,62 @@ export const VIEWPORT_CSS = `
   pointer-events: none;
   z-index: 3;
 }
+.arcue-vp-divider {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+  outline: none;
+}
+.arcue-vp-divider.is-vertical {
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  cursor: col-resize;
+}
+.arcue-vp-divider.is-horizontal {
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 7px;
+  cursor: row-resize;
+}
+.arcue-vp-divider.is-corner {
+  left: -6px;
+  top: -6px;
+  width: 13px;
+  height: 13px;
+  z-index: 6;
+  cursor: move;
+}
+.arcue-vp-divider.is-vertical::before,
+.arcue-vp-divider.is-horizontal::before {
+  content: "";
+  position: absolute;
+  background: transparent;
+  transition: background-color ${cssToken("--duration-fast")} ${cssToken("--ease-standard")};
+}
+.arcue-vp-divider.is-vertical::before {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 3px;
+}
+.arcue-vp-divider.is-horizontal::before {
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 3px;
+}
+.arcue-vp-divider:hover::before {
+  background: ${cssVar("textFaint")};
+  transition-delay: 0.2s;
+}
+.arcue-vp-divider.is-dragging::before,
+.arcue-vp-divider:focus-visible::before {
+  background: ${cssVar("textMuted")};
+  transition-delay: 0s;
+}
 .arcue-vp-pin {
   position: absolute;
   left: 0;
@@ -163,7 +219,8 @@ export const VIEWPORT_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .arcue-vp-pin-dot,
-  .arcue-vp-brush {
+  .arcue-vp-brush,
+  .arcue-vp-divider::before {
     transition: none;
   }
   .arcue-vp-pin-dot,

@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection, ViewLayout } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneDividers, TimeSelection, ViewLayout } from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
 import { defaultPartView, visibleMeshes } from "@arcue/scene";
@@ -23,8 +23,9 @@ import { clampToClip, poseAt, worldMatrices } from "./math/pose";
 import { jointMatrices, meshSkinMatrices, posedVertex } from "./math/skinning";
 import { viewLabel } from "./math/view-label";
 import { cameraSide, sideCamera, type ViewSide } from "./math/view-side";
+import { clampDivider, DividerHandles, EVEN_DIVIDERS } from "./overlay/dividers";
 import { installStyles } from "./overlay/styles";
-import { type OverlayEntry, Pane, type PinCandidate, paneRects } from "./pane";
+import { dividerLines, type OverlayEntry, Pane, type PinCandidate, paneRects } from "./pane";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera, regionRadius, resolveAnchor, triangleCorners } from "./render/anchor-points";
 import type { IdSample } from "./render/id-pass";
@@ -106,6 +107,8 @@ export class ThreeViewport implements Viewport {
   private panes: Pane[] = [];
   private layout: ViewLayout = "single";
   private focused = 0;
+  private dividers: PaneDividers = { ...EVEN_DIVIDERS };
+  private readonly handles: DividerHandles;
   private brushRadius = 22;
   private readonly resizeObserver: ResizeObserver;
   private readonly detach: (() => void)[] = [];
@@ -183,6 +186,15 @@ export class ThreeViewport implements Viewport {
     this.renderer = createRenderer(this.canvas);
     this.stage = new Stage(this.renderer, this.palette);
     this.panes = [this.createPane(null)];
+    this.handles = new DividerHandles(this.root, {
+      bounds: () => {
+        const { left, top } = this.root.getBoundingClientRect();
+        return { left, top, width: this.width, height: this.height };
+      },
+      get: () => this.dividers,
+      move: (dividers) => this.moveDividers(dividers),
+      done: () => this.emitter.emit("dividersChange", { dividers: { ...this.dividers } }),
+    });
 
     this.listen(this.root, "pointerdown", (event) => this.onPointerDown(event), true);
     this.listen(this.root, "wheel", (event) => this.focusPaneAt(event.target), true);
@@ -269,7 +281,10 @@ export class ThreeViewport implements Viewport {
     }
   }
 
-  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void {
+  setLayout(
+    layout: ViewLayout,
+    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
+  ): void {
     if (this.disposed) return;
     const cameras = options?.cameras;
     if (layout === this.layout && !cameras) return;
@@ -293,6 +308,7 @@ export class ThreeViewport implements Viewport {
     for (const pane of this.panes.slice(0, free)) kept.element.before(pane.element);
     this.layout = layout;
     this.focused = -1;
+    this.dividers = { ...(options?.dividers ?? EVEN_DIVIDERS) };
     this.layoutPanes();
     for (const [index, pane] of this.panes.entries()) {
       const camera = cameras?.[index];
@@ -337,6 +353,7 @@ export class ThreeViewport implements Viewport {
       layout: this.layout,
       cameras: this.panes.map((pane) => pane.rig.destination()),
       focused: this.focused,
+      dividers: { ...this.dividers },
     };
   }
 
@@ -902,8 +919,16 @@ export class ThreeViewport implements Viewport {
     this.renderNow();
   }
 
+  private moveDividers(dividers: PaneDividers): void {
+    if (this.disposed) return;
+    this.dividers = { x: clampDivider(dividers.x, this.width), y: clampDivider(dividers.y, this.height) };
+    this.layoutPanes();
+    this.requestRender();
+  }
+
   private layoutPanes(): void {
-    const rects = paneRects(this.panes.length, this.width, this.height);
+    this.handles.place(this.layout, dividerLines(this.width, this.height, this.dividers));
+    const rects = paneRects(this.panes.length, this.width, this.height, this.dividers);
     for (const [index, pane] of this.panes.entries()) {
       const rect = rects[index];
       if (!rect) continue;
@@ -1373,6 +1398,7 @@ export class ThreeViewport implements Viewport {
     this.stopPixelRatioWatch();
     for (const detach of this.detach) detach();
     for (const pane of this.panes) pane.dispose();
+    this.handles.dispose();
     this.model?.dispose();
     this.skeleton?.dispose();
     this.model = null;

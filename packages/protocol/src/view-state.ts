@@ -42,6 +42,12 @@ export const savedBoxSchema = z.object({
 /** How a view is split: one pane, two side by side, or four, two by two. */
 export const viewLayoutSchema = z.enum(["single", "columns", "quad"]);
 
+/** Where the lines between panes sit, as shares of the view's width and height from its top left. */
+export const paneDividersSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+});
+
 /**
  * A view split into panes, each with its own camera, given left to right and then top to bottom. `focused` is the pane
  * that camera commands act on; the view state's `camera` is its camera.
@@ -50,6 +56,8 @@ export const splitViewSchema = z.object({
   layout: z.enum(["columns", "quad"]),
   cameras: z.array(cameraAnchorSchema).min(1).max(4),
   focused: indexSchema,
+  /** Absent while the panes are even. */
+  dividers: paneDividersSchema.optional(),
 });
 
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
@@ -93,6 +101,7 @@ export const windowTabsSchema = z.object({
 export type DisplayMode = z.output<typeof displayModeSchema>;
 export type ViewLayout = z.output<typeof viewLayoutSchema>;
 export type SplitView = z.output<typeof splitViewSchema>;
+export type PaneDividers = z.output<typeof paneDividersSchema>;
 export type SavedBox = z.output<typeof savedBoxSchema>;
 export type PartView = z.output<typeof partViewSchema>;
 export type ViewState = z.output<typeof viewStateSchema>;

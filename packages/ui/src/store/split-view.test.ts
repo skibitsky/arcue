@@ -34,7 +34,7 @@ describe("split view", () => {
     const layout = viewport.getLayout();
 
     const saved = store.releaseAsset(assetId);
-    expect(saved?.split).toEqual(layout);
+    expect(saved?.split).toEqual({ layout: layout.layout, cameras: layout.cameras, focused: layout.focused });
     await client.execute("asset.open", { path: session.state.get().summary.path });
     const again = store.session(assetId);
     if (!again) throw new Error("The tab came back.");
@@ -78,6 +78,27 @@ describe("split view", () => {
     await flush();
     expect(shown.getLayout()).toMatchObject({ layout: "columns", focused: 1 });
     expect(shown.getCamera()).toEqual(FRONT);
+  });
+
+  it("reports moved dividers and restores them, and leaves even ones out", async () => {
+    const { client, store, session, viewport, timers, assetId } = await openStone();
+    session.setLayout("quad");
+    expect(session.viewState()?.split?.dividers).toBeUndefined();
+    viewport.panes.dividers = { x: 0.4, y: 0.6 };
+    viewport.emit("dividersChange", { dividers: { x: 0.4, y: 0.6 } });
+    timers.advance(400);
+    await flush();
+    const reported = client.calls.filter((call) => call.name === "view.reportState").at(-1);
+    expect(reported?.input).toMatchObject({ state: { split: { dividers: { x: 0.4, y: 0.6 } } } });
+
+    store.releaseAsset(assetId);
+    await client.execute("asset.open", { path: session.state.get().summary.path });
+    const again = store.session(assetId);
+    if (!again) throw new Error("The tab came back.");
+    const shown = new TestViewport();
+    again.attachViewport(shown);
+    await flush();
+    expect(shown.getLayout().dividers).toEqual({ x: 0.4, y: 0.6 });
   });
 
   it("focuses the pane a command names, in a new layout or the one shown", async () => {
