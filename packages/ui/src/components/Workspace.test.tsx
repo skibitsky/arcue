@@ -169,6 +169,52 @@ describe("Workspace", () => {
     expect(session.state.get().tool).toBe("view");
   });
 
+  it("looks from the sides with Blender's numpad keys, on the numpad or the digit row", async () => {
+    const { viewport } = await renderStone();
+    const direction = () => {
+      const camera = viewport()?.camera;
+      if (!camera) return null;
+      const offset = camera.position.map((value, axis) => value - (camera.target[axis] ?? 0));
+      const length = Math.hypot(...offset);
+      return offset.map((value) => Math.round(value / length) + 0);
+    };
+    fireEvent.keyDown(window, { key: "3", code: "Numpad3" });
+    expect(direction()).toEqual([1, 0, 0]);
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    fireEvent.keyDown(window, { key: "7", code: "Digit7", ctrlKey: true });
+    expect(direction()).toEqual([0, -1, 0]);
+    fireEvent.keyDown(window, { key: "9", code: "Numpad9" });
+    expect(direction()).toEqual([0, 1, 0]);
+    fireEvent.keyDown(window, { key: "5", code: "Numpad5" });
+    expect(viewport()?.camera.projection).toBeUndefined();
+    fireEvent.keyDown(window, { key: "1", code: "Digit1" });
+    expect(direction()).toEqual([0, 0, 1]);
+    fireEvent.keyDown(window, { key: "!", code: "Digit1", shiftKey: true });
+    fireEvent.keyDown(window, { key: "5", code: "Digit5", ctrlKey: true });
+    expect(viewport()?.camera.projection).toBe("orthographic");
+  });
+
+  it("looks from a side and switches orthographic from the view menu", async () => {
+    const { viewport } = await renderStone();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "View from" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Top/ }));
+    const camera = viewport()?.camera;
+    expect(camera?.projection).toBe("orthographic");
+    expect(camera && camera.position[1] - camera.target[1]).toBeGreaterThan(0);
+    const shown = viewport();
+    if (shown) act(() => shown.emit("cameraChange", { camera: shown.camera }));
+
+    await user.click(screen.getByRole("button", { name: "View from" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitemradio", { name: /^Top/ }).getAttribute("aria-checked")).toBe("true");
+    expect(menu.getByRole("menuitemradio", { name: /^Back/ }).textContent).toMatch(/Ctrl\+1|⌃1/);
+    const orthographic = menu.getByRole("menuitemcheckbox", { name: /Orthographic/ });
+    expect(orthographic.getAttribute("aria-checked")).toBe("true");
+    await user.click(orthographic);
+    expect(viewport()?.camera.projection).toBeUndefined();
+  });
+
   it("leaves the undo and redo keys to the host's menu when the host turns history keys off", async () => {
     const { client, store } = setup();
     render(<Workspace store={store} createViewport={() => new TestViewport()} now={() => NOW} historyKeys={false} />);

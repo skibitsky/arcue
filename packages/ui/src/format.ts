@@ -112,3 +112,8 @@ export function modShortcut(key: string, options: { shift?: boolean } = {}): str
   if (isMacPlatform()) return `⌘${options.shift ? "⇧" : ""}${key}`;
   return `Ctrl+${options.shift ? "Shift+" : ""}${key}`;
 }
+
+/** Shortcut text for Ctrl, which stays Ctrl on macOS: "⌃1" there, "Ctrl+1" elsewhere. */
+export function ctrlShortcut(key: string): string {
+  return isMacPlatform() ? `⌃${key}` : `Ctrl+${key}`;
+}

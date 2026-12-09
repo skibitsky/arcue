@@ -22,6 +22,11 @@ describe("viewLabel", () => {
     expect(viewLabel([0, -5, 0.1], [0, 0, 0])).toBe("bottom");
   });
 
+  it("says when the view is orthographic", () => {
+    expect(viewLabel([0, 0, 3], [0, 0, 0], "orthographic")).toBe("front, orthographic");
+    expect(viewLabel([0, 5, 0], [0, 0, 0], "perspective")).toBe("top");
+  });
+
   it("falls back to front when the camera sits on its target", () => {
     expect(viewLabel([1, 1, 1], [1, 1, 1])).toBe("front");
   });

@@ -1,20 +1,31 @@
 import type { DisplayMode } from "@arcue/protocol";
 import type { MaterialSlot, MaterialSlots, SceneDescription, Texture } from "@arcue/scene";
 import { fileNameOf, materialSlots, skeletonNodes } from "@arcue/scene";
-import { Popover } from "radix-ui";
+import type { ViewSide } from "@arcue/viewport";
+import { DropdownMenu, Popover } from "radix-ui";
 import type { DragEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { formatCount, formatHeight, plural, sceneStats } from "../format";
+import { ctrlShortcut, formatCount, formatHeight, plural, sceneStats } from "../format";
 import type { ImageUrls } from "../image-urls";
+import { SIDE_KEYS } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
 import { BRUSH_MAX, BRUSH_MIN } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import { hasOutline, lodOptions, lodShown, visibilityChanged } from "../store/outline";
 import { slotLabel } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
-import { IconButton, SegmentThumb, Tip } from "./controls";
+import { IconButton, SegmentThumb, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 import { outlineButtonDomId } from "./Outline";
+
+const viewSides: { side: ViewSide; label: string }[] = [
+  { side: "front", label: "Front" },
+  { side: "back", label: "Back" },
+  { side: "right", label: "Right" },
+  { side: "left", label: "Left" },
+  { side: "top", label: "Top" },
+  { side: "bottom", label: "Bottom" },
+];
 
 const displayModes: { mode: DisplayMode; label: string; icon: "lit" | "clay" | "wireframe" }[] = [
   { mode: "lit", label: "Lit", icon: "lit" },
@@ -66,6 +77,7 @@ export function Toolbar({ store, session }: { store: WorkspaceStore; session: As
       <SkeletonButton session={session} />
       <LodSwitch session={session} />
       <span className="tb-sep" />
+      <ViewMenu session={session} />
       <IconButton
         icon="frame"
         label="Frame selection"
@@ -99,6 +111,78 @@ function OutlineButton({ session }: { session: AssetSession }) {
       />
       <span className="tb-sep" />
     </>
+  );
+}
+
+/** The key that looks from a side: its numpad digit, with Ctrl for the second side of a key. */
+function sideShortcut(side: ViewSide): string {
+  for (const [key, [first, second]] of Object.entries(SIDE_KEYS)) {
+    if (side === first) return key;
+    if (side === second) return ctrlShortcut(key);
+  }
+  return "";
+}
+
+/** Looks from a side of the model, as the numpad keys do, and switches orthographic. */
+function ViewMenu({ session }: { session: AssetSession }) {
+  const ready = useSelect(session.state, (state) => state.viewportReady);
+  const side = useSelect(session.camera, () => session.viewSide());
+  const orthographic = useSelect(session.camera, () => session.orthographic());
+  const quietReturn = useQuietFocusReturn();
+  return (
+    <DropdownMenu.Root modal={false}>
+      <Tip label="View from" side="bottom">
+        <DropdownMenu.Trigger asChild>
+          <button type="button" className="ibtn" aria-label="View from" disabled={!ready} onFocus={quietReturn.onFocus}>
+            <Icon name="axes" />
+          </button>
+        </DropdownMenu.Trigger>
+      </Tip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="menu"
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          onCloseAutoFocus={quietReturn.onCloseAutoFocus}
+        >
+          <DropdownMenu.RadioGroup
+            value={side ?? ""}
+            onValueChange={(value) => {
+              const picked = viewSides.find((option) => option.side === value);
+              if (picked) session.viewFrom(picked.side);
+            }}
+          >
+            {viewSides.map((option) => (
+              <DropdownMenu.RadioItem key={option.side} className="menu-item" value={option.side}>
+                <span className="mi-check">
+                  <DropdownMenu.ItemIndicator>
+                    <Icon name="check" />
+                  </DropdownMenu.ItemIndicator>
+                </span>
+                <span className="mi-label">{option.label}</span>
+                <span className="mi-len">{sideShortcut(option.side)}</span>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator className="menu-sep" />
+          <DropdownMenu.CheckboxItem
+            className="menu-item"
+            checked={orthographic}
+            onCheckedChange={() => session.toggleOrthographic()}
+          >
+            <span className="mi-check">
+              <DropdownMenu.ItemIndicator>
+                <Icon name="check" />
+              </DropdownMenu.ItemIndicator>
+            </span>
+            <span className="mi-label">Orthographic</span>
+            <span className="mi-len">5</span>
+          </DropdownMenu.CheckboxItem>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 

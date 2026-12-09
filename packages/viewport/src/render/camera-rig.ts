@@ -1,7 +1,9 @@
 import type { CameraAnchor, Vec3 } from "@arcue/scene";
-import { MathUtils, MOUSE, PerspectiveCamera, Spherical, TOUCH, Vector3 } from "three";
+import { MathUtils, MOUSE, OrthographicCamera, PerspectiveCamera, Spherical, TOUCH, Vector3 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { WheelIntentTracker, wheelSample } from "../interaction/wheel";
+import { WheelIntentTracker, type WheelSample, wheelSample } from "../interaction/wheel";
+import { cameraSide } from "../math/view-side";
+import { matchOrthographic, type ViewCamera } from "./view-camera";
 
 const TWEEN_MS = 520;
 const INITIAL_DIRECTION = new Vector3(-0.42, 0.3, 0.86).normalize();
@@ -14,6 +16,7 @@ interface Tween {
   turn: number;
   fromFov: number;
   toFov: number;
+  toOrthographic: boolean;
   start: number;
 }
 
@@ -25,10 +28,20 @@ function ease(k: number): number {
  * The camera and its orbit controls. Orbit with the left button (the View tool), the right button, or Alt with the
  * left button; pan with the middle button, Shift with the right, or two fingers on a trackpad; zoom with the wheel, a
  * pinch, or two fingers with Ctrl or Cmd held.
+ *
+ * The controls always move a perspective camera. An orthographic view renders with a camera that follows it and shows
+ * what it shows at its target, so orbiting, panning, framing and animation work the same in both. Orbiting away from a
+ * side view seen orthographically switches to perspective, as Blender does.
  */
 export class CameraRig {
   readonly camera = new PerspectiveCamera(30, 1, 0.01, 100);
   readonly controls: OrbitControls;
+  private readonly ortho = new OrthographicCamera();
+  private orthographic = false;
+  private orthoRevision = -1;
+  /** Where the camera looked from when an orbit began on a side view seen orthographically. */
+  private orbitStart: Vector3 | null = null;
+  private dragging = false;
   private readonly element: HTMLElement;
   private tween: Tween | null = null;
   private modelSize = 1;
@@ -56,10 +69,17 @@ export class CameraRig {
     this.controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
     this.controls.addEventListener("change", () => {
       this.changes++;
+      this.leaveSideOnOrbit();
       onChange();
     });
     this.controls.addEventListener("start", () => {
       this.tween = null;
+      this.dragging = true;
+      const sideView = this.orthographic && cameraSide(this.getAnchor()) !== null;
+      this.orbitStart = sideView ? this.direction() : null;
+    });
+    this.controls.addEventListener("end", () => {
+      this.dragging = false;
     });
     this.camera.position.set(-1.6, 1.8, 3.6);
     this.controls.target.set(0, 0.9, 0);
@@ -67,12 +87,74 @@ export class CameraRig {
   }
 
   private readonly onWheel = (event: WheelEvent): void => {
-    if (this.wheel.classify(wheelSample(event)) !== "pan") return;
-    if (!this.controls.enabled || !this.controls.enablePan) return;
+    const sample = wheelSample(event);
+    const intent = this.wheel.classify(sample);
+    if (!this.controls.enabled) return;
+    if (intent === "zoom") {
+      if (!this.orthographic || !this.controls.enableZoom || this.dragging) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.zoomOrthographic(sample, event.clientX, event.clientY);
+      return;
+    }
+    if (!this.controls.enablePan) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     this.panBy(event.deltaX, event.deltaY);
   };
+
+  /**
+   * Zooms an orthographic view as the controls zoom a perspective one, by the same steps, keeping the point under the
+   * cursor in place. The controls' own zoom aims along the perspective ray through the cursor, which drifts here.
+   */
+  private zoomOrthographic(sample: WheelSample, clientX: number, clientY: number): void {
+    let delta = sample.deltaY * (sample.deltaMode === 1 ? 16 : sample.deltaMode === 2 ? 100 : 1);
+    if (sample.ctrlKey && Reflect.get(this.controls, "_controlActive") !== true) delta *= 10;
+    if (delta === 0) return;
+    const step = 0.95 ** (this.controls.zoomSpeed * Math.abs(delta * 0.01));
+    const target = this.controls.target;
+    const distance = this.camera.position.distanceTo(target);
+    const next = MathUtils.clamp(
+      delta < 0 ? distance * step : distance / step,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    if (distance === 0 || next === distance) return;
+    const rect = this.element.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const half = distance * Math.tan(MathUtils.degToRad(this.camera.fov) / 2);
+    this.camera.updateMatrixWorld();
+    const cursor = target
+      .clone()
+      .addScaledVector(
+        new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0),
+        (((clientX - rect.left) / rect.width) * 2 - 1) * half * this.camera.aspect,
+      )
+      .addScaledVector(
+        new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1),
+        (1 - ((clientY - rect.top) / rect.height) * 2) * half,
+      );
+    const ratio = next / distance;
+    this.tween = null;
+    this.camera.position.sub(cursor).multiplyScalar(ratio).add(cursor);
+    target.sub(cursor).multiplyScalar(ratio).add(cursor);
+    this.controls.update();
+    this.changes++;
+    this.onChange();
+  }
+
+  private direction(): Vector3 {
+    return this.camera.position.clone().sub(this.controls.target).normalize();
+  }
+
+  /** An orbit that turns a side view seen orthographically away from its side switches it to perspective. */
+  private leaveSideOnOrbit(): void {
+    const start = this.orbitStart;
+    if (!start || this.tween) return;
+    if (this.direction().angleTo(start) < 1e-4) return;
+    this.orbitStart = null;
+    this.orthographic = false;
+  }
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     this.pointer = { x: event.clientX, y: event.clientY };
@@ -135,27 +217,57 @@ export class CameraRig {
 
   setModelSize(size: number): void {
     this.modelSize = Math.max(size, 0.01);
+    this.orthoRevision = -1;
     this.controls.minDistance = this.modelSize * 0.02;
     this.controls.maxDistance = this.modelSize * 40;
     this.updateClipping();
+  }
+
+  /**
+   * The camera to render, pick and project with: the controlled camera, or for an orthographic view the orthographic
+   * camera that follows it.
+   */
+  get view(): ViewCamera {
+    if (!this.orthographic) return this.camera;
+    if (this.orthoRevision !== this.changes) {
+      this.orthoRevision = this.changes;
+      const distance = this.camera.position.distanceTo(this.controls.target);
+      this.ortho.position.copy(this.camera.position);
+      this.ortho.quaternion.copy(this.camera.quaternion);
+      this.ortho.up.copy(this.camera.up);
+      matchOrthographic(this.ortho, this.camera.fov, this.camera.aspect, distance, this.modelSize);
+      this.ortho.updateMatrixWorld();
+    }
+    return this.ortho;
   }
 
   getAnchor(): CameraAnchor {
     const p = this.camera.position;
     const t = this.controls.target;
     const u = this.camera.up;
-    return { position: [p.x, p.y, p.z], target: [t.x, t.y, t.z], up: [u.x, u.y, u.z], fov: this.camera.fov };
+    return {
+      position: [p.x, p.y, p.z],
+      target: [t.x, t.y, t.z],
+      up: [u.x, u.y, u.z],
+      fov: this.camera.fov,
+      ...(this.orthographic ? { projection: "orthographic" as const } : {}),
+    };
   }
 
+  /** An animation to an orthographic view turns orthographic as it arrives; one away from it, as it leaves. */
   setAnchor(anchor: CameraAnchor, animate: boolean): void {
     const up = new Vector3(...anchor.up);
     if (up.lengthSq() > 0) this.camera.up.copy(up.normalize());
+    const orthographic = anchor.projection === "orthographic";
+    this.orbitStart = null;
     this.changes++;
     if (!animate) {
       this.tween = null;
+      this.orthographic = orthographic;
       this.apply(new Vector3(...anchor.position), new Vector3(...anchor.target), anchor.fov);
       return;
     }
+    if (!orthographic) this.orthographic = false;
     const fromTarget = this.controls.target.clone();
     const toTarget = new Vector3(...anchor.target);
     const from = new Spherical().setFromVector3(this.camera.position.clone().sub(fromTarget));
@@ -169,6 +281,7 @@ export class CameraRig {
       turn,
       fromFov: this.camera.fov,
       toFov: anchor.fov,
+      toOrthographic: orthographic,
       start: performance.now(),
     };
     this.onChange();
@@ -191,11 +304,13 @@ export class CameraRig {
     const distance = (Math.max(radius, 1e-4) / Math.sin(Math.min(vertical, horizontal))) * 1.04;
     const position = new Vector3(...center).addScaledVector(direction, distance);
     const u = this.camera.up;
+    const orthographic = this.tween?.toOrthographic ?? this.orthographic;
     return {
       position: [position.x, position.y, position.z],
       target: center,
       up: [u.x, u.y, u.z],
       fov: this.camera.fov,
+      ...(orthographic ? { projection: "orthographic" as const } : {}),
     };
   }
 
@@ -217,8 +332,13 @@ export class CameraRig {
         target,
         MathUtils.lerp(tween.fromFov, tween.toFov, e),
       );
-      if (k >= 1) this.tween = null;
-      else moving = true;
+      if (k >= 1) {
+        this.tween = null;
+        if (tween.toOrthographic && !this.orthographic) {
+          this.orthographic = true;
+          this.changes++;
+        }
+      } else moving = true;
     }
     if (this.controls.update()) moving = true;
     this.updateClipping();

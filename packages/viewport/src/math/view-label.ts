@@ -1,12 +1,17 @@
-import type { Vec3 } from "@arcue/scene";
+import type { CameraProjection, Vec3 } from "@arcue/scene";
 
 const SIDES = ["front", "front left", "left side", "back left", "back", "back right", "right side", "front right"];
 
 /**
  * Plain words for where the camera looks from, relative to the model in scene space: the model faces +Z with +Y up,
- * so its left side is +X. Examples: "front", "back right, slightly above", "top".
+ * so its left side is +X. Examples: "front", "back right, slightly above", "top", "top, orthographic".
  */
-export function viewLabel(position: Vec3, target: Vec3): string {
+export function viewLabel(position: Vec3, target: Vec3, projection?: CameraProjection): string {
+  const label = directionLabel(position, target);
+  return projection === "orthographic" ? `${label}, orthographic` : label;
+}
+
+function directionLabel(position: Vec3, target: Vec3): string {
   const dx = position[0] - target[0];
   const dy = position[1] - target[1];
   const dz = position[2] - target[2];

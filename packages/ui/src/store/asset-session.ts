@@ -27,7 +27,8 @@ import {
   subjectMeshes,
   withPartVisible,
 } from "@arcue/scene";
-import type { CommentOverlay, ScreenPosition, ToolId, Viewport } from "@arcue/viewport";
+import type { CommentOverlay, ScreenPosition, ToolId, Viewport, ViewSide } from "@arcue/viewport";
+import { cameraSide, oppositeCamera, sideCamera, toggleProjection } from "@arcue/viewport";
 import { plural } from "../format";
 import type { ImageUrls } from "../image-urls";
 import { commentPartView } from "./comment-view";
@@ -760,6 +761,36 @@ export class AssetSession {
   setCamera(camera: CameraAnchor, animate: boolean): void {
     this.#viewport?.setCamera(camera, { animate });
     this.#scheduleReport();
+  }
+
+  /** Looks at the camera's target from a side of the model, orthographic, as Blender's numpad views do. */
+  viewFrom(side: ViewSide): void {
+    this.#turnCamera((camera) => sideCamera(camera, side), true);
+  }
+
+  /** Looks from the opposite side, or from half a turn around the model when the camera is between sides. */
+  viewOpposite(): void {
+    this.#turnCamera(oppositeCamera, true);
+  }
+
+  toggleOrthographic(): void {
+    this.#turnCamera(toggleProjection, false);
+  }
+
+  #turnCamera(turn: (camera: CameraAnchor) => CameraAnchor, animate: boolean): void {
+    const viewport = this.#viewport;
+    if (!viewport || !this.state.get().viewportReady) return;
+    viewport.setCamera(turn(viewport.getCamera()), { animate });
+  }
+
+  /** The side the camera looks from, or null between sides. */
+  viewSide(): ViewSide | null {
+    const camera = this.#viewport?.getCamera();
+    return camera ? cameraSide(camera) : null;
+  }
+
+  orthographic(): boolean {
+    return this.#viewport?.getCamera().projection === "orthographic";
   }
 
   /** The F shortcut: frames the target in the comment box, else the selected comment's target, else the model. */

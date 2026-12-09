@@ -65,11 +65,15 @@ export const timeSelectionSchema = z
   ])
   .refine((time) => time.kind !== "range" || time.start <= time.end, "A range must not end before it starts.");
 
+/** Orthographic shows what the perspective camera shows at its target, without perspective. Absent is perspective. */
+export const cameraProjectionSchema = z.enum(["perspective", "orthographic"]);
+
 export const cameraAnchorSchema = z.object({
   position: vec3Schema,
   target: vec3Schema,
   up: vec3Schema,
   fov: z.number().gt(0).lt(180),
+  projection: cameraProjectionSchema.optional(),
 });
 
 export const frameRangeSchema = z

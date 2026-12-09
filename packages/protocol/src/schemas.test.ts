@@ -9,8 +9,9 @@ import type {
 } from "@arcue/scene";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { z } from "zod";
-import type { cameraAnchorSchema, regionAnchorSchema, topologyFingerprintSchema } from "./anchors";
+import type { regionAnchorSchema, topologyFingerprintSchema } from "./anchors";
 import {
+  cameraAnchorSchema,
   indexRangeSchema,
   indexRangesSchema,
   indexSchema,
@@ -160,6 +161,13 @@ describe("anchor schemas", () => {
     expectTypeOf<z.output<typeof cameraAnchorSchema>>().toEqualTypeOf<CameraAnchor>();
     expectTypeOf<z.output<typeof indexRangeSchema>>().toEqualTypeOf<IndexRange>();
     expectTypeOf<z.output<typeof topologyFingerprintSchema>>().toEqualTypeOf<TopologyFingerprint>();
+  });
+
+  it("accept an orthographic camera and leave a camera without a projection perspective", () => {
+    const camera = { position: [0, 1, 3], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
+    expect(cameraAnchorSchema.parse({ ...camera, projection: "orthographic" }).projection).toBe("orthographic");
+    expect(cameraAnchorSchema.parse(camera)).toEqual(camera);
+    expect(cameraAnchorSchema.safeParse({ ...camera, projection: "fisheye" }).success).toBe(false);
   });
 
   it("accept a painted region", () => {

@@ -1,4 +1,5 @@
 import type { RegionAnchor } from "@arcue/scene";
+import type { Vector4 } from "three";
 import { Vector3 } from "three";
 import { forEachNeighbor, regionAnchor } from "../math/regions";
 import { triangleCorners } from "../render/anchor-points";
@@ -18,7 +19,8 @@ export interface StrokeBase {
 export interface StrokeContext {
   model: Model;
   projector: Projector;
-  cameraPosition: Vector3;
+  /** The camera's eye as `cameraEye` gives it. */
+  eye: Vector4;
   radius: number;
   modelSize: number;
   /** Reads the ID pass over a rectangle in CSS pixels, rendering it first if the view changed. */
@@ -112,7 +114,7 @@ export class PaintStroke {
     }
     const stamp = this.stamp;
 
-    const facingSign = Math.sign(this.facing(runtime, seed.triangle, context.cameraPosition)) || 1;
+    const facingSign = Math.sign(this.facing(runtime, seed.triangle, context.eye)) || 1;
     const radiusSquared = radius * radius;
     const tolerance = (depth: number) => Math.max(depth * 0.004, context.modelSize * 0.002);
     const center = new Vector3();
@@ -127,7 +129,7 @@ export class PaintStroke {
         center.set((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3, (p0[2] + p1[2] + p2[2]) / 3);
         const projected = context.projector.project(center.x, center.y, center.z);
         if ((projected.x - x) ** 2 + (projected.y - y) ** 2 > radiusSquared) continue;
-        if (this.facing(runtime, triangle, context.cameraPosition) * facingSign <= 0) continue;
+        if (this.facing(runtime, triangle, context.eye) * facingSign <= 0) continue;
         const seen = pixels.at(projected.x, projected.y);
         const hidden =
           seen.mesh >= 0 &&
@@ -170,7 +172,7 @@ export class PaintStroke {
     return best && model.meshes.some((runtime) => runtime.index === best.mesh) ? best : null;
   }
 
-  private facing(runtime: MeshRuntime, triangle: number, camera: Vector3): number {
+  private facing(runtime: MeshRuntime, triangle: number, eye: Vector4): number {
     const [p0, p1, p2] = triangleCorners(runtime, triangle);
     const e1x = p1[0] - p0[0];
     const e1y = p1[1] - p0[1];
@@ -181,6 +183,6 @@ export class PaintStroke {
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
-    return nx * (camera.x - p0[0]) + ny * (camera.y - p0[1]) + nz * (camera.z - p0[2]);
+    return nx * (eye.x - p0[0] * eye.w) + ny * (eye.y - p0[1] * eye.w) + nz * (eye.z - p0[2] * eye.w);
   }
 }

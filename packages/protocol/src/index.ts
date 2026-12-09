@@ -1,6 +1,7 @@
 export type { FrameRange, TimeSelection } from "./anchors";
 export {
   cameraAnchorSchema,
+  cameraProjectionSchema,
   frameRangeSchema,
   indexRangeSchema,
   indexRangesSchema,
