@@ -1,7 +1,7 @@
 // Prints ufbx's own skinned positions of every 97th control point of the first mesh, in scene space, at the given
 // frames of one take, as the reference for the posed-skinning test. Build it natively against vendor/ufbx:
 //   clang -O1 -I../../vendor/ufbx skinned-positions.c ../../vendor/ufbx/ufbx.c -lm -o skinned-positions
-//   ./skinned-positions ../../../../samples/pebble-golem-sparse.fbx "Armature|Walk" 7 7.5 > golem-sparse-walk.json
+//   ./skinned-positions ../../../../samples/stone-striker.fbx "StoneResonatorRig|Walk" 7 7.5 > striker-walk.json
 #include <stdio.h>
 #include <stdlib.h>
 #include "ufbx.h"

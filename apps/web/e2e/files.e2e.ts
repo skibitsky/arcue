@@ -110,8 +110,8 @@ async function drop(
 const VIEW = ".ws:not([hidden]) .viewport-area";
 
 test("adds a model after replacing a pending drop with the same file", async ({ page }) => {
-  await page.goto("/?sample=pebble-golem");
-  const assetId = await readyAsset(page, "pebble-golem.fbx");
+  await page.goto("/?sample=stone-striker");
+  const assetId = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(async (id) => {
     const { store } = (window as unknown as { arcue: ArcueGlobal }).arcue;
     const bytes = await (await fetch("samples/crate.fbx")).arrayBuffer();
@@ -124,8 +124,8 @@ test("adds a model after replacing a pending drop with the same file", async ({ 
 });
 
 test("adds an animation file from the open dialog, groups its clips, and removes it again", async ({ page }) => {
-  await page.goto("/?sample=pebble-golem");
-  const assetId = await readyAsset(page, "pebble-golem.fbx");
+  await page.goto("/?sample=stone-striker");
+  const assetId = await readyAsset(page, "stone-striker.fbx");
   await page.getByRole("button", { name: "Asset info" }).click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Add file" }).click();
@@ -135,7 +135,7 @@ test("adds an animation file from the open dialog, groups its clips, and removes
     .poll(async () => (await sceneFacts(page, assetId)).clips.at(-1))
     .toEqual(["beetle-turn.fbx//Armature|Turn", "beetle-turn.fbx"]);
   expect((await sceneFacts(page, assetId)).composition).toBe(
-    "/app-data/reviews/samples/pebble-golem.fbx/composition.json",
+    "/app-data/reviews/samples/stone-striker.fbx/composition.json",
   );
   await page.keyboard.press("Escape");
 
@@ -288,8 +288,8 @@ test("keeps a picked copy that a drop of the same file uses when the drop's ques
 });
 
 test("drops models on a model's view: animations join at once, anything else asks", async ({ page }) => {
-  await page.goto("/?sample=pebble-golem");
-  const assetId = await readyAsset(page, "pebble-golem.fbx");
+  await page.goto("/?sample=stone-striker");
+  const assetId = await readyAsset(page, "stone-striker.fbx");
 
   await drop(page, VIEW, [{ name: "beetle-turn.fbx", sample: "beetle-turn.fbx" }]);
   await expect(page.getByText("Added beetle-turn.fbx")).toBeVisible();
@@ -307,7 +307,7 @@ test("drops models on a model's view: animations join at once, anything else ask
   await expect.poll(async () => (await sceneFacts(page, assetId)).parts).toContain("crate-2.fbx//Blob");
   expect((await sceneFacts(page, assetId)).parts).toContain("crate.fbx//Crate");
 
-  const besideGolem = () =>
+  const besideModel = () =>
     page.evaluate(async () => {
       const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
       return client.query("asset.inspect", { path: "/samples/blob.fbx" }).then(
@@ -317,16 +317,16 @@ test("drops models on a model's view: animations join at once, anything else ask
     });
   await drop(page, VIEW, [{ name: "blob.fbx", sample: "blob.fbx" }]);
   await expect(prompt.getByRole("menuitem", { name: "New tab" })).toBeVisible();
-  expect(await besideGolem()).toBe("found");
+  expect(await besideModel()).toBe("found");
   await page.keyboard.press("Escape");
   await expect(prompt).toHaveCount(0);
-  await expect.poll(besideGolem).toBe("not-found");
+  await expect.poll(besideModel).toBe("not-found");
 
   await drop(page, VIEW, [{ name: "blob.fbx", sample: "blob.fbx" }]);
   await page.getByRole("menu", { name: "Dropped file" }).getByRole("menuitem", { name: "New tab" }).click();
   await expect(page.getByRole("tab", { name: "blob.fbx" })).toHaveAttribute("aria-selected", "true");
   expect((await sceneFacts(page, assetId)).parts).not.toContain("blob.fbx//Blob");
-  expect(await besideGolem()).toBe("not-found");
+  expect(await besideModel()).toBe("not-found");
 });
 
 test("assigns a texture from the open dialog and restores the file's own", async ({ page }) => {

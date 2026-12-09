@@ -8,7 +8,7 @@ interface ArcueGlobal {
 }
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
-const WALK_12 = "/?sample=pebble-golem&clip=Armature%7CWalk&frame=12";
+const WALK_12 = "/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12";
 
 interface PixelStats {
   /** Share of pixels that differ clearly from the top-left corner, which shows the backdrop. */
@@ -70,7 +70,7 @@ async function difference(page: Page, before: Buffer, after: Buffer): Promise<nu
 
 async function openWalk(page: Page, url = WALK_12): Promise<Locator> {
   await page.goto(url);
-  await expect(page.getByRole("img", { name: /^Frame \d+ of 30$/ })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^Frame \d+ of 60$/ })).toBeVisible();
   const canvas = page.locator(".arcue-vp-canvas");
   await expect(canvas).toBeVisible();
   await expect.poll(async () => (await pixelStats(page, await canvas.screenshot())).covered).toBeGreaterThan(0.05);
@@ -163,7 +163,7 @@ test("playing a clip advances the thin red playhead", async ({ page }) => {
   await page.locator(".timeline").getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(async () => (await box(head)).x, { timeout: 5000 }).not.toBe(start);
   await page.locator(".timeline").getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(page.getByRole("img", { name: /^Frame \d+ of 30$/ })).not.toHaveAccessibleName("Frame 12 of 30");
+  await expect(page.getByRole("img", { name: /^Frame \d+ of 60$/ })).not.toHaveAccessibleName("Frame 12 of 60");
 });
 
 test("a click pins, a drag paints in the feedback color, and a copied round names the clip, frame and mesh", async ({
@@ -215,16 +215,15 @@ test("a click pins, a drag paints in the feedback color, and a copied round name
 
 test("a deep link opens the view at its frame", async ({ page }) => {
   await openWalk(page);
-  await expect(page.getByRole("img", { name: "Frame 12 of 30" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Frame 12 of 60" })).toBeVisible();
   const head = await box(page.locator(".tl-head"));
   const ruler = await box(page.locator(".tl-ruler"));
-  expect((head.x - ruler.x) / ruler.width).toBeCloseTo(12 / 30, 1);
+  expect((head.x - ruler.x) / ruler.width).toBeCloseTo(12 / 60, 1);
 });
 
 test("the gallery lists the samples", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^stone-striker\.fbx/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^pebble-golem/ })).toHaveCount(0);
   await page.screenshot({ path: `${SHOTS}gallery.png` });
 });
 
@@ -235,7 +234,7 @@ test("a lane drag selects a range in the feedback color, and a resolved comment 
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await openWalk(page);
   const lane = await box(page.locator(".tl-lane"));
-  const xAt = (frame: number) => lane.x + (lane.width * frame) / 30;
+  const xAt = (frame: number) => lane.x + (lane.width * frame) / 60;
   await page.mouse.move(xAt(8), lane.y + lane.height / 2);
   await page.mouse.down();
   await page.mouse.move(xAt(20), lane.y + lane.height / 2, { steps: 10 });

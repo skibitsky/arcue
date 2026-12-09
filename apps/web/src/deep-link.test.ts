@@ -3,9 +3,9 @@ import { parseDeepLink } from "./deep-link";
 
 describe("parseDeepLink", () => {
   it("reads a sample with a clip and frame", () => {
-    expect(parseDeepLink("?sample=pebble-golem&clip=Armature%7CWalk&frame=12")).toEqual({
-      sample: "pebble-golem",
-      clip: "Armature|Walk",
+    expect(parseDeepLink("?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12")).toEqual({
+      sample: "stone-striker",
+      clip: "StoneResonatorRig|Walk",
       frame: 12,
     });
   });

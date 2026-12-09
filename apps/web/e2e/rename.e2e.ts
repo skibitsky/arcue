@@ -5,7 +5,12 @@ import { expect, test } from "@playwright/test";
 
 interface ArcueGlobal {
   client: CoreClient;
-  store: { session(assetId: string): { addTextComment(text: string): Promise<boolean> } | null };
+  store: {
+    session(assetId: string): {
+      addTextComment(text: string): Promise<boolean>;
+      state: { get(): { viewportReady: boolean } };
+    } | null;
+  };
   renameFile(from: string, to: string): Promise<void>;
 }
 
@@ -25,8 +30,16 @@ async function readyAsset(page: Page, file: string): Promise<string> {
 }
 
 test("follows a model renamed while its tab is open, with its comments, and says so once", async ({ page }) => {
-  await page.goto("/?sample=pebble-golem");
-  const assetId = await readyAsset(page, "pebble-golem.fbx");
+  await page.goto("/?sample=stone-striker");
+  const assetId = await readyAsset(page, "stone-striker.fbx");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) => (window as unknown as { arcue: ArcueGlobal }).arcue.store.session(id)?.state.get().viewportReady,
+        assetId,
+      ),
+    )
+    .toBe(true);
   await page.evaluate(async (id) => {
     await (window as unknown as { arcue: ArcueGlobal }).arcue.store.session(id)?.addTextComment("Soften the brow.");
   }, assetId);
@@ -34,12 +47,12 @@ test("follows a model renamed while its tab is open, with its comments, and says
 
   await page.evaluate(() =>
     (window as unknown as { arcue: ArcueGlobal }).arcue.renameFile(
-      "/samples/pebble-golem.fbx",
-      "/samples/pebble-golem-v2.fbx",
+      "/samples/stone-striker.fbx",
+      "/samples/stone-striker-v2.fbx",
     ),
   );
-  await expect(page.getByRole("tab", { name: "pebble-golem-v2.fbx" })).toBeVisible();
-  await expect(page.locator(".toast.is-on")).toHaveText("Continued the review of pebble-golem.fbx");
+  await expect(page.getByRole("tab", { name: "stone-striker-v2.fbx" })).toBeVisible();
+  await expect(page.locator(".toast.is-on")).toHaveText("Continued the review of stone-striker.fbx");
   await page.screenshot({ path: `${SHOTS}rename-followed.png` });
 
   const after = await page.evaluate(async (id) => {
@@ -48,7 +61,7 @@ test("follows a model renamed while its tab is open, with its comments, and says
     const review = await client.query("review.get", { assetId: id });
     return { assets: assets.map((asset) => [asset.assetId, asset.path]), comments: review.comments.length };
   }, assetId);
-  expect(after).toEqual({ assets: [[assetId, "/samples/pebble-golem-v2.fbx"]], comments: 1 });
+  expect(after).toEqual({ assets: [[assetId, "/samples/stone-striker-v2.fbx"]], comments: 1 });
   await expect(page.getByRole("list", { name: "Drafts" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.locator(".sb-warn")).toHaveCount(0);
 });

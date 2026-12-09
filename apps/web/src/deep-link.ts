@@ -6,7 +6,7 @@ export interface DeepLink {
   frame?: number;
 }
 
-/** Reads `?sample=pebble-golem&clip=Armature%7CWalk&frame=12`. Returns null without a sample. */
+/** Reads `?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12`. Returns null without a sample. */
 export function parseDeepLink(search: string): DeepLink | null {
   const params = new URLSearchParams(search);
   const sample = params.get("sample");

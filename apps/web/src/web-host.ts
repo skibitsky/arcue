@@ -68,7 +68,7 @@ export class WebHost {
 
   constructor(samples: readonly SampleInfo[], baseUrl: string) {
     this.#sampleInfo = samples;
-    this.samples = samples.filter((sample) => sample.gallery).map(sampleAsset);
+    this.samples = samples.map(sampleAsset);
     this.#baseUrl = baseUrl;
 
     const worker = new Worker(new URL("./workers/core-worker.ts", import.meta.url), {
