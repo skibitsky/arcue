@@ -1,9 +1,9 @@
 name: Release
 
-# A tag v<version> on a commit on main, where <version> is the version in apps/desktop/package.json, builds the desktop
-# app's installers and the extension for Claude with the Package workflow, signed, and publishes a GitHub release with
-# them, SHA256SUMS.txt and build provenance attestations. The Package workflow's header says how each platform signs.
-# Pull requests run the Package workflow on its own, and this workflow only for releases.
+# A tag v<version> on a commit on main, where <version> is the version in apps/desktop/package.json, runs the Package
+# workflow, which signs the desktop app's installers only then and also builds the extension for Claude, and publishes a
+# GitHub release with them, SHA256SUMS.txt and build provenance attestations. The Package workflow's header says how
+# each platform signs. Pull requests run the Package workflow on its own, never this one.
 #
 # The release environment's UPDATE_SIGNING_KEY secret, the Ed25519 private key whose public key
 # apps/desktop/packaging/update-key.ts names, signs update.json, which lists each installer's checksum. Installed apps
