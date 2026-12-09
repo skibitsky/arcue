@@ -39,11 +39,11 @@ function connect(files: Record<string, FoundFile> = {}) {
 describe("startFbxImportWorker", () => {
   it("answers import.run with the scene, its buffers moved across the channel", async () => {
     const { run, requested } = connect();
-    const scene = await run("pebble-golem.fbx", readSample("pebble-golem.fbx"));
-    expect(scene.meshes[0]?.name).toBe("PebbleGolem");
+    const scene = await run("beetle.fbx", readSample("beetle.fbx"));
+    expect(scene.meshes[0]?.name).toBe("Legs");
     expect(scene.meshes[0]?.positions).toBeInstanceOf(Float32Array);
-    expect(scene.clips.map((clip) => clip.displayName).sort()).toEqual(["Hit", "Idle", "Walk", "Wave"]);
-    expect(scene.skeletons[0]?.joints).toHaveLength(27);
+    expect(scene.clips.map((clip) => clip.displayName)).toEqual(["Walk"]);
+    expect(scene.skeletons[0]?.joints).toHaveLength(13);
     expect(requested).toEqual([]);
   });
 

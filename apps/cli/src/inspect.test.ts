@@ -15,7 +15,7 @@ import { heldLockFiles, holdLockElsewhere } from "./test-locks";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 const samples = resolve(appDir, "../../samples");
-const golem = join(samples, "pebble-golem.fbx");
+const striker = join(samples, "stone-striker.fbx");
 const crate = join(samples, "crate.fbx");
 const execFileAsync = promisify(execFile);
 
@@ -67,60 +67,82 @@ async function runBuilt(args: string[]): Promise<{ code: number; out: string; er
 }
 
 describe("arcue inspect", () => {
-  it("summarizes the pebble golem in aligned plain lines", async () => {
-    const { code, out, err } = await inspect(["pebble-golem.fbx"]);
+  it("summarizes the Stone Striker in aligned plain lines", async () => {
+    const { code, out, err } = await inspect(["stone-striker.fbx"]);
     expect(err).toBe("");
     expect(code).toBe(0);
     expect(out).toBe(
       [
-        `File        ${golem}`,
+        `File        ${striker}`,
         "Format      FBX from Blender (stable FBX IO) 5.2.2 LTS",
-        "Frame rate  30 fps",
+        "Frame rate  60 fps",
         "Up axis     +Y",
-        "Height      1.593 m",
-        "Meshes      PebbleGolem  18,000 triangles, skinned",
-        "Bones       27",
-        "Materials   Stone",
-        "            Glow",
-        "Clips       Armature|Hit   16 frames",
-        "            Armature|Idle  61 frames",
-        "            Armature|Walk  31 frames",
-        "            Armature|Wave  46 frames",
+        "Height      2 m",
+        "Meshes      Body_LOD0  10,720 triangles, skinned",
+        "            Body_LOD1  5,360 triangles, skinned",
+        "            Body_LOD2  2,680 triangles, skinned",
+        "Parts       Body  LOD 0, 1, 2",
+        "Bones       62",
+        "Materials   Stone  base color StoneStriker-BaseColor",
+        "Clips       StoneResonatorRig|Charge     97 frames",
+        "            StoneResonatorRig|Dead       61 frames",
+        "            StoneResonatorRig|Death      55 frames",
+        "            StoneResonatorRig|Displaced  97 frames",
+        "            StoneResonatorRig|Idle       121 frames",
+        "            StoneResonatorRig|Locked     49 frames",
+        "            StoneResonatorRig|Reassess   121 frames",
+        "            StoneResonatorRig|Recover    97 frames",
+        "            StoneResonatorRig|Release    7 frames",
+        "            StoneResonatorRig|Run        37 frames",
+        "            StoneResonatorRig|Rush       25 frames",
+        "            StoneResonatorRig|Stop       10 frames",
+        "            StoneResonatorRig|Walk       61 frames",
         "",
       ].join("\n"),
     );
   });
 
   it("prints the query result as JSON with --json", async () => {
-    const { code, out } = await inspect(["--json", "pebble-golem.fbx"]);
+    const { code, out } = await inspect(["--json", "stone-striker.fbx"]);
     expect(code).toBe(0);
     const inspection = JSON.parse(out) as AssetInspection;
     expect(inspection).toMatchObject({
-      file: { path: golem, name: "pebble-golem.fbx" },
+      file: { path: striker, name: "stone-striker.fbx" },
       format: "fbx",
-      fps: 30,
+      fps: 60,
       upAxis: "+Y",
-      meshes: [{ name: "PebbleGolem", triangles: 18_000, skinned: true }],
-      materials: [
-        { name: "Stone", textures: [] },
-        { name: "Glow", textures: [] },
+      meshes: [
+        { name: "Body_LOD0", triangles: 10_720, skinned: true },
+        { name: "Body_LOD1", triangles: 5_360, skinned: true },
+        { name: "Body_LOD2", triangles: 2_680, skinned: true },
       ],
+      materials: [{ name: "Stone", textures: [{ slot: "baseColor", texture: "StoneStriker-BaseColor" }] }],
+      textures: [{ name: "StoneStriker-BaseColor", found: true, mimeType: "image/jpeg" }],
       warnings: [],
     });
-    expect(inspection.bones).toHaveLength(27);
+    expect(inspection.bones).toHaveLength(62);
     expect(inspection.bones.slice(0, 2)).toEqual([
-      { name: "Hips", path: "Armature/Hips" },
-      { name: "Spine", path: "Armature/Hips/Spine" },
+      { name: "Root", path: "StoneResonatorRig/Root" },
+      { name: "Hips", path: "StoneResonatorRig/Root/Hips" },
     ]);
     expect(inspection.bones).toContainEqual({
-      name: "Hand.R",
-      path: "Armature/Hips/Spine/Chest/Shoulder.R/UpperArm.R/Forearm.R/Hand.R",
+      name: "Right_Hand",
+      path: "StoneResonatorRig/Root/Hips/Spine/Chest/UpperChest/Right_Shoulder/Right_UpperArm/Right_LowerArm/Right_Hand",
     });
     expect(inspection.clips.map((clip) => [clip.displayName, clip.frames, clip.fps])).toEqual([
-      ["Hit", 16, 30],
-      ["Idle", 61, 30],
-      ["Walk", 31, 30],
-      ["Wave", 46, 30],
+      ["Charge", 97, 60],
+      ["Dead", 61, 60],
+      ["Death", 55, 60],
+      ["Displaced", 97, 60],
+      ["Idle", 121, 60],
+      ["Locked", 49, 60],
+      ["Reassess", 121, 60],
+      ["Recover", 97, 60],
+      ["Release", 7, 60],
+      ["Run", 37, 60],
+      ["Rush", 25, 60],
+      ["Stop", 10, 60],
+      ["Walk", 61, 60],
     ]);
   });
 
@@ -184,9 +206,9 @@ describe("arcue inspect", () => {
     expect(built.code).toBe(0);
     expect(JSON.parse(built.out)).toMatchObject({ meshes: [{ name: "Crate", triangles: 756 }], clips: [] });
 
-    const golemOutput = await runBuilt(["inspect", golem]);
-    expect(golemOutput.code).toBe(0);
-    expect(golemOutput.out).toContain("Bones       27\n");
+    const strikerOutput = await runBuilt(["inspect", striker]);
+    expect(strikerOutput.code).toBe(0);
+    expect(strikerOutput.out).toContain("Bones       62\n");
 
     const failed = await runBuilt(["inspect", "README.md"]);
     expect(failed.code).toBe(1);

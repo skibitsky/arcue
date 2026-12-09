@@ -37,8 +37,8 @@ const repo = resolve(appDir, "../..");
 const cli = join(repo, "apps", "cli", "dist", "arcue.js");
 const electronPath = createRequire(import.meta.url)("electron") as string;
 const run = promisify(execFile);
-const TORN_CAMERA: ViewState["camera"] = { position: [2.5, 1.4, 3], target: [0, 0.9, 0], up: [0, 1, 0], fov: 35 };
-const DRAFT = "Lift the left arm higher on the second step";
+const TORN_CAMERA: ViewState["camera"] = { position: [0.6, 0.35, 0.7], target: [0, 0.1, 0], up: [0, 1, 0], fov: 35 };
+const DRAFT = "Lift the front legs higher on the second step";
 /** Containers often run as root, where Electron starts only without its sandbox. */
 const sandbox: Record<string, string> = process.getuid?.() === 0 ? { ELECTRON_DISABLE_SANDBOX: "1" } : {};
 
@@ -46,7 +46,7 @@ const sandbox: Record<string, string> = process.getuid?.() === 0 ? { ELECTRON_DI
 let workDir: string;
 let userData: string;
 let crate: string;
-let golem: string;
+let beetle: string;
 let blob: string;
 let turn: string;
 let outside: string;
@@ -192,7 +192,7 @@ beforeAll(() => {
   userData = join(workDir, "user-data");
   const samples = join(workDir, "samples");
   mkdirSync(samples);
-  [crate, golem, blob, turn] = ["crate.fbx", "pebble-golem.fbx", "blob.fbx", "beetle-turn.fbx"].map((name) => {
+  [crate, beetle, blob, turn] = ["crate.fbx", "beetle.fbx", "blob.fbx", "beetle-turn.fbx"].map((name) => {
     cpSync(join(repo, "samples", name), join(samples, name));
     return join(samples, name);
   }) as [string, string, string, string];
@@ -215,17 +215,17 @@ afterAll(async () => {
 
 describe("arcue inspect", () => {
   it("summarizes a sample without starting the app", async () => {
-    const inspected = await run(process.execPath, [cli, "inspect", "--json", "samples/pebble-golem.fbx"], {
+    const inspected = await run(process.execPath, [cli, "inspect", "--json", "samples/beetle.fbx"], {
       cwd: workDir,
       env: env(),
     });
     const inspection = JSON.parse(inspected.stdout) as AssetInspection;
     expect(inspection).toMatchObject({
-      file: { path: golem },
-      meshes: [{ name: "PebbleGolem", skinned: true }],
+      file: { path: beetle },
+      meshes: [{ name: "Legs", skinned: true }],
     });
-    expect(inspection.bones).toHaveLength(27);
-    expect(inspection.bones).toContainEqual({ name: "Head", path: "Armature/Hips/Spine/Chest/Neck/Head" });
+    expect(inspection.bones).toHaveLength(13);
+    expect(inspection.bones).toContainEqual({ name: "Shin.FR", path: "Armature/Body/Thigh.FR/Shin.FR" });
     expect(await corePid()).toBe(0);
   });
 });
@@ -269,9 +269,9 @@ describe("the desktop app", () => {
     expect(JSON.parse(readFileSync(composition, "utf8"))).toEqual({ version: 1, animations: ["beetle-turn.fbx"] });
     expect(readdirSync(join(workDir, "samples")).sort()).toEqual([
       "beetle-turn.fbx",
+      "beetle.fbx",
       "blob.fbx",
       "crate.fbx",
-      "pebble-golem.fbx",
     ]);
 
     const clips = async () => (await sceneOf(page, crateId)).clips;
@@ -301,26 +301,26 @@ describe("the desktop app", () => {
     const page = await connectedWindow(app);
     const opened = await run(
       process.execPath,
-      [cli, "open", "samples/pebble-golem.fbx", "--clip", "Armature|Walk", "--frame", "12"],
+      [cli, "open", "samples/beetle.fbx", "--clip", "Armature|Walk", "--frame", "12"],
       { cwd: workDir, env: env() },
     );
-    expect(opened.stdout).toContain(`Opened ${golem}`);
+    expect(opened.stdout).toContain(`Opened ${beetle}`);
     const list = await settled(page, 2);
-    const golemSummary = list.find((asset) => asset.path === golem);
-    expect(golemSummary?.status).toBe("ready");
-    const golemId = golemSummary?.assetId ?? "";
-    const golemScene = await sceneOf(page, golemId);
-    expect(golemScene.meshes).toEqual(["PebbleGolem"]);
-    expect(golemScene.clips).toContain("Armature|Walk");
+    const beetleSummary = list.find((asset) => asset.path === beetle);
+    expect(beetleSummary?.status).toBe("ready");
+    const beetleId = beetleSummary?.assetId ?? "";
+    const beetleScene = await sceneOf(page, beetleId);
+    expect(beetleScene.meshes).toEqual(["Legs"]);
+    expect(beetleScene.clips).toContain("Armature|Walk");
     await expect.poll(() => page.locator("[role='tab']").count()).toBe(2);
-    await expect.poll(() => tabPaths(page)).toEqual([crate, golem]);
-    await expect.poll(async () => (await shown(page, golemId))?.frame).toBe(12);
-    expect((await shown(page, golemId))?.clip).toBe("Armature|Walk");
-    expect(await page.evaluate(() => (globalThis as WindowProbe).arcueWindow?.store.state.get().active)).toBe(golemId);
+    await expect.poll(() => tabPaths(page)).toEqual([crate, beetle]);
+    await expect.poll(async () => (await shown(page, beetleId))?.frame).toBe(12);
+    expect((await shown(page, beetleId))?.clip).toBe("Armature|Walk");
+    expect(await page.evaluate(() => (globalThis as WindowProbe).arcueWindow?.store.state.get().active)).toBe(beetleId);
 
     const status = await run(process.execPath, [cli, "status"], { env: env() });
     expect(status.stdout).toContain("crate.fbx");
-    expect(status.stdout).toContain("pebble-golem.fbx");
+    expect(status.stdout).toContain("beetle.fbx");
   });
 
   it("forwards a second launch's file to the running app", async () => {
@@ -331,7 +331,7 @@ describe("the desktop app", () => {
     });
     const list = await settled(page, 3);
     expect(list.find((asset) => asset.path === blob)?.status).toBe("ready");
-    await expect.poll(() => tabPaths(page)).toEqual([crate, golem, blob]);
+    await expect.poll(() => tabPaths(page)).toEqual([crate, beetle, blob]);
   });
 
   it("reconnects its window and reopens its tabs after the core crashes", async () => {
@@ -343,33 +343,33 @@ describe("the desktop app", () => {
     await expect.poll(async () => [0, before].includes(await corePid()), { timeout: 20_000 }).toBe(false);
     await connectedWindow(app);
     const list = await settled(page, 3);
-    expect(list.map((asset) => asset.path)).toEqual([crate, golem, blob]);
-    await expect.poll(() => tabPaths(page)).toEqual([crate, golem, blob]);
-    const golemId = list.find((asset) => asset.path === golem)?.assetId ?? "";
-    await page.evaluate((id) => (globalThis as WindowProbe).arcueWindow?.store.activate(id), golemId);
-    await expect.poll(() => shown(page, golemId)).toMatchObject({ clip: "Armature|Walk", frame: 12 });
+    expect(list.map((asset) => asset.path)).toEqual([crate, beetle, blob]);
+    await expect.poll(() => tabPaths(page)).toEqual([crate, beetle, blob]);
+    const beetleId = list.find((asset) => asset.path === beetle)?.assetId ?? "";
+    await page.evaluate((id) => (globalThis as WindowProbe).arcueWindow?.store.activate(id), beetleId);
+    await expect.poll(() => shown(page, beetleId)).toMatchObject({ clip: "Armature|Walk", frame: 12 });
   });
 
   it("keeps a torn-off tab's camera, clip, frame and draft in its new window", async () => {
     const electron = app;
     if (!electron) throw new Error("The app is not running.");
     const page = await connectedWindow(electron);
-    const golemId = (await assets(page)).find((asset) => asset.path === golem)?.assetId ?? "";
-    await page.evaluate((id) => (globalThis as WindowProbe).arcueWindow?.store.activate(id), golemId);
-    await expect.poll(() => shown(page, golemId)).not.toBeNull();
+    const beetleId = (await assets(page)).find((asset) => asset.path === beetle)?.assetId ?? "";
+    await page.evaluate((id) => (globalThis as WindowProbe).arcueWindow?.store.activate(id), beetleId);
+    await expect.poll(() => shown(page, beetleId)).not.toBeNull();
     await page.evaluate(
       ([id, camera]) => {
         const session = (globalThis as WindowProbe).arcueWindow?.store.session(id);
         session?.setFrame(20);
         session?.setCamera(camera, false);
       },
-      [golemId, TORN_CAMERA] as const,
+      [beetleId, TORN_CAMERA] as const,
     );
     const field = page.getByLabel("Comment without a pin").filter({ visible: true });
     await field.fill(DRAFT);
     await field.press("Enter");
     await expect.poll(() => drafts(page)).toContain(DRAFT);
-    const before = await shown(page, golemId);
+    const before = await shown(page, beetleId);
     expect(before).toMatchObject({ clip: "Armature|Walk", frame: 20 });
     expect(before?.camera.position).toEqual(TORN_CAMERA.position);
 
@@ -381,12 +381,12 @@ describe("the desktop app", () => {
       screen.getCursorScreenPoint = () => cursor;
     });
     const opened = electron.waitForEvent("window");
-    await page.evaluate((id) => (globalThis as WindowProbe).arcueDesktop?.tabDragEnd(id, false), golemId);
+    await page.evaluate((id) => (globalThis as WindowProbe).arcueDesktop?.tabDragEnd(id, false), beetleId);
     const torn = await connected(await opened);
 
-    await expect.poll(() => tabPaths(torn)).toEqual([golem]);
+    await expect.poll(() => tabPaths(torn)).toEqual([beetle]);
     await expect.poll(() => tabPaths(page)).toEqual([crate, blob]);
-    await expect.poll(() => shown(torn, golemId)).toEqual(before);
+    await expect.poll(() => shown(torn, beetleId)).toEqual(before);
     await expect.poll(() => drafts(torn)).toContain(DRAFT);
     await expect.poll(() => brightShare(electron, torn)).toBeGreaterThan(0.02);
   });
@@ -397,7 +397,7 @@ describe("the desktop app", () => {
     const session = JSON.parse(readFileSync(join(userData, "session.json"), "utf8")) as {
       windows: { tabs: { tabs: { path: string }[] } }[];
     };
-    expect(session.windows.map((window) => window.tabs.tabs.map((tab) => tab.path))).toEqual([[crate, blob], [golem]]);
+    expect(session.windows.map((window) => window.tabs.tabs.map((tab) => tab.path))).toEqual([[crate, blob], [beetle]]);
 
     app = await launch();
     const electron = app;
@@ -408,15 +408,15 @@ describe("the desktop app", () => {
     expect(list.map((asset) => asset.status)).toEqual(["ready", "ready", "ready"]);
     await expect
       .poll(async () => (await Promise.all(pages.map((page) => tabPaths(page)))).sort((a, b) => a.length - b.length))
-      .toEqual([[golem], [crate, blob]]);
-    const shownGolem = await Promise.all(
-      pages.map(async (page) => ((await tabPaths(page)).includes(golem) ? page : null)),
+      .toEqual([[beetle], [crate, blob]]);
+    const shownBeetle = await Promise.all(
+      pages.map(async (page) => ((await tabPaths(page)).includes(beetle) ? page : null)),
     );
-    const golemPage = shownGolem.find((page) => page !== null);
-    if (!golemPage) throw new Error("No window shows the golem.");
-    const restoredId = (await assets(golemPage)).find((asset) => asset.path === golem)?.assetId ?? "";
-    await expect.poll(() => shown(golemPage, restoredId)).toMatchObject({ clip: "Armature|Walk", frame: 20 });
-    await expect.poll(() => drafts(golemPage)).toContain(DRAFT);
+    const beetlePage = shownBeetle.find((page) => page !== null);
+    if (!beetlePage) throw new Error("No window shows the beetle.");
+    const restoredId = (await assets(beetlePage)).find((asset) => asset.path === beetle)?.assetId ?? "";
+    await expect.poll(() => shown(beetlePage, restoredId)).toMatchObject({ clip: "Armature|Walk", frame: 20 });
+    await expect.poll(() => drafts(beetlePage)).toContain(DRAFT);
   });
 
   it.skipIf(process.platform === "win32")("starts the stopped app with its built windows for arcue open", async () => {

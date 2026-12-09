@@ -11,8 +11,6 @@ describe("readSampleEntries", () => {
     expect(entries.map((entry) => entry.id)).toEqual([
       "crate",
       "stone-striker",
-      "pebble-golem",
-      "pebble-golem-sparse",
       "blob",
       "textured-rock",
       "beetle",
@@ -24,11 +22,6 @@ describe("readSampleEntries", () => {
     expect(entries[0]?.description).toMatch(/^Static prop/);
     expect(entries[0]?.files).toEqual(["crate.fbx"]);
     expect(entries[0]?.composition).toBeUndefined();
-  });
-
-  it("keeps the golem test fixtures out of the gallery", () => {
-    const hidden = readSampleEntries(folder).filter((entry) => !entry.gallery);
-    expect(hidden.map((entry) => entry.id)).toEqual(["pebble-golem", "pebble-golem-sparse"]);
   });
 
   it("gives a model its composition from the manifest, with every file the composition names", () => {

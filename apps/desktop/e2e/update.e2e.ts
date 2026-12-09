@@ -46,7 +46,7 @@ const installer = Buffer.from("A newer Arcue that the restart does not install")
 
 let workDir: string;
 let userData: string;
-let golem: string;
+let beetle: string;
 let server: Server;
 let feed: string;
 let app: ElectronApplication | null = null;
@@ -82,8 +82,8 @@ async function core(): Promise<{ client: CoreClient; pid: number; close(): void 
 beforeAll(async () => {
   workDir = realpathSync(mkdtempSync(join(tmpdir(), "arcue-update-e2e-")));
   userData = join(workDir, "user-data");
-  golem = join(workDir, "pebble-golem.fbx");
-  cpSync(join(repo, "samples", "pebble-golem.fbx"), golem);
+  beetle = join(workDir, "beetle.fbx");
+  cpSync(join(repo, "samples", "beetle.fbx"), beetle);
   server = createServer((request, response) => {
     if (request.url === "/update.json") response.end(signManifest(manifest(), key.privateKey));
     else if (request.url === "/installer") response.end(installer);
@@ -171,7 +171,7 @@ describe.skipIf(process.platform === "win32")("updating the desktop app", () => 
       await window.store.openPath(path);
       const [tab] = window.store.state.get().tabs;
       return tab?.id ?? "";
-    }, golem);
+    }, beetle);
     await page.waitForFunction(
       (id) => (globalThis as WindowProbe).arcueWindow?.store.session(id)?.state.get().viewportReady,
       assetId,
@@ -213,7 +213,7 @@ describe.skipIf(process.platform === "win32")("updating the desktop app", () => 
     try {
       const reopened = async () => {
         const { assets } = (await relaunchedCore.client.query("asset.list", {})) as { assets: AssetSummary[] };
-        const asset = assets.find((candidate) => candidate.path === golem);
+        const asset = assets.find((candidate) => candidate.path === beetle);
         if (!asset) return null;
         return (await relaunchedCore.client.query("viewState.get", { assetId: asset.assetId })) as ViewState | null;
       };

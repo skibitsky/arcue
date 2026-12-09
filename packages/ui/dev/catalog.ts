@@ -16,7 +16,7 @@ export const SAMPLES = [
   { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
   { name: "BoulderBug.fbx", path: "/work/iza/Assets/Art/Characters/BoulderBug/Models/BoulderBug.fbx" },
   { name: "StoneStriker.fbx", path: "/work/iza/Assets/Art/Characters/StoneStriker/Models/StoneStriker.fbx" },
-  { name: "pebble-golem-sparse.fbx", path: "/samples/pebble-golem-sparse.fbx" },
+  { name: "SparseKeys.fbx", path: "/work/samples/SparseKeys.fbx" },
 ] as const;
 
 const OTHER_SPECS: Record<string, SceneSpec> = {
@@ -47,9 +47,9 @@ const OTHER_SPECS: Record<string, SceneSpec> = {
       ["Walk", 1.0],
     ],
   },
-  "pebble-golem-sparse.fbx": {
-    root: "PebbleGolem",
-    mesh: "PebbleGolemMesh",
+  "SparseKeys.fbx": {
+    root: "SparseKeys",
+    mesh: "SparseKeysMesh",
     fps: 30,
     triangles: 3_120,
     bones: 19,

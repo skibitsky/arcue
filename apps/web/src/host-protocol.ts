@@ -42,7 +42,7 @@ export interface ConnectWindowInput {
 }
 
 export interface SeedFile {
-  /** Absolute virtual path, such as "/samples/pebble-golem.fbx". */
+  /** Absolute virtual path, such as "/samples/stone-striker.fbx". */
   path: string;
   bytes: Uint8Array;
 }
@@ -67,7 +67,7 @@ export interface RemoveFilesInput {
 }
 
 export interface RenameFileInput {
-  /** Absolute virtual paths, such as "/samples/pebble-golem.fbx". */
+  /** Absolute virtual paths, such as "/samples/stone-striker.fbx". */
   from: string;
   to: string;
 }

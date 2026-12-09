@@ -54,15 +54,12 @@ def reset_scene():
     return scene
 
 
-def make_material(name, color, roughness=0.6, metallic=0.0, emission=None):
+def make_material(name, color, roughness=0.6, metallic=0.0):
     mat = bpy.data.materials.new(name)
     bsdf = mat.node_tree.nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = (*color, 1.0)
     bsdf.inputs["Roughness"].default_value = roughness
     bsdf.inputs["Metallic"].default_value = metallic
-    if emission:
-        bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
-        bsdf.inputs["Emission Strength"].default_value = 2.0
     mat.diffuse_color = (*color, 1.0)
     return mat
 
@@ -83,11 +80,6 @@ def activate(obj):
         other.select_set(False)
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
-
-
-def apply_modifier(obj, modifier):
-    activate(obj)
-    bpy.ops.object.modifier_apply(modifier=modifier.name)
 
 
 def smart_uv(obj, margin=0.01):
@@ -272,147 +264,7 @@ def build_crate():
     return obj
 
 
-# ---------------------------------------------------------------- pebble golem
-
-GOLEM_BONES = [
-    # name, head, tail, parent, connected
-    ("Hips", (0, 0, 0.62), (0, 0, 0.76), None, False),
-    ("Spine", (0, 0, 0.76), (0, 0, 0.93), "Hips", True),
-    ("Chest", (0, 0, 0.93), (0, 0, 1.17), "Spine", True),
-    ("Neck", (0, 0, 1.17), (0, -0.02, 1.28), "Chest", True),
-    ("Head", (0, -0.02, 1.28), (0, -0.02, 1.56), "Neck", True),
-]
-GOLEM_SIDE_BONES = [
-    ("Shoulder", (0.08, 0, 1.11), (0.30, 0, 1.14), "Chest", False),
-    ("UpperArm", (0.30, 0, 1.14), (0.50, 0, 0.90), "Shoulder", True),
-    ("Forearm", (0.50, 0, 0.90), (0.66, 0, 0.68), "UpperArm", True),
-    ("Hand", (0.66, 0, 0.68), (0.72, 0, 0.59), "Forearm", True),
-    ("Thumb", (0.665, -0.055, 0.655), (0.675, -0.115, 0.575), "Hand", False),
-    ("Index", (0.725, -0.048, 0.585), (0.765, -0.075, 0.495), "Hand", False),
-    ("Middle", (0.73, 0.0, 0.58), (0.775, 0.0, 0.485), "Hand", False),
-    ("Ring", (0.725, 0.048, 0.585), (0.765, 0.075, 0.495), "Hand", False),
-    ("Thigh", (0.14, 0, 0.62), (0.16, 0, 0.35), "Hips", False),
-    ("Shin", (0.16, 0, 0.35), (0.16, 0.01, 0.10), "Thigh", True),
-    ("Foot", (0.16, 0.01, 0.10), (0.16, -0.15, 0.04), "Shin", True),
-]
-GOLEM_EYES = [Vector((sx * 0.058, -0.158, 1.415)) for sx in (1, -1)]
-
-
-def mirror(co, side):
-    return (co[0] * side, co[1], co[2])
-
-
-def golem_bone_table():
-    table = list(GOLEM_BONES)
-    for suffix, side in ((".L", 1), (".R", -1)):
-        for name, head, tail, parent, connected in GOLEM_SIDE_BONES:
-            parent_name = parent if parent in ("Chest", "Hips") else parent + suffix
-            table.append((name + suffix, mirror(head, side), mirror(tail, side), parent_name, connected))
-    return table
-
-
-def golem_body_bmesh():
-    bm = bmesh.new()
-    seed = iter(range(1, 1000))
-    lump = 0.018
-    add_lumpy_ellipsoid(bm, (0, 0.0, 0.67), (0.19, 0.15, 0.12), lump=lump, seed=next(seed))
-    add_lumpy_ellipsoid(bm, (0, 0.0, 0.86), (0.23, 0.18, 0.16), lump=lump, seed=next(seed))
-    add_lumpy_ellipsoid(bm, (0, 0.015, 1.05), (0.31, 0.21, 0.17), lump=0.022, seed=next(seed))
-    add_lumpy_ellipsoid(bm, (0, -0.04, 1.18), (0.12, 0.10, 0.08), lump=lump, seed=next(seed))
-    add_lumpy_ellipsoid(bm, (0, -0.035, 1.41), (0.15, 0.135, 0.135), lump=0.014, seed=next(seed))
-    add_lumpy_ellipsoid(bm, (0, -0.09, 1.31), (0.11, 0.075, 0.06), lump=0.01, seed=next(seed))
-    add_lumpy_ellipsoid(bm, (0.02, 0.0, 1.55), (0.06, 0.05, 0.04), lump=0.008, seed=next(seed))
-    for eye in GOLEM_EYES:
-        add_lumpy_ellipsoid(bm, eye, (0.028, 0.02, 0.022), subdivisions=2)
-
-    for side in (1, -1):
-        def p(co):
-            return Vector(mirror(co, side))
-        add_lumpy_ellipsoid(bm, p((0.30, 0.0, 1.13)), (0.12, 0.12, 0.10), lump=0.016, seed=next(seed))
-        add_capsule(bm, p((0.30, 0, 1.14)), p((0.50, 0, 0.90)), 0.075, 0.012, next(seed))
-        add_lumpy_ellipsoid(bm, p((0.50, 0.0, 0.90)), (0.08, 0.08, 0.08), lump=0.01, seed=next(seed))
-        add_capsule(bm, p((0.50, 0, 0.90)), p((0.66, 0, 0.68)), 0.088, 0.014, next(seed))
-        add_capsule(bm, p((0.655, 0, 0.69)), p((0.725, 0, 0.585)), 0.062, 0.006, next(seed),
-                    overlap=0.01, thickness=0.04)
-        add_capsule(bm, p((0.665, -0.055, 0.655)), p((0.675, -0.115, 0.575)), 0.022, 0.003, next(seed),
-                    overlap=0.012)
-        for start, end in (((0.725, -0.048, 0.585), (0.765, -0.075, 0.495)),
-                           ((0.73, 0.0, 0.58), (0.775, 0.0, 0.485)),
-                           ((0.725, 0.048, 0.585), (0.765, 0.075, 0.495))):
-            add_capsule(bm, p(start), p(end), 0.02, 0.003, next(seed), overlap=0.012)
-        add_capsule(bm, p((0.14, 0, 0.62)), p((0.16, 0, 0.35)), 0.1, 0.014, next(seed))
-        add_lumpy_ellipsoid(bm, p((0.16, -0.01, 0.35)), (0.085, 0.085, 0.08), lump=0.01, seed=next(seed))
-        add_capsule(bm, p((0.16, 0, 0.35)), p((0.16, 0.01, 0.10)), 0.085, 0.012, next(seed))
-        add_lumpy_ellipsoid(bm, p((0.16, -0.05, 0.055)), (0.095, 0.15, 0.065), lump=0.01, seed=next(seed))
-
-    for v in bm.verts:
-        if v.co.z < 0.0:
-            v.co.z = 0.0
-    return bm
-
-
-def build_golem_mesh():
-    stone = make_material("Stone", (0.46, 0.44, 0.40), roughness=0.85)
-    glow = make_material("Glow", (0.35, 0.85, 1.0), roughness=0.3, emission=(0.35, 0.85, 1.0))
-    obj = object_from_bmesh("PebbleGolem", golem_body_bmesh(), (stone, glow))
-
-    remesh = obj.modifiers.new("Remesh", "REMESH")
-    remesh.mode = "VOXEL"
-    remesh.voxel_size = 0.008
-    remesh.adaptivity = 0.0
-    apply_modifier(obj, remesh)
-
-    decimate = obj.modifiers.new("Decimate", "DECIMATE")
-    decimate.decimate_type = "COLLAPSE"
-    decimate.ratio = 9000 / max(len(obj.data.polygons), 1)
-    decimate.use_collapse_triangulate = True
-    apply_modifier(obj, decimate)
-
-    drop_to_ground(obj)
-    mesh = obj.data
-    for poly in mesh.polygons:
-        center = poly.center
-        if poly.normal.y < -0.2 and any((center - eye).length < 0.03 for eye in GOLEM_EYES):
-            poly.material_index = 1
-    mesh.shade_smooth()
-    smart_uv(obj)
-    return obj
-
-
-def build_golem_armature():
-    data = bpy.data.armatures.new("Armature")
-    arm = bpy.data.objects.new("Armature", data)
-    bpy.context.scene.collection.objects.link(arm)
-    activate(arm)
-    bpy.ops.object.mode_set(mode="EDIT")
-    for name, head, tail, parent, connected in golem_bone_table():
-        eb = data.edit_bones.new(name)
-        eb.head, eb.tail = head, tail
-        eb.roll = 0.0
-        eb.use_deform = True
-        if parent:
-            eb.parent = data.edit_bones[parent]
-            eb.use_connect = connected
-    bpy.ops.object.mode_set(mode="OBJECT")
-    return arm
-
-
-def bind_automatic_weights(mesh_obj, arm):
-    for other in bpy.context.view_layer.objects:
-        other.select_set(False)
-    mesh_obj.select_set(True)
-    arm.select_set(True)
-    bpy.context.view_layer.objects.active = arm
-    bpy.ops.object.parent_set(type="ARMATURE_AUTO")
-    weighted = set()
-    for v in mesh_obj.data.vertices:
-        for g in v.groups:
-            if g.weight > 0.0:
-                weighted.add(mesh_obj.vertex_groups[g.group].name)
-    missing = [b.name for b in arm.data.bones if b.name not in weighted]
-    if missing:
-        raise RuntimeError("Automatic weights left bones without vertices: %s" % missing)
-
+# ---------------------------------------------------------------- animation
 
 def smoothstep(edge0, edge1, x):
     t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
@@ -422,106 +274,7 @@ def smoothstep(edge0, edge1, x):
 X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
 
 
-def pose_idle(f):
-    p = 2 * math.pi * f / 60
-    s = math.sin(p)
-    return {
-        "Hips": [(Z, 1.5 * math.sin(p + 0.8))],
-        "Spine": [(X, 2.0 * s)],
-        "Chest": [(X, 3.0 * s), (Y, 1.0 * math.sin(p + 1.2))],
-        "Neck": [(X, -1.5 * s)],
-        "Head": [(Z, 7.0 * math.sin(p + 1.0)), (X, 2.0 * math.sin(2 * p))],
-        "Shoulder.L": [(Y, -2.0 * s)],
-        "Shoulder.R": [(Y, 2.0 * s)],
-        "UpperArm.L": [(Y, -4.0 * s), (X, 3.0 * math.sin(p + 0.4))],
-        "UpperArm.R": [(Y, 4.0 * s), (X, 3.0 * math.sin(p + 0.4))],
-        "Forearm.L": [(X, -6.0 + 4.0 * math.sin(p + 0.6))],
-        "Forearm.R": [(X, -6.0 + 4.0 * math.sin(p + 0.6))],
-        **finger_curl(8.0 + 6.0 * math.sin(p + 1.4)),
-    }, Vector((0.0, 0.0, -0.006 * (1 - math.cos(p))))
-
-
-def finger_curl(degrees, sides=(".L", ".R")):
-    out = {}
-    for suffix in sides:
-        sign = 1.0 if suffix == ".L" else -1.0
-        for finger in ("Index", "Middle", "Ring"):
-            out[finger + suffix] = [(Y, sign * degrees)]
-        out["Thumb" + suffix] = [(Y, sign * degrees * 0.6)]
-    return out
-
-
-def pose_walk(f):
-    p = 2 * math.pi * f / 30
-    s, c = math.sin(p), math.cos(p)
-    knee_l = 35.0 * max(0.0, c) ** 1.5
-    knee_r = 35.0 * max(0.0, -c) ** 1.5
-    return {
-        "Hips": [(Z, 6.0 * s), (Y, 3.0 * s)],
-        "Spine": [(X, -4.0)],
-        "Chest": [(Z, -9.0 * s)],
-        "Head": [(Z, 3.0 * s), (X, 2.0 * math.cos(2 * p))],
-        "Thigh.L": [(X, -26.0 * s - 0.4 * knee_l)],
-        "Thigh.R": [(X, 26.0 * s - 0.4 * knee_r)],
-        "Shin.L": [(X, knee_l)],
-        "Shin.R": [(X, knee_r)],
-        "Foot.L": [(X, 26.0 * s * 0.5 - 0.6 * knee_l)],
-        "Foot.R": [(X, -26.0 * s * 0.5 - 0.6 * knee_r)],
-        "UpperArm.L": [(X, 22.0 * s)],
-        "UpperArm.R": [(X, -22.0 * s)],
-        "Forearm.L": [(X, -12.0 + 8.0 * s)],
-        "Forearm.R": [(X, -12.0 - 8.0 * s)],
-        **finger_curl(12.0),
-    }, Vector((0.0, 0.0, 0.014 * math.cos(2 * p) - 0.014))
-
-
-def pose_wave(f):
-    raise_amount = smoothstep(0, 10, f) * (1 - smoothstep(35, 45, f))
-    waving = smoothstep(8, 14, f) * (1 - smoothstep(31, 37, f))
-    w = math.sin(2 * math.pi * (f - 10) / 12.5)
-    return {
-        "Chest": [(Y, -5.0 * raise_amount)],
-        "Head": [(Y, 6.0 * raise_amount), (Z, -8.0 * raise_amount)],
-        "Shoulder.R": [(Y, 18.0 * raise_amount)],
-        "UpperArm.R": [(Y, 105.0 * raise_amount), (X, -12.0 * raise_amount)],
-        "Forearm.R": [(Y, raise_amount * 25.0 + waving * 22.0 * w)],
-        "Hand.R": [(Y, waving * 14.0 * math.sin(2 * math.pi * (f - 12) / 12.5))],
-        "Index.R": [(Y, -6.0 * raise_amount)],
-        "Middle.R": [(Y, -3.0 * raise_amount)],
-        "Ring.R": [(Y, -6.0 * raise_amount)],
-        "Thumb.R": [(X, -20.0 * raise_amount)],
-        **finger_curl(8.0, sides=(".L",)),
-    }, Vector((0.0, 0.0, 0.0))
-
-
-def pose_hit(f):
-    if f <= 3:
-        h = math.sin(math.pi * f / 6)
-    else:
-        h = 0.5 * (1 + math.cos(math.pi * min(f - 3, 9) / 9))
-    return {
-        "Spine": [(X, 12.0 * h)],
-        "Chest": [(X, 10.0 * h), (Z, 5.0 * h)],
-        "Neck": [(X, 8.0 * h)],
-        "Head": [(X, 16.0 * h)],
-        "UpperArm.L": [(Y, -22.0 * h), (X, -10.0 * h)],
-        "UpperArm.R": [(Y, 22.0 * h), (X, -10.0 * h)],
-        "Forearm.L": [(X, -25.0 * h)],
-        "Forearm.R": [(X, -25.0 * h)],
-        "Thigh.L": [(X, -10.0 * h)],
-        "Thigh.R": [(X, -10.0 * h)],
-        "Shin.L": [(X, 18.0 * h)],
-        "Shin.R": [(X, 18.0 * h)],
-        "Foot.L": [(X, -8.0 * h)],
-        "Foot.R": [(X, -8.0 * h)],
-        **finger_curl(30.0 * h),
-    }, Vector((0.0, 0.05 * h, -0.03 * h))
-
-
-GOLEM_CLIPS = [("Idle", 60, pose_idle), ("Walk", 30, pose_walk), ("Wave", 45, pose_wave), ("Hit", 15, pose_hit)]
-
-
-def bake_clip(arm, name, frames, pose_fn, root="Hips"):
+def bake_clip(arm, name, frames, pose_fn, root):
     action = bpy.data.actions.new(name)
     arm.animation_data.action = action
     rest = {b.name: b.matrix_local.to_quaternion() for b in arm.data.bones}
@@ -541,34 +294,6 @@ def bake_clip(arm, name, frames, pose_fn, root="Hips"):
     action.frame_end = frames
     action.use_fake_user = True
     return action
-
-
-def build_golem():
-    scene = reset_scene()
-    mesh_obj = build_golem_mesh()
-    arm = build_golem_armature()
-    bind_automatic_weights(mesh_obj, arm)
-    arm.animation_data_create()
-    for pb in arm.pose.bones:
-        pb.rotation_mode = "QUATERNION"
-    actions = [bake_clip(arm, name, frames, fn) for name, frames, fn in GOLEM_CLIPS]
-    arm.animation_data.action = actions[0]
-    scene.frame_start, scene.frame_end = 0, 60
-    scene.frame_set(0)
-    return arm
-
-
-def golem_export_settings(simplify):
-    return dict(
-        UNITY_EXPORT,
-        bake_anim=True,
-        bake_anim_use_all_bones=True,
-        bake_anim_use_nla_strips=False,
-        bake_anim_use_all_actions=True,
-        bake_anim_force_startend_keying=True,
-        bake_anim_step=1.0,
-        bake_anim_simplify_factor=simplify,
-    )
 
 
 # ---------------------------------------------------------------- blob
@@ -1044,20 +769,6 @@ SAMPLES = [
                     bake_anim_simplify_factor=0.0),
     ),
     dict(
-        name="pebble-golem",
-        description="Rigged creature: one fused stone mesh, 27 deform bones with fingers and thumbs on both "
-                    "hands, automatic weights, four clips baked with a key on every frame.",
-        export=golem_export_settings(0.0),
-        gallery=False,
-    ),
-    dict(
-        name="pebble-golem-sparse",
-        description="The pebble golem exported with key simplification, so curves have sparse, "
-                    "irregularly spaced keys.",
-        export=golem_export_settings(1.0),
-        gallery=False,
-    ),
-    dict(
         name="blob",
         description="Shape keys: one mesh with Squash and Blink shape keys and one 30-frame clip that "
                     "animates them.",
@@ -1107,8 +818,6 @@ def build(name, texture_dir):
         build_crate()
     elif name == "stone-striker":
         build_stone_striker()
-    elif name in ("pebble-golem", "pebble-golem-sparse"):
-        build_golem()
     elif name == "blob":
         build_blob()
     elif name == "textured-rock":
@@ -1331,8 +1040,6 @@ def describe(sample):
     export = export_settings(sample)
     export["object_types"] = sorted(export["object_types"])
     entry = dict(file=sample["name"] + ".fbx", description=sample["description"])
-    if "gallery" in sample:
-        entry["gallery"] = sample["gallery"]
     entry.update(
         size_bytes=os.path.getsize(path),
         export_settings=export,

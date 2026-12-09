@@ -11,9 +11,7 @@ interface ArcueGlobal {
 }
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
-const samples = readSampleEntries(fileURLToPath(new URL("../../../samples/", import.meta.url))).filter(
-  (sample) => sample.gallery,
-);
+const samples = readSampleEntries(fileURLToPath(new URL("../../../samples/", import.meta.url)));
 const clipsOf: Record<string, string[]> = {
   "stone-striker": [
     "Charge",
@@ -123,14 +121,14 @@ test("opens the modular beetle: its shells ride the Body bone, the spiked one hi
 });
 
 test("a deep link opens a sample at a clip and frame", async ({ page }) => {
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=12");
-  await expect(page.getByRole("tab", { name: "pebble-golem.fbx" })).toBeVisible();
+  await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12");
+  await expect(page.getByRole("tab", { name: "stone-striker.fbx" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Clip: Walk" })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Frame 12 of 30" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Frame 12 of 60" })).toBeVisible();
 });
 
 async function addComment(page: Page, text: string): Promise<void> {
-  const { assetId, version } = await readyAsset(page, "pebble-golem.fbx");
+  const { assetId, version } = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(
     async ({ assetId, version, text }) => {
       const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
@@ -138,7 +136,7 @@ async function addComment(page: Page, text: string): Promise<void> {
         assetId,
         text,
         version,
-        time: { kind: "frame", clip: "Armature|Walk", frame: 12 },
+        time: { kind: "frame", clip: "StoneResonatorRig|Walk", frame: 12 },
         target: null,
         camera: { position: [0, 1, 4], target: [0, 0.8, 0], up: [0, 1, 0], fov: 30 },
         context: { vertexCount: 0, bones: [], centroid: null, joints: [], viewLabel: "front" },
@@ -153,14 +151,14 @@ async function addComment(page: Page, text: string): Promise<void> {
 
 test("copies a round with a comment made through window.arcue", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=12");
+  await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12");
   await addComment(page, "Plant the left foot earlier.");
   await page.getByRole("button", { name: /Copy prompt/ }).click();
   await expect(page.getByText("Copied 1 comment as round 1")).toBeVisible();
 
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
   expect(prompt).toContain("3D review · round 1 · 1 comment");
-  expect(prompt).toContain("Asset: /samples/pebble-golem.fbx");
+  expect(prompt).toContain("Asset: /samples/stone-striker.fbx");
   expect(prompt).toContain('1. Clip "Walk", frame 12 · no surface target');
   expect(prompt).toContain("Plant the left foot earlier.");
   await page.screenshot({ path: `${SHOTS}copied-round.png` });
@@ -171,13 +169,13 @@ test("hides a part through view commands, keeps it in the view state and names i
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("/?sample=pebble-golem");
-  const { assetId } = await readyAsset(page, "pebble-golem.fbx");
+  await page.goto("/?sample=stone-striker");
+  const { assetId } = await readyAsset(page, "stone-striker.fbx");
   const result = await page.evaluate(async (assetId) => {
     const { client, store } = (window as unknown as { arcue: ArcueGlobal }).arcue;
     const { parts } = await client.query("scene.parts", { assetId });
     const part = parts[0];
-    if (!part) throw new Error("The golem has no parts.");
+    if (!part) throw new Error("The Stone Striker has no parts.");
     for (let tries = 0; ; tries++) {
       try {
         await client.execute("view.setPartVisible", { assetId, part: part.id, visible: false });
@@ -209,7 +207,7 @@ test("shows the prompt in a sheet when the browser blocks the clipboard", async 
   await page.addInitScript(() => {
     navigator.clipboard.writeText = () => Promise.reject(new DOMException("Blocked", "NotAllowedError"));
   });
-  await page.goto("/?sample=pebble-golem&clip=Armature%7CWalk&frame=12");
+  await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12");
   await addComment(page, "Raise the chin.");
   await page.getByRole("button", { name: /Copy prompt/ }).click();
   const sheet = page.getByRole("dialog");

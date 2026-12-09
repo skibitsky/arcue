@@ -164,8 +164,8 @@ const SHOT = { width: 800, height: 600 };
 
 /** Loads sample FBX files through the FBX importer and checks that skinning, morphs and textures render. */
 async function sampleChecks(page: Page, origin: Origin): Promise<void> {
-  await page.evaluate(() => window.harness?.loadSample("pebble-golem"));
-  const golem = await page.evaluate(async (size) => {
+  await page.evaluate(() => window.harness?.loadBeetle());
+  const beetle = await page.evaluate(async (size) => {
     const harness = window.harness;
     if (!harness) throw new Error("no harness");
     const scene = harness.scene;
@@ -178,25 +178,29 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
       harness.screenshotBase64({ ...size, camera, time: { kind: "frame", clip: "Armature|Walk", frame } });
     const first = await at(0);
     const later = await at(8);
+    const view = { hidden: [], shown: [], isolated: null, lod: 0 };
+    harness.viewport.setPartView({ ...view, isolated: "Legs" });
+    const legs = await at(0);
     harness.viewport.setDisplayMode("clay");
     const clay = await at(0);
     harness.viewport.setDisplayMode("lit");
+    harness.viewport.setPartView(view);
     return {
       first,
       later,
       modelPixels: await harness.modelPixels(first, background),
       moved: await harness.changedShare(first, later),
-      spread: await harness.albedoSpread(first, clay, background),
+      spread: await harness.albedoSpread(legs, clay, background),
     };
   }, SHOT);
-  save("20-golem-walk-00", golem.first);
-  save("21-golem-walk-08", golem.later);
+  save("20-beetle-walk-00", beetle.first);
+  save("21-beetle-walk-08", beetle.later);
   const area = SHOT.width * SHOT.height;
-  check("an imported skinned model renders", golem.modelPixels > area * 0.02, {
-    modelShare: golem.modelPixels / area,
+  check("an imported skinned model renders", beetle.modelPixels > area * 0.02, {
+    modelShare: beetle.modelPixels / area,
   });
-  check("skinning moves the imported model between frames of Armature|Walk", golem.moved > 0.003, {
-    changedShare: golem.moved,
+  check("skinning moves the imported model between frames of Armature|Walk", beetle.moved > 0.003, {
+    changedShare: beetle.moved,
   });
 
   const viewShot = async () => {
@@ -211,7 +215,7 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
     );
   const plain = await viewShot();
   const plainShot = await modelShot();
-  const golemMesh = await page.evaluate(() => {
+  const legsMesh = await page.evaluate(() => {
     const harness = window.harness;
     const path = harness?.scene.nodes.find((node) => node.mesh === 0)?.path ?? null;
     if (path) harness?.viewport.setHighlight([path]);
@@ -221,7 +225,7 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
   const tintedShot = await modelShot();
   await page.evaluate(() => window.harness?.viewport.setHighlight(null));
   const cleared = await viewShot();
-  save("23-golem-highlight", tinted);
+  save("23-beetle-highlight", tinted);
   const highlight = await page.evaluate(
     async ({ plain, tinted, cleared, tintedShot, plainShot }) => ({
       tinted: (await window.harness?.changedShare(plain, tinted)) ?? 0,
@@ -232,18 +236,18 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
   );
   check(
     "setHighlight tints the mesh on screen and null clears it",
-    golemMesh !== null && highlight.tinted > 0.01 && highlight.cleared < 0.001,
+    legsMesh !== null && highlight.tinted > 0.01 && highlight.cleared < 0.001,
     highlight,
   );
   check("screenshots leave the highlight out", highlight.screenshot < 0.001, highlight);
 
-  const forearm = await page.evaluate(() => {
+  const shin = await page.evaluate(() => {
     const harness = window.harness;
     const scene = harness?.scene;
     const mesh = scene?.meshes[0];
     const node = scene?.nodes.find((candidate) => candidate.mesh === 0);
     const joints = scene?.skeletons[mesh?.skeleton ?? 0]?.joints ?? [];
-    const bone = joints.findIndex((joint) => scene?.nodes[joint]?.name === "Forearm.R");
+    const bone = joints.findIndex((joint) => scene?.nodes[joint]?.name === "Shin.FR");
     const skin = mesh?.skinWeights;
     if (!harness || !mesh || !node || !skin || bone < 0) return null;
     const dominant = (source: number) => {
@@ -275,11 +279,11 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
       vertices: best,
       weights: [0.33, 0.33, 0.34] as [number, number, number],
     };
-    harness.setOverlays([{ id: "forearm", number: 1, state: "draft", anchor, selected: false }]);
+    harness.setOverlays([{ id: "shin", number: 1, state: "draft", anchor, selected: false }]);
     return anchor;
   });
-  check("the golem's right forearm has a triangle to pin", forearm !== null, forearm);
-  if (forearm) await followPin(page, origin, forearm, "Armature|Walk", [0, 8, 15, 23], "22-golem-pin-frame");
+  check("the beetle's front right shin has a triangle to pin", shin !== null, shin);
+  if (shin) await followPin(page, origin, shin, "Armature|Walk", [0, 8, 15, 23], "22-beetle-pin-frame");
   await page.evaluate(() => {
     window.harness?.setOverlays([]);
     window.harness?.viewport.setClip(null);
@@ -387,8 +391,8 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
   save("25-rock-clay", rock.clay);
   check(
     "an imported texture varies the surface color far more than an untextured material does",
-    rock.textures > 0 && rock.modelPixels > area * 0.02 && rock.spread > Math.max(0.08, golem.spread * 2),
-    { textured: rock.spread, untextured: golem.spread },
+    rock.textures > 0 && rock.modelPixels > area * 0.02 && rock.spread > Math.max(0.08, beetle.spread * 2),
+    { textured: rock.spread, untextured: beetle.spread },
   );
   check(
     "the texture sits on the UVs the right way up",

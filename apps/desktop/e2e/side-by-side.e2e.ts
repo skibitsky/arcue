@@ -70,7 +70,7 @@ let temp: string;
 let userData: string;
 let project: string;
 let crate: string;
-let golem: string;
+let beetle: string;
 let app: ElectronApplication | null;
 let connections: CoreConnection[];
 let fakes: FakeCore[];
@@ -346,9 +346,9 @@ beforeEach(() => {
   project = join(temp, "game");
   mkdirSync(join(project, ".git"), { recursive: true });
   crate = join(project, "crate.fbx");
-  golem = join(project, "pebble-golem.fbx");
+  beetle = join(project, "beetle.fbx");
   copyFileSync(join(repo, "samples", "crate.fbx"), crate);
-  copyFileSync(join(repo, "samples", "pebble-golem.fbx"), golem);
+  copyFileSync(join(repo, "samples", "beetle.fbx"), beetle);
   app = null;
   connections = [];
   fakes = [];
@@ -405,18 +405,18 @@ describe("the desktop app beside Arcue in the browser", () => {
       code: 0,
       out: expect.stringContaining(`Arcue holds ${crate} as`),
     });
-    expect(await arcue(["open", golem])).toMatchObject({ code: 0, out: expect.stringContaining(`Opened ${golem}`) });
+    expect(await arcue(["open", beetle])).toMatchObject({ code: 0, out: expect.stringContaining(`Opened ${beetle}`) });
 
-    await readyIn(() => windowAssets(page), golem);
-    expect((await windowAssets(page)).map((asset) => asset.path)).toEqual([golem]);
-    await expect.poll(() => tabPaths(page)).toEqual([golem]);
+    await readyIn(() => windowAssets(page), beetle);
+    expect((await windowAssets(page)).map((asset) => asset.path)).toEqual([beetle]);
+    await expect.poll(() => tabPaths(page)).toEqual([beetle]);
     const status = await arcue(["status"]);
     expect(status.code).toBe(0);
     const [browser, desktop] = status.out.split("\n\n");
     expect(browser).toMatch(new RegExp(`^Arcue is running in a browser at ${ADDRESS} \\(process ${servePid}\\)\\.\\n`));
     expect(browser).toContain(crate);
     expect(desktop).toMatch(/^The Arcue app is running \(process \d+\)\.\n/);
-    expect(desktop).toContain(golem);
+    expect(desktop).toContain(beetle);
     expect(desktop).not.toContain(crate);
   });
 
