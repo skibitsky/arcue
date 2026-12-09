@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { indexRangesSchema, indexSchema, vec3Schema } from "./anchors";
+import { cameraProjectionSchema, indexRangesSchema, indexSchema, vec3Schema } from "./anchors";
 import { commentIdSchema } from "./assets";
 import { boneShareSchema, jointPositionSchema } from "./context";
 import { commentWarningSchema } from "./import-warning";
@@ -76,6 +76,8 @@ export const roundCommentSchema = z.object({
     target: vec3Schema,
     up: vec3Schema,
     fov: z.number(),
+    /** Absent for a perspective camera. */
+    projection: cameraProjectionSchema.optional(),
     label: z.string(),
   }),
   /** File name inside the round's folder. */

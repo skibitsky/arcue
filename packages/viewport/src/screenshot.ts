@@ -1,12 +1,14 @@
 import type { CameraAnchor, Clip } from "@arcue/scene";
-import type { PerspectiveCamera, Scene, WebGLRenderer } from "three";
-import { Vector2, Vector3 } from "three";
+import type { Scene, Vector3, WebGLRenderer } from "three";
+import { Vector2 } from "three";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera } from "./render/anchor-points";
 import type { IdSample } from "./render/id-pass";
 import { IdPass } from "./render/id-pass";
 import type { Palette } from "./render/palette";
 import { Projector } from "./render/projector";
+import type { ViewCamera } from "./render/view-camera";
+import { anchorCamera } from "./render/view-camera";
 import type { CommentOverlay } from "./viewport";
 
 const REFERENCE_HEIGHT = 720;
@@ -21,7 +23,6 @@ export interface ScreenshotEntry {
 export interface ScreenshotInput<Entry extends ScreenshotEntry> {
   renderer: WebGLRenderer;
   scene: Scene;
-  camera: PerspectiveCamera;
   cameraAnchor: CameraAnchor;
   width: number;
   height: number;
@@ -43,18 +44,7 @@ export interface ScreenshotInput<Entry extends ScreenshotEntry> {
  */
 export function renderScreenshot<Entry extends ScreenshotEntry>(input: ScreenshotInput<Entry>): HTMLCanvasElement {
   const { renderer, width, height, cameraAnchor } = input;
-  const camera = input.camera.clone();
-  camera.up.set(...cameraAnchor.up);
-  camera.position.set(...cameraAnchor.position);
-  camera.fov = cameraAnchor.fov;
-  camera.aspect = width / height;
-  const target = new Vector3(...cameraAnchor.target);
-  camera.lookAt(target);
-  const distance = camera.position.distanceTo(target);
-  camera.near = Math.max(distance * 0.01, input.modelSize * 1e-4, 1e-4);
-  camera.far = (distance + input.modelSize * 4) * 6;
-  camera.updateProjectionMatrix();
-  camera.updateMatrixWorld();
+  const camera = anchorCamera(cameraAnchor, width / height, input.modelSize);
 
   if (input.pose) input.setPose(input.pose.clip, input.pose.seconds);
   input.paintTint(input.overlays);
@@ -111,7 +101,7 @@ function drawBackground(context: CanvasRenderingContext2D, width: number, height
 function drawPins<Entry extends ScreenshotEntry>(
   context: CanvasRenderingContext2D,
   input: ScreenshotInput<Entry>,
-  camera: PerspectiveCamera,
+  camera: ViewCamera,
   pass: IdPass,
   idScale: number,
 ): void {

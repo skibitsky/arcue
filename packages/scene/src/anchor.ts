@@ -36,10 +36,17 @@ export type TimeAnchor =
   | { kind: "frame"; clip: string; clipDisplayName: string; frame: number }
   | { kind: "range"; clip: string; clipDisplayName: string; start: number; end: number };
 
+/**
+ * An orthographic camera shows what a perspective camera with the same field of view shows at its target, without
+ * perspective. Absent means perspective.
+ */
+export type CameraProjection = "perspective" | "orthographic";
+
 export interface CameraAnchor {
   position: Vec3;
   target: Vec3;
   up: Vec3;
   /** Vertical field of view in degrees. */
   fov: number;
+  projection?: CameraProjection;
 }

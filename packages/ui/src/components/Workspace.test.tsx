@@ -1,4 +1,4 @@
-import type { Clip, Material, SceneDescription } from "@arcue/scene";
+import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -167,6 +167,189 @@ describe("Workspace", () => {
     expect(viewport()?.framed).toHaveLength(1);
     await user.keyboard("v");
     expect(session.state.get().tool).toBe("view");
+  });
+
+  it("looks from the sides with Blender's numpad keys, on the numpad or the digit row", async () => {
+    const { viewport } = await renderStone();
+    const direction = () => {
+      const camera = viewport()?.camera;
+      if (!camera) return null;
+      const offset = camera.position.map((value, axis) => value - (camera.target[axis] ?? 0));
+      const length = Math.hypot(...offset);
+      return offset.map((value) => Math.round(value / length) + 0);
+    };
+    fireEvent.keyDown(window, { key: "3", code: "Numpad3" });
+    expect(direction()).toEqual([1, 0, 0]);
+    expect(viewport()?.camera.projection).toBeUndefined();
+    fireEvent.keyDown(window, { key: "7", code: "Digit7", ctrlKey: true });
+    expect(direction()).toEqual([0, -1, 0]);
+    fireEvent.keyDown(window, { key: "9", code: "Numpad9" });
+    expect(direction()).toEqual([0, 1, 0]);
+    fireEvent.keyDown(window, { key: "5", code: "Numpad5" });
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    fireEvent.keyDown(window, { key: "1", code: "Digit1" });
+    expect(direction()).toEqual([0, 0, 1]);
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    fireEvent.keyDown(window, { key: "#", code: "Digit3", shiftKey: true });
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", repeat: true });
+    fireEvent.keyDown(window, { key: "5", code: "Digit5", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "5", code: "Digit5", repeat: true });
+    expect(direction()).toEqual([0, 0, 1]);
+    expect(viewport()?.camera.projection).toBe("orthographic");
+  });
+
+  it("leaves digits typed with AltGr, as brackets on some layouts, to the brush size", async () => {
+    const { session, viewport } = await renderStone();
+    const before = viewport()?.camera;
+    const altGr = new KeyboardEvent("keydown", { key: "]", code: "Digit9", bubbles: true, cancelable: true });
+    Object.defineProperty(altGr, "getModifierState", { value: (key: string) => key === "AltGraph" });
+    act(() => {
+      window.dispatchEvent(altGr);
+    });
+    expect(viewport()?.camera).toEqual(before);
+    expect(session.state.get().brushSize).toBe(26);
+  });
+
+  it("ignores the view keys while typing", async () => {
+    const { viewport } = await renderStone();
+    const before = viewport()?.camera;
+    const field = screen.getByRole("textbox", { name: "Comment without a pin" });
+    fireEvent.keyDown(field, { key: "1", code: "Digit1" });
+    expect(viewport()?.camera).toEqual(before);
+  });
+
+  it("looks from Unreal's sides with Alt, and goes back to the free view with Alt+G", async () => {
+    const { viewport } = await renderStone();
+    const direction = () => {
+      const camera = viewport()?.camera;
+      if (!camera) return null;
+      const offset = camera.position.map((value, axis) => value - (camera.target[axis] ?? 0));
+      const length = Math.hypot(...offset);
+      return offset.map((value) => Math.round((value / length) * 100) / 100 + 0);
+    };
+    const free: CameraAnchor = {
+      position: [3, 2, 4],
+      target: [0, 1, 0],
+      up: [0, 1, 0],
+      fov: 30,
+      projection: "orthographic",
+    };
+    act(() => viewport()?.setCamera(free));
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", altKey: true });
+    expect(direction()).toEqual([0, 1, 0]);
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    fireEvent.keyDown(window, { key: "K", code: "KeyK", altKey: true, shiftKey: true });
+    expect(direction()).toEqual([1, 0, 0]);
+    fireEvent.keyDown(window, { key: "˙", code: "KeyH", altKey: true });
+    expect(direction()).toEqual([0, 0, 1]);
+    fireEvent.keyDown(window, { key: "©", code: "KeyG", altKey: true });
+    expect(direction()).toEqual([0.59, 0.2, 0.78]);
+    expect(viewport()?.camera.projection).toBeUndefined();
+    fireEvent.keyDown(window, { key: "g", code: "KeyG", altKey: true });
+    expect(direction()).toEqual([-0.42, 0.3, 0.86]);
+
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", altKey: true });
+    const ignored = [
+      { key: "h", code: "KeyH", altKey: true, ctrlKey: true },
+      { key: "h", code: "KeyH", altKey: true, repeat: true },
+      { key: "G", code: "KeyG", altKey: true, shiftKey: true },
+    ];
+    for (const press of ignored) fireEvent.keyDown(window, press);
+    const altGr = new KeyboardEvent("keydown", {
+      key: "h",
+      code: "KeyH",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(altGr, "getModifierState", { value: (key: string) => key === "AltGraph" });
+    act(() => {
+      window.dispatchEvent(altGr);
+    });
+    expect(direction()).toEqual([0, 1, 0]);
+    expect(altGr.defaultPrevented).toBe(false);
+    const other = new KeyboardEvent("keydown", {
+      key: "x",
+      code: "KeyX",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(other);
+    expect(other.defaultPrevented).toBe(false);
+  });
+
+  it("looks from a side, keeping the projection, switches it and goes back to the free view from the axis gizmo", async () => {
+    const { viewport } = await renderStone();
+    const user = userEvent.setup();
+    const show = () => {
+      const shown = viewport();
+      if (shown) act(() => shown.emit("cameraChange", { camera: shown.camera }));
+    };
+    const gizmo = () => within(screen.getByRole("group", { name: "View orientation" }));
+    expect(gizmo().queryByRole("button", { name: "Front" })).toBeNull();
+    expect(screen.getByText("Front")).toBeTruthy();
+
+    await user.click(gizmo().getByRole("button", { name: "Top" }));
+    show();
+    const top = viewport()?.camera;
+    expect(top?.projection).toBeUndefined();
+    expect(top && top.position[1] - top.target[1]).toBeGreaterThan(0);
+    expect(gizmo().queryByRole("button", { name: "Top" })).toBeNull();
+    expect(gizmo().getByRole("button", { name: "Front" })).toBeTruthy();
+    expect(screen.getByText("Top")).toBeTruthy();
+
+    const center = gizmo().getByRole("button", { name: "Orthographic" });
+    expect(center.getAttribute("aria-pressed")).toBe("false");
+    await user.click(center);
+    show();
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    expect(gizmo().getByRole("button", { name: "Orthographic" }).getAttribute("aria-pressed")).toBe("true");
+
+    await user.keyboard("{Shift>}");
+    await user.click(gizmo().getByRole("button", { name: "Orthographic" }));
+    await user.keyboard("{/Shift}");
+    show();
+    expect(viewport()?.camera.projection).toBeUndefined();
+    expect(screen.getByText("Perspective")).toBeTruthy();
+  });
+
+  it("lists the views with Blender's and Unreal's keys in the axis gizmo's context menu", async () => {
+    const { viewport } = await renderStone();
+    const user = userEvent.setup();
+    const gizmo = within(screen.getByRole("group", { name: "View orientation" }));
+    fireEvent.contextMenu(gizmo.getByRole("button", { name: "Right" }));
+    const menu = within(screen.getByRole("menu", { name: "View" }));
+    expect(menu.getByRole("menuitemradio", { name: /^Front/ }).getAttribute("aria-checked")).toBe("true");
+    expect(menu.getByRole("menuitemradio", { name: /^Right/ }).textContent).toMatch(/3.*(Alt\+Shift\+K|⌥⇧K)/);
+    expect(menu.getByRole("menuitemradio", { name: /^Back/ }).textContent).toMatch(/(Ctrl\+1|⌃1).*(Alt\+Shift\+H|⌥⇧H)/);
+    expect(menu.getByRole("menuitemradio", { name: /^Free/ }).textContent).toMatch(/Alt\+G|⌥G/);
+    await user.click(menu.getByRole("menuitemradio", { name: /^Bottom/ }));
+    const bottom = viewport()?.camera;
+    expect(bottom && bottom.position[1] - bottom.target[1]).toBeLessThan(0);
+    expect(bottom?.projection).toBeUndefined();
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const center = gizmo.getByRole("button", { name: "Orthographic" });
+    center.focus();
+    fireEvent.keyDown(center, { key: "F10", shiftKey: true });
+    const reopened = within(screen.getByRole("menu", { name: "View" }));
+    fireEvent.contextMenu(reopened.getByRole("menuitemcheckbox", { name: /Orthographic/ }));
+    await user.keyboard("{End}{Enter}");
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(center);
+  });
+
+  it("moves the focus to the gizmo's center when an axis pressed from the keyboard turns the view along it", async () => {
+    const { viewport } = await renderStone();
+    const user = userEvent.setup();
+    const gizmo = within(screen.getByRole("group", { name: "View orientation" }));
+    gizmo.getByRole("button", { name: "Top" }).focus();
+    await user.keyboard("{Enter}");
+    const top = viewport()?.camera;
+    expect(top && top.position[1] - top.target[1]).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(gizmo.getByRole("button", { name: "Orthographic" }));
   });
 
   it("leaves the undo and redo keys to the host's menu when the host turns history keys off", async () => {

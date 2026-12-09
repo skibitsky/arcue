@@ -2,7 +2,7 @@ import type { ComputedContext, DisplayMode, TimeSelection } from "@arcue/protoco
 import { ArcueError } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
 import { defaultPartView, visibleMeshes } from "@arcue/scene";
-import { Vector3 } from "three";
+import type { Vector3 } from "three";
 import { Emitter } from "./events";
 import type { StrokeMode } from "./interaction/paint";
 import { PaintStroke } from "./interaction/paint";
@@ -37,6 +37,7 @@ import { colorBytes, readPalette } from "./render/palette";
 import { Projector } from "./render/projector";
 import { SkeletonOverlay } from "./render/skeleton-overlay";
 import { createRenderer, extentOf, Stage } from "./render/stage";
+import { cameraEye } from "./render/view-camera";
 import { renderScreenshot } from "./screenshot";
 import type {
   CommentOverlay,
@@ -453,7 +454,7 @@ export class ThreeViewport implements Viewport {
   }
 
   getCamera(): CameraAnchor {
-    return this.rig.getAnchor();
+    return this.rig.destination();
   }
 
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void {
@@ -579,7 +580,7 @@ export class ThreeViewport implements Viewport {
     const model = this.model;
     if (!model) return null;
     this.ensurePose();
-    const camera = this.rig.camera;
+    const camera = this.rig.view;
     camera.updateMatrixWorld();
     const resolved = resolveAnchor(model, anchor);
     if (!resolved) return null;
@@ -609,7 +610,8 @@ export class ThreeViewport implements Viewport {
 
   computeContext(anchor: SpatialAnchor | null, time: TimeSelection): ComputedContext {
     const model = this.model;
-    const label = viewLabel(this.rig.getAnchor().position, this.rig.getAnchor().target);
+    const camera = this.rig.destination();
+    const label = viewLabel(camera.position, camera.target, camera.projection);
     if (!model) throw new ArcueError("unavailable", "No scene is shown.");
     const at = resolveTimeSelection(model.scene.clips, time);
     if (!at)
@@ -670,7 +672,6 @@ export class ThreeViewport implements Viewport {
       canvas = renderScreenshot({
         renderer: this.renderer,
         scene: this.stage.scene,
-        camera: this.rig.camera,
         cameraAnchor: options.camera ?? this.rig.getAnchor(),
         width: Math.min(4096, Math.max(1, Math.round(options.width))),
         height: Math.min(4096, Math.max(1, Math.round(options.height))),
@@ -733,7 +734,7 @@ export class ThreeViewport implements Viewport {
   private renderNow(): void {
     if (this.contextLost) return;
     this.ensurePose();
-    const camera = this.rig.camera;
+    const camera = this.rig.view;
     camera.updateMatrixWorld();
     if (this.stroke?.hasPending) this.processStroke();
     if (this.tintDirty) this.updateTint();
@@ -833,7 +834,7 @@ export class ThreeViewport implements Viewport {
   }
 
   private placePins(): void {
-    const camera = this.rig.camera;
+    const camera = this.rig.view;
     const projector = new Projector(camera, this.width, this.height);
     const candidates: PinCandidate[] = [];
     for (const entry of this.overlays) {
@@ -869,7 +870,7 @@ export class ThreeViewport implements Viewport {
       this.pinCandidates.filter(({ facing, x, y }) => facing && x >= 0 && y >= 0 && x < this.width && y < this.height),
     );
     if (clusters.length === 0) return;
-    this.idPass.render(this.stage.scene, this.rig.camera, version);
+    this.idPass.render(this.stage.scene, this.rig.view, version);
     this.visibilityInFlight = true;
     const token = this.readToken;
     const reads = clusters.map(async ({ left, top, width, height, points }) => {
@@ -1027,8 +1028,8 @@ export class ThreeViewport implements Viewport {
     const model = this.model;
     if (!model || this.contextLost) return null;
     this.ensurePose();
-    this.rig.camera.updateMatrixWorld();
-    this.idPass.render(this.stage.scene, this.rig.camera, this.viewVersion());
+    this.rig.view.updateMatrixWorld();
+    this.idPass.render(this.stage.scene, this.rig.view, this.viewVersion());
     const sample = this.idPass.read(x, y, 1, 1).at(x, y);
     return this.anchorFromSample(sample, x, y);
   }
@@ -1036,7 +1037,7 @@ export class ThreeViewport implements Viewport {
   private anchorFromSample(sample: IdSample, x: number, y: number): Pick | null {
     const runtime = this.model?.meshes.find((candidate) => candidate.index === sample.mesh);
     if (!runtime || sample.triangle < 0 || sample.triangle >= runtime.triangleCount) return null;
-    const projector = new Projector(this.rig.camera, this.width, this.height);
+    const projector = new Projector(this.rig.view, this.width, this.height);
     const ray = projector.ray(x, y);
     const [a, b, c] = triangleCorners(runtime, sample.triangle);
     const hit = rayTriangleWeights(
@@ -1078,8 +1079,8 @@ export class ThreeViewport implements Viewport {
       return;
     }
     this.ensurePose();
-    this.rig.camera.updateMatrixWorld();
-    this.idPass.render(this.stage.scene, this.rig.camera, this.viewVersion());
+    this.rig.view.updateMatrixWorld();
+    this.idPass.render(this.stage.scene, this.rig.view, this.viewVersion());
     const { x, y } = this.pointer;
     const token = this.readToken;
     this.hoverRevision = this.rig.revision;
@@ -1144,12 +1145,12 @@ export class ThreeViewport implements Viewport {
     const stroke = this.stroke;
     const model = this.model;
     if (!stroke || !model) return;
-    const camera = this.rig.camera;
+    const camera = this.rig.view;
     const version = this.viewVersion();
     const changed = stroke.process({
       model,
       projector: new Projector(camera, this.width, this.height),
-      cameraPosition: new Vector3().setFromMatrixPosition(camera.matrixWorld),
+      eye: cameraEye(camera),
       radius: this.brush.size,
       modelSize: extentOf(model.scene.bounds).size,
       read: (x, y, width, height) => {
@@ -1165,7 +1166,7 @@ export class ThreeViewport implements Viewport {
     if (!stroke || this.strokeFinished) return;
     if (stroke.hasPending) {
       this.ensurePose();
-      this.rig.camera.updateMatrixWorld();
+      this.rig.view.updateMatrixWorld();
       this.processStroke();
     }
     this.strokeFinished = true;

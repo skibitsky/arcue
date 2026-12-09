@@ -9,6 +9,7 @@ import {
   looseComment,
   openAsset,
   pinComment,
+  pinContext,
   png,
   readJson,
   startSecondCore,
@@ -240,6 +241,30 @@ describe("round.copy", () => {
          Round 2: "It still bends outward."
          "Now it bends too far in.""
     `);
+  });
+
+  it("keeps an orthographic camera in review.json and names its projection in round.json", async () => {
+    const test = await setup();
+    const comment = pinComment(test.assetId);
+    if (!comment.camera) throw new Error("The pin comment has a camera.");
+    await test.core.client.execute("comment.create", {
+      ...comment,
+      camera: { ...comment.camera, projection: "orthographic" },
+      context: { ...pinContext, viewLabel: "front, orthographic" },
+    });
+    const { prompt } = await test.core.client.execute("round.copy", { assetId: test.assetId });
+    expect(prompt).toContain("View: front, orthographic");
+    const data = roundDataSchema.parse(await readJson(test.platform, `${HERO_REVIEW}/rounds/round-1/round.json`));
+    expect(data.comments[0]?.camera).toEqual({
+      position: [0, 1, 3],
+      target: [0, 1, 0],
+      up: [0, 1, 0],
+      fov: 30,
+      projection: "orthographic",
+      label: "front, orthographic",
+    });
+    const review = await test.core.client.query("review.get", { assetId: test.assetId });
+    expect(review.comments[0]?.camera.projection).toBe("orthographic");
   });
 
   it("states positions in Blender's Z-up convention once the setting says so, and keeps the setting", async () => {

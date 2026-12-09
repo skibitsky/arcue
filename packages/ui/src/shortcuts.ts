@@ -1,3 +1,4 @@
+import type { ViewSide } from "@arcue/viewport";
 import { isMacPlatform } from "./format";
 import type { AssetSession } from "./store/asset-session";
 
@@ -7,6 +8,23 @@ const WIDGETS_WITH_KEYS = "[role='menu'], [role='dialog'], [role='slider'], inpu
 const ACTIVATED_BY_SPACE = "button, a[href], summary, [role='button'], [role='tab'], [role='menuitem']";
 const BRUSH_STEP = 4;
 
+/** Blender's numpad views: each key looks from a side, and with Ctrl from the opposite one. */
+export const SIDE_KEYS: Readonly<Record<string, readonly [ViewSide, ViewSide]>> = {
+  "1": ["front", "back"],
+  "3": ["right", "left"],
+  "7": ["top", "bottom"],
+};
+
+/** Unreal's view keys: each looks from a side with Alt, and from the opposite one with Alt and Shift. */
+export const UNREAL_SIDE_KEYS: Readonly<Record<string, readonly [ViewSide, ViewSide]>> = {
+  H: ["front", "back"],
+  J: ["top", "bottom"],
+  K: ["left", "right"],
+};
+
+/** Unreal's key for the perspective view, with Alt. */
+export const UNREAL_FREE_KEY = "G";
+
 /** Cmd+Z and Shift+Cmd+Z on macOS; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y elsewhere. */
 function historyKey(event: KeyboardEvent): "undo" | "redo" | null {
   const mac = isMacPlatform();
@@ -14,6 +32,42 @@ function historyKey(event: KeyboardEvent): "undo" | "redo" | null {
   const key = event.key.toLowerCase();
   if (key === "z") return event.shiftKey ? "redo" : "undo";
   return key === "y" && !mac && !event.shiftKey ? "redo" : null;
+}
+
+/**
+ * The numpad's view keys, also on the digit row for keyboards without one: 1, 3 and 7 look from the front, right and
+ * top, with Ctrl from the opposite side, 9 looks from the other side, and 5 switches orthographic. A held key acts
+ * once. AltGr is left alone, since some layouts type brackets with AltGr and a digit.
+ */
+function viewKey(event: KeyboardEvent, session: AssetSession): boolean {
+  if (event.altKey || event.metaKey || event.shiftKey || event.getModifierState("AltGraph")) return false;
+  const digit = /^(?:Digit|Numpad)([13579])$/.exec(event.code)?.[1];
+  if (digit === undefined) return false;
+  const sides = SIDE_KEYS[digit];
+  if (event.ctrlKey && !sides) return false;
+  if (event.repeat) return true;
+  if (sides) session.viewFrom(sides[event.ctrlKey ? 1 : 0]);
+  else if (digit === "9") session.viewOpposite();
+  else session.toggleOrthographic();
+  return true;
+}
+
+/**
+ * Unreal's view keys: Alt+H, J and K look from the front, top and left, with Shift from the opposite side, and Alt+G
+ * goes back to the free view. The letter is read from the key's place when Option turns it into a symbol on macOS,
+ * where some browsers also report Option as AltGr.
+ */
+function unrealViewKey(event: KeyboardEvent, session: AssetSession): boolean {
+  if (!event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (!isMacPlatform() && event.getModifierState("AltGraph")) return false;
+  const letter = (/^[a-z]$/i.test(event.key) ? event.key : /^Key([A-Z])$/.exec(event.code)?.[1])?.toUpperCase();
+  if (letter === undefined) return false;
+  const sides = UNREAL_SIDE_KEYS[letter];
+  if (!sides && (letter !== UNREAL_FREE_KEY || event.shiftKey)) return false;
+  if (event.repeat) return true;
+  if (sides) session.viewFrom(sides[event.shiftKey ? 1 : 0]);
+  else session.viewFree();
+  return true;
 }
 
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
@@ -54,6 +108,7 @@ export function handleShortcut(
     void session.deleteDraft(selection);
     return true;
   }
+  if (viewKey(event, session) || unrealViewKey(event, session)) return true;
   if (mod || event.altKey) return false;
   switch (key) {
     case " ":

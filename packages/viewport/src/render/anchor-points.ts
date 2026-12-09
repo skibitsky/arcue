@@ -5,6 +5,7 @@ import type { AnchorVertices } from "../math/context";
 import { anchorVertices } from "../math/context";
 import { findTriangle, regionTriangles } from "../math/regions";
 import type { MeshRuntime, Model } from "./model";
+import { cameraEye } from "./view-camera";
 
 /** A surface anchor matched to the mesh on screen: the rendered corners its weights apply to. */
 export interface ResolvedSurface {
@@ -141,7 +142,8 @@ export function facesCamera(resolved: ResolvedAnchor, camera: Camera): boolean {
   const e2 = new Vector3(p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]);
   const normal = e1.cross(e2);
   if (normal.lengthSq() === 0) return true;
-  const toCamera = new Vector3().setFromMatrixPosition(camera.matrixWorld).sub(new Vector3(...p0));
+  const eye = cameraEye(camera);
+  const toCamera = new Vector3(eye.x - p0[0] * eye.w, eye.y - p0[1] * eye.w, eye.z - p0[2] * eye.w);
   return normal.dot(toCamera) > 0 !== resolved.runtime.mirrored;
 }
 

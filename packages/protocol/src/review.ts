@@ -17,7 +17,7 @@ import { partViewSchema } from "./view-state";
  * The newest `review.json` format this build knows. Raise it whenever review.json gains a field: a build refuses to
  * save over a review in a newer format than its own, since saving would drop the fields it does not know.
  */
-export const REVIEW_FORMAT = 1;
+export const REVIEW_FORMAT = 2;
 
 const timestampSchema = z.iso.datetime();
 const roundNumberSchema = z.int().positive();

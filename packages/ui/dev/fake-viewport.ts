@@ -738,6 +738,7 @@ export class FakeViewport implements Viewport {
         target: lerp(from.target, to.target, eased),
         up: to.up,
         fov: from.fov + (to.fov - from.fov) * eased,
+        ...(to.projection ? { projection: to.projection } : {}),
       };
       if (t >= 1) this.#cameraTween = null;
       this.#emit("cameraChange", { camera: this.getCamera() });

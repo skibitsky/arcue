@@ -27,7 +27,8 @@ import {
   subjectMeshes,
   withPartVisible,
 } from "@arcue/scene";
-import type { CommentOverlay, ScreenPosition, ToolId, Viewport } from "@arcue/viewport";
+import type { CommentOverlay, ScreenPosition, ToolId, Viewport, ViewSide } from "@arcue/viewport";
+import { angledCamera, cameraSide, oppositeCamera, sideCamera, toggleProjection } from "@arcue/viewport";
 import { plural } from "../format";
 import type { ImageUrls } from "../image-urls";
 import { commentPartView } from "./comment-view";
@@ -170,13 +171,15 @@ export class AssetSession {
   readonly assetId: string;
   readonly state: Store<SessionState>;
   readonly time = new Store<TimeState>({ seconds: 0, playing: false });
-  /** Bumped on every camera move, so the comment box can follow its pin. */
-  readonly camera = new Store<{ tick: number }>({ tick: 0 });
+  /** Bumped on every camera move, so the comment box can follow its pin; `view` is the camera as drawn. */
+  readonly camera = new Store<{ tick: number; view: CameraAnchor | null }>({ tick: 0, view: null });
   readonly thumbnails = new Store<{ urls: Readonly<Record<string, string | null>> }>({ urls: {} });
 
   readonly #host: SessionHost;
   #viewport: Viewport | null = null;
   #container: HTMLElement | null = null;
+  /** The last camera between sides, whose direction the free view goes back to. */
+  #freeCamera: CameraAnchor | null = null;
   #unbindViewport: (() => void) | null = null;
   #sceneOnViewport: SceneDescription | null = null;
   #sceneShown: SceneDescription | null = null;
@@ -406,8 +409,9 @@ export class AssetSession {
         this.time.patch({ seconds, playing });
         if (wasPlaying && !playing) this.#scheduleReport();
       }),
-      viewport.on("cameraChange", () => {
-        this.camera.set({ tick: this.camera.get().tick + 1 });
+      viewport.on("cameraChange", ({ camera }) => {
+        this.#rememberFree(viewport.getCamera());
+        this.camera.set({ tick: this.camera.get().tick + 1, view: camera });
         this.#scheduleReport();
       }),
     ];
@@ -760,6 +764,56 @@ export class AssetSession {
   setCamera(camera: CameraAnchor, animate: boolean): void {
     this.#viewport?.setCamera(camera, { animate });
     this.#scheduleReport();
+  }
+
+  /** Looks at the camera's target from a side of the model, keeping the projection. */
+  viewFrom(side: ViewSide): void {
+    this.#turnCamera((camera) => sideCamera(camera, side));
+  }
+
+  /** Looks from the opposite side, or from half a turn around the model when the camera is between sides. */
+  viewOpposite(): void {
+    this.#turnCamera(oppositeCamera);
+  }
+
+  /** Switches at once, or as an animation on its way arrives. */
+  toggleOrthographic(): void {
+    this.#turnCamera(toggleProjection);
+  }
+
+  /**
+   * From a side, looks in perspective from where the last camera between sides looked, or from in front and above. From a
+   * camera between sides, switches to perspective, or looks from in front and above when it is in perspective already.
+   */
+  viewFree(): void {
+    this.#turnCamera((camera) => {
+      if (cameraSide(camera)) return angledCamera(camera, this.#freeCamera ?? undefined);
+      return camera.projection === "orthographic" ? toggleProjection(camera) : angledCamera(camera);
+    });
+  }
+
+  #rememberFree(camera: CameraAnchor): void {
+    if (!cameraSide(camera)) this.#freeCamera = camera;
+  }
+
+  /** Turns the camera from where it is heading, so a key pressed while it animates acts on where it ends. */
+  #turnCamera(turn: (camera: CameraAnchor) => CameraAnchor): void {
+    const viewport = this.#viewport;
+    if (!viewport || !this.state.get().viewportReady) return;
+    const camera = viewport.getCamera();
+    this.#rememberFree(camera);
+    viewport.setCamera(turn(camera), { animate: true });
+    this.#scheduleReport();
+  }
+
+  /** The side the camera looks from, or null between sides. */
+  viewSide(): ViewSide | null {
+    const camera = this.#viewport?.getCamera();
+    return camera ? cameraSide(camera) : null;
+  }
+
+  orthographic(): boolean {
+    return this.#viewport?.getCamera().projection === "orthographic";
   }
 
   /** The F shortcut: frames the target in the comment box, else the selected comment's target, else the model. */

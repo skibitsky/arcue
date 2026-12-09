@@ -12,6 +12,7 @@ import { IconButton } from "./controls";
 import { Icon } from "./Icon";
 import { OutlineDrawer } from "./Outline";
 import { Toolbar } from "./Toolbar";
+import { ViewGizmo } from "./ViewGizmo";
 
 export function Stage({
   store,
@@ -59,6 +60,7 @@ export function Stage({
         >
           <ViewportHost session={session} active={active} createViewport={createViewport} />
           <ViewportStatus session={session} since={store.openedSince(session.assetId)} />
+          <ViewGizmo session={session} />
           <RelinkOffer session={session} />
           <CommentBoxLayer session={session} />
           {active ? <DropMenu store={store} assetId={session.assetId} /> : null}

@@ -1,4 +1,12 @@
-export type { CameraAnchor, IndexRange, RegionAnchor, SpatialAnchor, SurfaceAnchor, TimeAnchor } from "./anchor";
+export type {
+  CameraAnchor,
+  CameraProjection,
+  IndexRange,
+  RegionAnchor,
+  SpatialAnchor,
+  SurfaceAnchor,
+  TimeAnchor,
+} from "./anchor";
 export type { Clip, Interpolation, Track, TrackProperty } from "./clip";
 export { cleanClipName, clipNames, displayNames, UNNAMED_CLIP } from "./clip";
 export type { Composition, CompositionAttachment, CompositionMember, CompositionTexture } from "./composition";

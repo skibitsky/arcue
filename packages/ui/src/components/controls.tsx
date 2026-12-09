@@ -6,7 +6,7 @@ import { Icon } from "./Icon";
 
 export type TipSide = "top" | "bottom" | "left" | "right";
 
-/** A tooltip with the control's name and, when it has one, its shortcut. */
+/** A tooltip with the control's name and, when it has them, its shortcuts. */
 export function Tip({
   label,
   shortcut,
@@ -14,17 +14,18 @@ export function Tip({
   children,
 }: {
   label: ReactNode;
-  shortcut?: string | undefined;
+  shortcut?: string | readonly string[] | undefined;
   side?: TipSide;
   children: ReactElement;
 }) {
+  const shortcuts = typeof shortcut === "string" ? [shortcut] : (shortcut ?? []);
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Content className="tip" side={side} sideOffset={8} collisionPadding={6}>
           <span>{label}</span>
-          {shortcut ? <kbd>{shortcut}</kbd> : null}
+          {shortcuts.map((key) => (key ? <kbd key={key}>{key}</kbd> : null))}
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>

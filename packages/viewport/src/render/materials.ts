@@ -62,7 +62,8 @@ const TINT_FRAGMENT = /* glsl */ `
   int regionTriangle = int(vRegionTriangle + 0.5);
   vec4 region = texelFetch(regionTint, ivec2(regionTriangle % regionTintWidth, regionTriangle / regionTintWidth), 0);
   if (region.a > 0.0) {
-    float regionFacing = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+    vec3 regionView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
+    float regionFacing = clamp(dot(normalize(normal), regionView), 0.0, 1.0);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, region.rgb * (0.68 + 0.32 * regionFacing), region.a);
   }
 }`;

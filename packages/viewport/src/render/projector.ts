@@ -1,5 +1,5 @@
-import type { PerspectiveCamera } from "three";
-import { Vector3 } from "three";
+import { OrthographicCamera, Vector3 } from "three";
+import type { ViewCamera } from "./view-camera";
 
 export interface Projection {
   /** CSS pixels from the view's top left. */
@@ -10,12 +10,12 @@ export interface Projection {
 }
 
 export class Projector {
-  private readonly camera: PerspectiveCamera;
+  private readonly camera: ViewCamera;
   private readonly width: number;
   private readonly height: number;
   private readonly point = new Vector3();
 
-  constructor(camera: PerspectiveCamera, width: number, height: number) {
+  constructor(camera: ViewCamera, width: number, height: number) {
     this.camera = camera;
     this.width = width;
     this.height = height;
@@ -38,10 +38,17 @@ export class Projector {
     );
   }
 
+  /** The line of sight through a point on screen: from the camera, or parallel to its view for an orthographic one. */
   ray(x: number, y: number): { origin: Vector3; direction: Vector3 } {
+    const ndcX = (x / this.width) * 2 - 1;
+    const ndcY = 1 - (y / this.height) * 2;
+    if (this.camera instanceof OrthographicCamera) {
+      const origin = new Vector3(ndcX, ndcY, -1).unproject(this.camera);
+      const direction = new Vector3(0, 0, -1).transformDirection(this.camera.matrixWorld);
+      return { origin, direction };
+    }
     const origin = new Vector3().setFromMatrixPosition(this.camera.matrixWorld);
-    const ndc = new Vector3((x / this.width) * 2 - 1, 1 - (y / this.height) * 2, 0.5);
-    const direction = ndc.unproject(this.camera).sub(origin).normalize();
+    const direction = new Vector3(ndcX, ndcY, 0.5).unproject(this.camera).sub(origin).normalize();
     return { origin, direction };
   }
 }
