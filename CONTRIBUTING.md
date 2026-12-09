@@ -4,7 +4,7 @@
 
 ## Develop
 
-Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 or later, which the agent plugin runs it on, and CI runs `pnpm test` on Node 24.
+Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 or later, which the agent plugin runs it on, and CI runs the tests on Node 24.
 
 ```sh
 pnpm install

@@ -14,7 +14,7 @@ export default defineConfig({
   fullyParallel: true,
   timeout: softwareRendering ? 120_000 : 30_000,
   expect: { timeout: softwareRendering ? 20_000 : 5000 },
-  reporter: process.env.CI ? "github" : "list",
+  reporter: process.env.CI ? [["github"], ["list"]] : "list",
   use: {
     baseURL: `http://localhost:${PORT}`,
     browserName: "chromium",

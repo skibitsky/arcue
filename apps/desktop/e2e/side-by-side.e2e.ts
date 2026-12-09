@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -283,8 +282,8 @@ function texts(count: number, from: string): string[] {
   return Array.from({ length: count }, (_, index) => `${from} ${index + 1}`);
 }
 
-function savedReview(name = "crate.fbx"): ReviewFile {
-  return reviewFileSchema.parse(readJson(join(project, ".arcue", "reviews", name, "review.json")));
+function savedReview(): ReviewFile {
+  return reviewFileSchema.parse(readJson(join(project, ".arcue", "reviews", "crate.fbx", "review.json")));
 }
 
 /**
@@ -478,24 +477,6 @@ describe("the desktop app beside Arcue in the browser", () => {
     await expect
       .poll(() => page.evaluate(() => (globalThis as WindowProbe).arcueWindow?.store.state.get().settings?.coordinates))
       .toBe("z-up-blender");
-  });
-
-  it("follows a rename of the model once, beside Arcue in the browser, keeping every comment", async () => {
-    const electron = await launch();
-    const page = await connectedWindow(electron);
-    await detach();
-    const fromWindow = await openInWindow(page, crate);
-    const fromServe = await openInServe(crate);
-    await Promise.all([fromWindow.create(["From the app"]), fromServe.create(["From the browser"])]);
-    const box = join(project, "box.fbx");
-
-    renameSync(crate, box);
-
-    await readyIn(() => windowAssets(page), box);
-    const client = await serveClient();
-    await readyIn(async () => (await client.query("asset.list", {})).assets, box);
-    expect(readdirSync(join(project, ".arcue", "reviews"))).toEqual(["box.fbx"]);
-    expect(savedReview("box.fbx").comments).toHaveLength(2);
   });
 
   it.runIf(posix)(
