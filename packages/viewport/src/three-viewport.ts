@@ -257,14 +257,14 @@ export class ThreeViewport implements Viewport {
   focusPane(index: number): void {
     if (this.gesture || index === this.focused || index < 0 || index >= this.panes.length) return;
     this.focused = index;
-    this.updateLabels();
+    this.markFocus();
     this.emitter.emit("focusChange", { pane: index });
   }
 
-  private updateLabels(): void {
+  private markFocus(): void {
     const split = this.panes.length > 1;
     for (const [index, pane] of this.panes.entries()) {
-      pane.showLabel(split, index === this.focused);
+      pane.markFocused(split && index === this.focused);
       pane.pins.setFocusable(!split || index === this.focused);
     }
   }
@@ -882,7 +882,6 @@ export class ThreeViewport implements Viewport {
       this.placePins(pane);
       if (pane.rig.revision !== pane.lastCameraRevision) {
         pane.lastCameraRevision = pane.rig.revision;
-        if (split) this.updateLabels();
         this.emitter.emit("cameraChange", { camera: pane.rig.getAnchor(), pane: index });
       }
     }

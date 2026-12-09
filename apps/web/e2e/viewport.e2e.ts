@@ -172,15 +172,15 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   await openWalk(page);
   await page.getByRole("button", { name: "Split view" }).click();
   await page.getByRole("menuitemradio", { name: /^Four views/ }).click();
-  await expect(page.locator(".arcue-vp-pane-label")).toHaveText(["Top", "Perspective", "Front", "Right"]);
-  await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Perspective");
+  await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Right"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Perspective");
   await expect(page.getByRole("group", { name: /^View orientation, / })).toHaveCount(4);
   await page
     .getByRole("group", { name: "View orientation, bottom right" })
     .getByRole("button", { name: "Back" })
     .click();
-  await expect(page.locator(".arcue-vp-pane-label")).toHaveText(["Top", "Perspective", "Front", "Back"]);
-  await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Back");
+  await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Back"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Back");
   const panes = page.locator(".arcue-vp-pane");
   for (const index of [0, 1, 2, 3]) {
     await expect
@@ -191,7 +191,7 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   const front = await box(page.locator(".arcue-vp-surface").nth(2));
   await page.mouse.click(front.x + front.width / 2, front.y + front.height * 0.48);
-  await expect(page.locator(".arcue-vp-pane.is-focused .arcue-vp-pane-label")).toHaveText("Front");
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Front");
   const commentBox = page.getByRole("form", { name: "Comment 1" });
   await commentBox.getByRole("textbox", { name: "Comment text" }).fill("Widen the stance.");
   await page.keyboard.press("Enter");

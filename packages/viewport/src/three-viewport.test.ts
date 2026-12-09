@@ -4,6 +4,7 @@ import { defaultPartView } from "@arcue/scene";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
 import { stripScene } from "./math/test-fixture";
+import { cameraSide } from "./math/view-side";
 import { Model } from "./render/model";
 import { ThreeViewport } from "./three-viewport";
 import type { CommentOverlay, ViewportEvents } from "./viewport";
@@ -495,10 +496,9 @@ describe("panes", () => {
     );
   }
 
-  function labels(): (string | null)[] {
-    return [...container.querySelectorAll<HTMLElement>(".arcue-vp-pane-label")].map((label) =>
-      label.hidden ? null : label.textContent,
-    );
+  /** The side each pane looks from, or its projection between sides. */
+  function views(): string[] {
+    return view.getLayout().cameras.map((camera) => cameraSide(camera) ?? camera.projection ?? "perspective");
   }
 
   it("splits into four panes that look from the top, the free camera, the front and the right", () => {
@@ -516,7 +516,7 @@ describe("panes", () => {
       "orthographic",
       "orthographic",
     ]);
-    expect(labels()).toEqual(["Top", "Perspective", "Front", "Right"]);
+    expect(views()).toEqual(["top", "perspective", "front", "right"]);
     expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(1);
     expect(view.paneSize()).toEqual({ width: 200, height: 150 });
     expect(fake.renderer.viewports.slice(-5)).toEqual([
@@ -531,11 +531,11 @@ describe("panes", () => {
 
   it("puts two panes side by side, the second from the front, or the right when the first looks from the front", () => {
     view.setLayout("columns");
-    expect(labels()).toEqual(["Perspective", "Front"]);
+    expect(views()).toEqual(["perspective", "front"]);
     view.setLayout("single");
     view.setCamera({ ...view.getCamera(), position: [0, 0.5, 6], target: [0, 0.5, 0], up: [0, 1, 0] });
     view.setLayout("columns");
-    expect(labels()).toEqual(["Front", "Right"]);
+    expect(views()).toEqual(["front", "right"]);
   });
 
   it("moves the focus to the pane the pointer goes down in, and keeps every other pane's camera", () => {
@@ -602,7 +602,7 @@ describe("panes", () => {
     const saved = view.getLayout();
     view.setLayout("single");
     expect(view.getLayout()).toEqual({ layout: "single", cameras: [saved.cameras[1]], focused: 0 });
-    expect(labels()).toEqual([null]);
+    expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(0);
     view.setLayout("quad", { cameras: saved.cameras, focused: 3 });
     const restored = view.getLayout();
     expect(restored.focused).toBe(3);

@@ -40,20 +40,6 @@ export const VIEWPORT_CSS = `
   inset: 0;
   touch-action: none;
 }
-.arcue-vp-pane-label {
-  position: absolute;
-  left: 10px;
-  top: 8px;
-  color: ${cssVar("textFaint")};
-  font: ${cssToken("--text-xs")} / 1.4 ${cssToken("--font-sans")};
-  pointer-events: none;
-  user-select: none;
-  z-index: 1;
-  transition: color ${cssToken("--duration-fast")} ${cssToken("--ease-standard")};
-}
-.arcue-vp-pane.is-focused .arcue-vp-pane-label {
-  color: ${cssVar("text")};
-}
 .arcue-vp-overlay {
   position: absolute;
   inset: 0;
@@ -177,8 +163,7 @@ export const VIEWPORT_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .arcue-vp-pin-dot,
-  .arcue-vp-brush,
-  .arcue-vp-pane-label {
+  .arcue-vp-brush {
     transition: none;
   }
   .arcue-vp-pin-dot,

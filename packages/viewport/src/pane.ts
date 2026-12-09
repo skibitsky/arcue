@@ -1,6 +1,5 @@
-import type { CameraAnchor } from "@arcue/scene";
 import type { WebGLRenderer } from "three";
-import { cameraSide, type ViewSide } from "./math/view-side";
+import type { ViewSide } from "./math/view-side";
 import { BrushCursor } from "./overlay/brush";
 import { PinLayer } from "./overlay/pins";
 import type { ResolvedAnchor } from "./render/anchor-points";
@@ -35,27 +34,6 @@ export interface PaneCallbacks {
   onPinHover: (id: string | null) => void;
 }
 
-const SIDE_NAMES: Record<ViewSide, string> = {
-  front: "Front",
-  back: "Back",
-  right: "Right",
-  left: "Left",
-  top: "Top",
-  bottom: "Bottom",
-};
-
-/** A side's name as Blender gives it: "Right" looks from +X. */
-function viewSideName(side: ViewSide): string {
-  return SIDE_NAMES[side];
-}
-
-/** What a pane's corner says it shows. */
-export function paneLabel(camera: CameraAnchor): string {
-  const side = cameraSide(camera);
-  if (side) return viewSideName(side);
-  return camera.projection === "orthographic" ? "Orthographic" : "Perspective";
-}
-
 /**
  * One camera's part of the view. The renderer draws every pane into the view's canvas; a pane owns the element above
  * its part that takes the pointer, its camera, ID pass, pins and brush.
@@ -70,7 +48,6 @@ export class Pane {
   readonly brush: BrushCursor;
   /** Holds the host's own controls for the pane, above its pins. */
   readonly host: HTMLDivElement;
-  private readonly label: HTMLDivElement;
   readonly detach: (() => void)[] = [];
   /** The side the pane was made to look from, which it keeps when the first scene is framed. */
   side: ViewSide | null;
@@ -98,12 +75,9 @@ export class Pane {
     this.surface.className = "arcue-vp-surface";
     const overlay = document.createElement("div");
     overlay.className = "arcue-vp-overlay";
-    this.label = document.createElement("div");
-    this.label.className = "arcue-vp-pane-label";
-    this.label.hidden = true;
     this.host = document.createElement("div");
     this.host.className = "arcue-vp-pane-host";
-    this.element.append(this.surface, overlay, this.label, this.host);
+    this.element.append(this.surface, overlay, this.host);
     root.append(this.element);
     this.rig = new CameraRig(this.surface, callbacks.onCameraChange);
     this.idPass = new IdPass(renderer);
@@ -146,13 +120,9 @@ export class Pane {
     this.idPass.setSize(rect.width, rect.height);
   }
 
-  /** Names the view in the pane's corner, and marks the focused pane, while the view is split. */
-  showLabel(split: boolean, focused: boolean): void {
-    this.label.hidden = !split;
-    this.element.classList.toggle("is-focused", split && focused);
-    if (!split) return;
-    const text = paneLabel(this.rig.destination());
-    if (this.label.textContent !== text) this.label.textContent = text;
+  /** Marks the focused pane of a split view. */
+  markFocused(focused: boolean): void {
+    this.element.classList.toggle("is-focused", focused);
   }
 
   setCursor(cursor: string): void {

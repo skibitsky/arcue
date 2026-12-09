@@ -401,7 +401,12 @@ describe("Workspace", () => {
     act(() => shown.emit("cameraChange", { camera: shown.camera, pane: 0 }));
 
     expect(screen.getAllByRole("group", { name: /^View orientation, / })).toHaveLength(4);
-    expect(document.querySelector(".gizmo-name")).toBeNull();
+    const name = (place: string) =>
+      screen.getByRole("group", { name: `View orientation, ${place}` }).querySelector(".gizmo-name");
+    expect(name("top left")?.textContent).toBe("Top");
+    expect(name("bottom right")?.textContent).toBe("Perspective");
+    expect(document.querySelectorAll(".gizmo-name.is-focused")).toHaveLength(1);
+    expect(name("top left")?.classList.contains("is-focused")).toBe(true);
     const center = (place: string) =>
       within(screen.getByRole("group", { name: `View orientation, ${place}` })).getByRole("button", {
         name: "Orthographic",

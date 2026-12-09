@@ -52,7 +52,7 @@ export function sideShortcuts(side: ViewSide): string[] {
 /**
  * The axis gizmo in a pane's corner, as in Unity: an axis looks from its side, the center and the name below it switch
  * orthographic, Shift and the center go back to the free view, and the context menu lists every view. Each acts on its
- * pane. A split view names its panes itself, so the name shows only in a single pane.
+ * pane. In a split view the focused pane's name stands out.
  */
 export function ViewGizmo({ session, pane, panes }: { session: AssetSession; pane: number; panes: number }) {
   const split = panes > 1;
@@ -61,6 +61,7 @@ export function ViewGizmo({ session, pane, panes }: { session: AssetSession; pan
   const view = useSelect(session.camera, (camera) => camera.views[pane] ?? null);
   const side = useSelect(session.camera, () => session.viewSide(pane));
   const orthographic = useSelect(session.camera, () => session.orthographic(pane));
+  const focused = useSelect(session.camera, () => session.viewport?.getLayout().focused === pane);
   const [menuOpen, setMenuOpen] = useState(false);
   const centerRef = useRef<HTMLButtonElement>(null);
   const focusBack = useRef(false);
@@ -135,17 +136,18 @@ export function ViewGizmo({ session, pane, panes }: { session: AssetSession; pan
           );
         })}
       </div>
-      {split ? null : (
-        <button
-          type="button"
-          className="gizmo-name"
-          tabIndex={-1}
-          aria-hidden="true"
-          onClick={() => session.toggleOrthographic()}
-        >
-          {name}
-        </button>
-      )}
+      <button
+        type="button"
+        className={split && focused ? "gizmo-name is-focused" : "gizmo-name"}
+        tabIndex={-1}
+        aria-hidden="true"
+        onClick={() => {
+          session.focusPane(pane);
+          session.toggleOrthographic();
+        }}
+      >
+        {name}
+      </button>
       <GizmoMenu
         session={session}
         pane={pane}
