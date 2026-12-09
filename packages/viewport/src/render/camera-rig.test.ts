@@ -98,7 +98,7 @@ describe("CameraRig projections", () => {
     expect(rig.destination()).toEqual({ ...front, projection: undefined, up: [0, 1, 0] });
     rig.step(performance.now() + 1000);
     expect(rig.view).toBe(rig.camera);
-    expect(rig.getAnchor().position.map((value) => Math.round(value * 1e6) / 1e6)).toEqual(front.position);
+    expect(rig.getAnchor().position.map((value) => Math.round(value * 1e6) / 1e6 + 0)).toEqual(front.position);
   });
 
   it("switches projection at once when an animation would not move the camera", () => {
