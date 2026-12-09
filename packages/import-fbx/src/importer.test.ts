@@ -178,9 +178,9 @@ describe.each(manifest.files)("$file", (expected) => {
     expect(scene.nodes[root?.parent ?? -1]?.name).toBe(armature.name);
     expect(scene.nodes.filter((node) => node.kind === "bone")).toHaveLength(armature.bone_count);
     for (const node of scene.nodes) expect(node.parent).toBeLessThan(scene.nodes.indexOf(node));
-    if (armature.bone_names.includes("Hand.R")) {
-      expect(scene.nodes.find((node) => node.name === "Hand.R")?.path).toBe(
-        "Armature/Hips/Spine/Chest/Shoulder.R/UpperArm.R/Forearm.R/Hand.R",
+    if (armature.bone_names.includes("Right_Hand")) {
+      expect(scene.nodes.find((node) => node.name === "Right_Hand")?.path).toBe(
+        "StoneResonatorRig/Root/Hips/Spine/Chest/UpperChest/Right_Shoulder/Right_UpperArm/Right_LowerArm/Right_Hand",
       );
     }
   });
@@ -510,6 +510,11 @@ describe("animation", () => {
     expect(frames(clip?.keyTimes, 30)).toEqual([0, 4, 15]);
     const rotation = clip?.tracks.find((track) => track.property === "rotation");
     expect(frames(rotation?.times, 30)).toEqual(Array.from({ length: 16 }, (_, frame) => frame));
+    const half = (15 * Math.PI) / 360;
+    const atFrame2 = Array.from(rotation?.values.subarray(8, 12) ?? []);
+    for (const [axis, value] of [Math.sin(half), 0, 0, Math.cos(half)].entries()) {
+      expect(atFrame2[axis]).toBeCloseTo(value, 5);
+    }
   });
 });
 

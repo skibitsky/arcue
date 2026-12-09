@@ -193,8 +193,8 @@ async function sampleChecks(page: Page, origin: Origin): Promise<void> {
       spread: await harness.albedoSpread(legs, clay, background),
     };
   }, SHOT);
-  save("20-beetle-walk-00", beetle.first);
-  save("21-beetle-walk-08", beetle.later);
+  save("20-skinning-walk-00", beetle.first);
+  save("21-skinning-walk-08", beetle.later);
   const area = SHOT.width * SHOT.height;
   check("an imported skinned model renders", beetle.modelPixels > area * 0.02, {
     modelShare: beetle.modelPixels / area,

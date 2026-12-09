@@ -177,12 +177,11 @@ def add_lumpy_ellipsoid(bm, center, radii, rotation=None, lump=0.0, seed=0, subd
     merge_into(bm, temp)
 
 
-def add_capsule(bm, a, b, radius, lump, seed, overlap=0.03, thickness=None):
+def add_capsule(bm, a, b, radius, lump, seed, overlap=0.03):
     a, b = Vector(a), Vector(b)
     direction = b - a
     half = direction.length / 2 + overlap
-    rx = thickness if thickness else radius
-    add_lumpy_ellipsoid(bm, (a + b) / 2, (rx, radius, half), frame_along(direction), lump, seed)
+    add_lumpy_ellipsoid(bm, (a + b) / 2, (radius, radius, half), frame_along(direction), lump, seed)
 
 
 def merge_into(target, source):
@@ -271,7 +270,7 @@ def smoothstep(edge0, edge1, x):
     return t * t * (3 - 2 * t)
 
 
-X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
+Y, Z = Vector((0, 1, 0)), Vector((0, 0, 1))
 
 
 def bake_clip(arm, name, frames, pose_fn, root):

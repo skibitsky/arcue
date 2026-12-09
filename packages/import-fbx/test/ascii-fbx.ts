@@ -233,8 +233,9 @@ ${triangleModel(2004, "RockLow", 0)}`,
 interface TakeOptions {
   /** The take's range in frames at 30 fps, or null for a take without LocalStart and LocalStop. */
   range: [start: number, stop: number] | null;
-  /** Frames at 30 fps of the keys on the triangle's X translation, or its X rotation in degrees. */
+  /** Frames at 30 fps of the keys on the triangle's X translation or X rotation. */
   keyFrames: number[];
+  /** The keys' values, in meters or degrees. */
   values: number[];
   interpolation: "constant" | "linear";
   /** The property the curve animates. Translation unless given. */
