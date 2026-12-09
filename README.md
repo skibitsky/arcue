@@ -41,7 +41,8 @@ Arcue is in early development. It opens FBX and Blender files.
 
 | Where | How |
 |---|---|
-| Claude and Codex apps | [Install the plugin](#use-it-with-agent-apps). Arcue opens in the app's built-in browser, right next to the conversation. |
+| Claude Code and Codex | [Install the plugin](#use-it-with-agent-apps). Arcue opens in the app's built-in browser, right next to the conversation. |
+| Claude chat | [Add Arcue to Claude](#claude-chat). Models open in the conversation, and your comments go to the chat in one click. |
 | Other agents and terminals | [Install the desktop app](INSTALL.md#desktop-app), which puts the `arcue` command on your PATH. It reloads a model every time you export it, and keeps reviews in `.arcue/` in your repository. |
 | Just trying it | Open the [web version](https://arcue-web.skibitsky.workers.dev) and drop in a file or pick a sample. Comments stay in the tab until you reload. |
 
@@ -53,7 +54,7 @@ The quickest way is to ask your agent:
 Set up Arcue for me: https://github.com/skibitsky/arcue/blob/main/INSTALL.md
 ```
 
-The Arcue plugin teaches your agent to open models in Arcue, read your comments and check its own changes. In the Claude and Codex apps, Arcue opens in the built-in browser. Everywhere else, it opens in the desktop app. When that app has never run or can't start, or Arcue in the browser runs or ran last, your agent gives you the address of Arcue in the browser instead.
+The Arcue plugin teaches your agent to open models in Arcue, read your comments and check its own changes. In the Code tab of the Claude desktop app and in the Codex app, Arcue opens in the built-in browser. Everywhere else, it opens in the desktop app. When that app has never run or can't start, or Arcue in the browser runs or ran last, your agent gives you the address of Arcue in the browser instead.
 
 ### Claude Code
 
@@ -70,6 +71,12 @@ Run these in a terminal. The Code tab of the Claude desktop app uses the same pl
 codex plugin marketplace add skibitsky/arcue@plugin
 codex plugin add arcue@arcue
 ```
+
+### Claude chat
+
+In chats in the Claude desktop app, models open in the conversation. Comment on them there and send your comments to the chat in one click.
+
+Install the [desktop app](INSTALL.md#desktop-app), choose **Add to Claude…** in the Arcue menu on macOS or the Help menu elsewhere, then quit and reopen Claude. Without the desktop app, open [`Arcue.mcpb`](https://github.com/skibitsky/arcue/releases/latest/download/Arcue.mcpb) instead. [More about the MCP server](INSTALL.md#mcp-server).
 
 ### Other agents
 
@@ -92,7 +99,7 @@ The [desktop app](INSTALL.md#desktop-app) puts the `arcue` command on your PATH,
 ## Roadmap
 
 - glTF and GLB files, then OBJ and USD.
-- Feedback that arrives in your running agent session, without copy and paste.
+- Feedback that arrives in your Codex session, without copy and paste.
 - Two versions side by side, with a synced camera and timeline and a heatmap of what moved.
 - Onion skinning for animation.
 - Lighting presets and custom environments.
