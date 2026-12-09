@@ -8659,6 +8659,11 @@ var commands = {
 		internal: true,
 		input: object({
 			...assetRef$1,
+			/**
+			* The asset's file, which the core sends so that a window can name a new tab before the asset is announced, and
+			* put it in place of the tab that showed the file opening.
+			*/
+			path: string().min(1).optional(),
 			clip: clipNameSchema.optional(),
 			frame: indexSchema.optional()
 		}),
