@@ -38,6 +38,14 @@ const fake = vi.hoisted(() => {
       },
       getRenderTarget: () => null,
       setRenderTarget: () => {},
+      shadowMap: { autoUpdate: true },
+      /** The viewport of each draw, while the view is split. */
+      viewports: [] as [number, number, number, number][],
+      setViewport: (x: number, y: number, width: number, height: number) => {
+        state.renderer.viewports.push([x, y, width, height]);
+      },
+      setScissor: () => {},
+      setScissorTest: () => {},
       render: () => {
         if (!state.failNextRender) return;
         state.failNextRender = false;
@@ -100,6 +108,7 @@ beforeEach(() => {
   fake.deferReads = false;
   fake.pendingReads = [];
   fake.failNextRender = false;
+  fake.renderer.viewports = [];
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     const id = nextFrame++;
     frames.set(id, callback);
@@ -164,9 +173,9 @@ async function resolveReads(): Promise<void> {
   await settle();
 }
 
-function canvas(): HTMLCanvasElement {
-  const element = container.querySelector("canvas");
-  if (!element) throw new Error("The view has no canvas.");
+function paneSurface(index = 0): HTMLElement {
+  const element = container.querySelectorAll<HTMLElement>(".arcue-vp-surface")[index];
+  if (!element) throw new Error(`The view has no pane ${index}.`);
   return element;
 }
 
@@ -177,7 +186,17 @@ function pin(id: string): HTMLElement {
 }
 
 function send(type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number, init: PointerEventInit = {}) {
-  canvas().dispatchEvent(
+  sendTo(0, type, x, y, init);
+}
+
+function sendTo(
+  pane: number,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  x: number,
+  y: number,
+  init: PointerEventInit = {},
+) {
+  paneSurface(pane).dispatchEvent(
     new PointerEvent(type, {
       bubbles: true,
       clientX: x,
@@ -457,5 +476,115 @@ describe("dispose", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(view.screenPosition(surface(0))).toBeNull();
     await expect(view.screenshot({ width: 8, height: 8 })).rejects.toMatchObject({ code: "unavailable" });
+  });
+});
+
+describe("panes", () => {
+  let focuses: number[];
+
+  beforeEach(async () => {
+    await view.setScene(stripScene());
+    focuses = [];
+    view.on("focusChange", ({ pane }) => focuses.push(pane));
+  });
+
+  /** A camera rounded past the float noise of the camera's own math. */
+  function rounded(camera: CameraAnchor | undefined): unknown {
+    return JSON.parse(
+      JSON.stringify(camera ?? null, (_key, value) => (typeof value === "number" ? +value.toFixed(9) : value)),
+    );
+  }
+
+  function labels(): (string | null)[] {
+    return [...container.querySelectorAll<HTMLElement>(".arcue-vp-pane-label")].map((label) =>
+      label.hidden ? null : label.textContent,
+    );
+  }
+
+  it("splits into four panes that look from the top, the free camera, the front and the right", () => {
+    const free = view.getCamera();
+    view.setLayout("quad");
+    const layout = view.getLayout();
+    expect(layout.layout).toBe("quad");
+    expect(layout.focused).toBe(1);
+    expect(focuses).toEqual([1]);
+    expect(layout.cameras[1]).toEqual(free);
+    expect(view.getCamera()).toEqual(free);
+    expect(layout.cameras.map((camera) => camera.projection ?? "perspective")).toEqual([
+      "orthographic",
+      "perspective",
+      "orthographic",
+      "orthographic",
+    ]);
+    expect(labels()).toEqual(["Top", "Perspective", "Front", "Right"]);
+    expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(1);
+    expect(view.paneSize()).toEqual({ width: 200, height: 150 });
+    expect(fake.renderer.viewports.slice(-5)).toEqual([
+      [0, 150, 200, 150],
+      [200, 150, 200, 150],
+      [0, 0, 200, 150],
+      [200, 0, 200, 150],
+      [0, 0, 400, 300],
+    ]);
+    expect(fake.renderer.shadowMap.autoUpdate).toBe(true);
+  });
+
+  it("puts two panes side by side, the second from the front, or the right when the first looks from the front", () => {
+    view.setLayout("columns");
+    expect(labels()).toEqual(["Perspective", "Front"]);
+    view.setLayout("single");
+    view.setCamera({ ...view.getCamera(), position: [0, 0.5, 6], target: [0, 0.5, 0], up: [0, 1, 0] });
+    view.setLayout("columns");
+    expect(labels()).toEqual(["Front", "Right"]);
+  });
+
+  it("moves the focus to the pane the pointer goes down in, and keeps every other pane's camera", () => {
+    view.setLayout("quad");
+    const before = view.getLayout().cameras;
+    sendTo(2, "pointerdown", 50, 50);
+    sendTo(2, "pointerup", 50, 50);
+    expect(focuses).toEqual([1, 2]);
+    expect(view.getCamera()).toEqual(before[2]);
+    const front = before[2];
+    if (!front) throw new Error("No front pane.");
+    const moved: CameraAnchor = { ...front, position: [0, 0.5, 9] };
+    view.setCamera(moved);
+    const after = view.getLayout().cameras;
+    expect(rounded(after[2])).toEqual(rounded(moved));
+    expect([after[0], after[1], after[3]]).toEqual([before[0], before[1], before[3]]);
+    expect(container.querySelectorAll(".arcue-vp-pane")[2]?.classList.contains("is-focused")).toBe(true);
+  });
+
+  it("places a pin from the pane it is clicked in", () => {
+    view.setLayout("columns");
+    view.setTool("comment");
+    sendTo(1, "pointerdown", 40, 40);
+    sendTo(1, "pointerup", 40, 40);
+    expect(view.getLayout().focused).toBe(1);
+    expect(pins).toHaveLength(1);
+  });
+
+  it("restores given cameras and focus, and goes back to one pane with the focused camera", () => {
+    view.setLayout("quad");
+    const saved = view.getLayout();
+    view.setLayout("single");
+    expect(view.getLayout()).toEqual({ layout: "single", cameras: [saved.cameras[1]], focused: 0 });
+    expect(labels()).toEqual([null]);
+    view.setLayout("quad", { cameras: saved.cameras, focused: 3 });
+    const restored = view.getLayout();
+    expect(restored.focused).toBe(3);
+    expect(restored.cameras.map(rounded)).toEqual(saved.cameras.map(rounded));
+    view.setLayout("single");
+    expect(rounded(view.getCamera())).toEqual(rounded(saved.cameras[3]));
+  });
+
+  it("gives screen positions in the focused pane, from the view's top left", () => {
+    const anchor = surface(0);
+    const single = view.screenPosition(anchor);
+    view.setLayout("quad", { cameras: Array(4).fill(view.getCamera()), focused: 3 });
+    const quad = view.screenPosition(anchor);
+    expect(single).not.toBeNull();
+    expect(quad?.x).toBeGreaterThanOrEqual(200);
+    expect(quad?.y).toBeGreaterThanOrEqual(150);
   });
 });

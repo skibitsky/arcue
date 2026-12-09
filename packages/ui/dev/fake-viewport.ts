@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, TimeSelection, ViewLayout } from "@arcue/protocol";
 import type {
   CameraAnchor,
   Clip,
@@ -11,6 +11,7 @@ import type {
 import { countInRanges } from "@arcue/scene";
 import type {
   CommentOverlay,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,
@@ -20,6 +21,7 @@ import type {
   ViewportEvents,
   ViewportOptions,
 } from "@arcue/viewport";
+import { sideCamera } from "@arcue/viewport";
 import { SEEDED_POINTS } from "./sample-data";
 
 const PICK_BASE = 1_000_000;
@@ -482,6 +484,7 @@ export class FakeViewport implements Viewport {
   #tool: ToolId = "view";
   #brushRadius = 22;
   #camera: CameraAnchor = DEFAULT_CAMERA;
+  #panes: PaneLayout = { layout: "single", cameras: [DEFAULT_CAMERA], focused: 0 };
   #overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] = [];
   #stroke: Vec3[] = [];
@@ -595,6 +598,32 @@ export class FakeViewport implements Viewport {
     this.#brushRadius = radius;
     this.#brush.style.width = `${radius * 2}px`;
     this.#brush.style.height = `${radius * 2}px`;
+  }
+
+  /** Keeps every pane's camera, but draws only the focused pane's. */
+  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void {
+    const sides = { single: [null], columns: [null, "front"], quad: ["top", null, "front", "right"] } as const;
+    const free = sides[layout].indexOf(null);
+    const cameras = sides[layout].map((side, index) =>
+      structuredClone(options?.cameras?.[index] ?? (side ? sideCamera(this.#camera, side) : this.#camera)),
+    );
+    const focused = options?.focused ?? free;
+    this.#panes = { layout, cameras, focused };
+    this.#cameraTween = null;
+    this.#camera = structuredClone(cameras[focused] ?? this.#camera);
+    this.#emit("focusChange", { pane: focused });
+    this.#emit("cameraChange", { camera: this.getCamera() });
+    this.#requestRender();
+  }
+
+  getLayout(): PaneLayout {
+    const cameras = structuredClone(this.#panes.cameras);
+    cameras[this.#panes.focused] = this.getCamera();
+    return { ...this.#panes, cameras };
+  }
+
+  paneSize(): { width: number; height: number } {
+    return this.#size();
   }
 
   getCamera(): CameraAnchor {

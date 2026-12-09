@@ -70,6 +70,13 @@ function unrealViewKey(event: KeyboardEvent, session: AssetSession): boolean {
   return true;
 }
 
+/** Ctrl+Alt+Q, Blender's quad view toggle; Ctrl+Option+Q on macOS. AltGr with Q types a character on some layouts. */
+function isQuadKey(event: KeyboardEvent): boolean {
+  if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return false;
+  if (!isMacPlatform() && event.getModifierState("AltGraph")) return false;
+  return event.code === "KeyQ" || event.key.toLowerCase() === "q";
+}
+
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
 export function inTextField(element: Element | null): boolean {
   return element !== null && element.closest(TEXT_FIELDS) !== null;
@@ -109,6 +116,10 @@ export function handleShortcut(
     return true;
   }
   if (viewKey(event, session) || unrealViewKey(event, session)) return true;
+  if (isQuadKey(event)) {
+    if (!event.repeat) session.toggleQuad();
+    return true;
+  }
   if (mod || event.altKey) return false;
   switch (key) {
     case " ":

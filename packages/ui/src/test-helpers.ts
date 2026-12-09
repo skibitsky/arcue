@@ -5,6 +5,7 @@ import type {
   ComputedContext,
   QueryOutput,
   TimeSelection,
+  ViewLayout,
 } from "@arcue/protocol";
 import type {
   CameraAnchor,
@@ -20,6 +21,7 @@ import type {
 import { importWarning } from "@arcue/scene";
 import type {
   CommentOverlay,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,
@@ -58,6 +60,12 @@ export class TestViewport implements Viewport {
   skeleton = false;
   parts: PartView | null = null;
   camera: CameraAnchor = { position: [0, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
+  /** The other panes' cameras, by pane; the focused pane's is `camera`. */
+  panes: { layout: ViewLayout; cameras: CameraAnchor[]; focused: number } = {
+    layout: "single",
+    cameras: [],
+    focused: 0,
+  };
   overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] | null = null;
   screenshots: ScreenshotOptions[] = [];
@@ -102,6 +110,34 @@ export class TestViewport implements Viewport {
   }
   setBrushSize(radius: number) {
     this.brush = radius;
+  }
+  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }) {
+    const count = layout === "quad" ? 4 : layout === "columns" ? 2 : 1;
+    const free = layout === "quad" ? 1 : 0;
+    const cameras = Array.from(
+      { length: count },
+      (_, index): CameraAnchor =>
+        structuredClone(options?.cameras?.[index] ?? { ...this.camera, position: [index, 1, 4] }),
+    );
+    const focused = options?.focused ?? free;
+    if (!options?.cameras) cameras[free] = structuredClone(this.camera);
+    this.camera = structuredClone(cameras[focused] ?? this.camera);
+    this.panes = { layout, cameras, focused };
+  }
+  getLayout(): PaneLayout {
+    const cameras = this.panes.cameras.length > 0 ? structuredClone(this.panes.cameras) : [this.getCamera()];
+    cameras[this.panes.focused] = this.getCamera();
+    return { layout: this.panes.layout, cameras, focused: this.panes.focused };
+  }
+  /** Moves the focus as a pointer going down in another pane does. */
+  focusPane(index: number) {
+    if (this.panes.cameras.length > 0) this.panes.cameras[this.panes.focused] = this.getCamera();
+    this.panes.focused = index;
+    this.camera = structuredClone(this.panes.cameras[index] ?? this.camera);
+    this.emit("focusChange", { pane: index });
+  }
+  paneSize() {
+    return { width: 400, height: 300 };
   }
   getCamera() {
     return structuredClone(this.camera);
@@ -382,7 +418,7 @@ export async function openStone(options: SetupOptions = {}) {
   const session = context.store.session(assetId);
   if (!session) throw new Error("The asset has no session.");
   const viewport = new TestViewport();
-  session.attachViewport(viewport, document.createElement("div"));
+  session.attachViewport(viewport);
   await flush();
   return { ...context, assetId, session, viewport };
 }

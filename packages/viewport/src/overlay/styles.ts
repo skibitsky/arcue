@@ -15,8 +15,44 @@ export const VIEWPORT_CSS = `
   width: 100%;
   height: 100%;
   display: block;
-  touch-action: none;
+  pointer-events: none;
   outline: none;
+}
+.arcue-vp-pane {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.arcue-vp-pane.has-right-edge {
+  box-shadow: inset -1px 0 0 ${cssVar("surfaceDesk")};
+}
+.arcue-vp-pane.has-bottom-edge {
+  box-shadow: inset 0 -1px 0 ${cssVar("surfaceDesk")};
+}
+.arcue-vp-pane.has-right-edge.has-bottom-edge {
+  box-shadow: inset -1px -1px 0 ${cssVar("surfaceDesk")};
+}
+.arcue-vp-surface {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+.arcue-vp-pane-label {
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  color: ${cssVar("textFaint")};
+  font: ${cssToken("--text-xs")} / 1.4 ${cssToken("--font-sans")};
+  pointer-events: none;
+  user-select: none;
+  z-index: 1;
+  transition: color ${cssToken("--duration-fast")} ${cssToken("--ease-standard")};
+}
+.arcue-vp-pane.is-focused .arcue-vp-pane-label {
+  color: ${cssVar("text")};
 }
 .arcue-vp-overlay {
   position: absolute;
@@ -135,7 +171,8 @@ export const VIEWPORT_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .arcue-vp-pin-dot,
-  .arcue-vp-brush {
+  .arcue-vp-brush,
+  .arcue-vp-pane-label {
     transition: none;
   }
   .arcue-vp-pin-dot,

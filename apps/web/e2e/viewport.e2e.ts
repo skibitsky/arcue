@@ -264,7 +264,7 @@ test("a lane drag selects a range in the feedback color, and a resolved comment 
   await page.screenshot({ path: `${SHOTS}timeline-range.png` });
 
   await page.getByRole("button", { name: "Comment", exact: true }).click();
-  await page.locator(".arcue-vp-canvas").click({ position: { x: 560, y: 320 } });
+  await page.locator(".arcue-vp-surface").click({ position: { x: 560, y: 320 } });
   const commentBox = page.getByRole("form", { name: "Comment 1" });
   await commentBox.getByRole("textbox", { name: "Comment text" }).fill("Slow the step down.");
   await page.keyboard.press("Enter");

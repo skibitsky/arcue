@@ -3,10 +3,12 @@ import type { CreateViewport } from "./viewport";
 
 export type { SideAxis, ViewSide } from "./math/view-side";
 export { angledCamera, cameraSide, oppositeCamera, sideAxes, sideCamera, toggleProjection } from "./math/view-side";
+export { viewSideName } from "./pane";
 export type {
   CommentOverlay,
   CreateViewport,
   OverlayState,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,

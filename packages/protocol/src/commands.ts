@@ -7,7 +7,7 @@ import type { CommandDefinition } from "./definitions";
 import { command } from "./definitions";
 import { warningIdSchema, warningSubjectSchema } from "./import-warning";
 import { settingsSchema } from "./settings";
-import { displayModeSchema, partIdSchema, partViewSchema, viewStateSchema } from "./view-state";
+import { displayModeSchema, partIdSchema, partViewSchema, viewLayoutSchema, viewStateSchema } from "./view-state";
 import { viewNameSchema } from "./views";
 
 const assetRef = { assetId: assetIdSchema };
@@ -375,6 +375,13 @@ export const commands = {
     description: "Move the camera.",
     runsIn: "view",
     input: z.object({ ...assetRef, camera: cameraAnchorSchema, animate: z.boolean().default(true) }),
+    output: z.void(),
+  }),
+  "view.setLayout": command({
+    description:
+      "Split the view into panes with their own cameras: one, two side by side, or four, where the top, front and right views sit beside a free camera. The clip, frame, parts and comments stay shared. Camera commands and screenshots use the focused pane, which is the free one after a change.",
+    runsIn: "view",
+    input: z.object({ ...assetRef, layout: viewLayoutSchema }),
     output: z.void(),
   }),
   "view.frame": command({

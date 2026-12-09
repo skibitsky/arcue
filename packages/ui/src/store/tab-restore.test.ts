@@ -259,7 +259,7 @@ describe("TabRestore", () => {
     expect(restore.tabs()).toEqual(tabs);
 
     const [stone] = store.state.get().tabs;
-    store.session(stone?.id ?? "")?.attachViewport(new TestViewport(), document.createElement("div"));
+    store.session(stone?.id ?? "")?.attachViewport(new TestViewport());
     await flush();
     const shown = restore.tabs().tabs[0]?.view;
     expect(shown?.camera.position).toEqual([0, 1, 4]);

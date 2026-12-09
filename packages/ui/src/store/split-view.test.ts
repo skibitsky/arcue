@@ -1,0 +1,64 @@
+import type { CameraAnchor } from "@arcue/scene";
+import { describe, expect, it } from "vitest";
+import { flush, openStone, POINT, TestViewport } from "../test-helpers";
+
+const FRONT: CameraAnchor = {
+  position: [0, 1, 6],
+  target: [0, 1, 0],
+  up: [0, 1, 0],
+  fov: 30,
+  projection: "orthographic",
+};
+
+describe("split view", () => {
+  it("splits the view through its view command, reports the panes and restores them when the tab comes back", async () => {
+    const { client, store, session, viewport, timers, assetId } = await openStone();
+    await client.execute("view.setLayout", { assetId, layout: "quad" });
+    expect(session.state.get().layout).toBe("quad");
+    expect(viewport.panes.layout).toBe("quad");
+    viewport.focusPane(3);
+    session.setCamera(FRONT, false);
+    timers.advance(400);
+    await flush();
+    const reported = client.calls.filter((call) => call.name === "view.reportState").at(-1);
+    expect(reported?.input).toMatchObject({ state: { camera: FRONT, split: { layout: "quad", focused: 3 } } });
+    const layout = viewport.getLayout();
+
+    const saved = store.releaseAsset(assetId);
+    expect(saved?.split).toEqual(layout);
+    await client.execute("asset.open", { path: session.state.get().summary.path });
+    const again = store.session(assetId);
+    if (!again) throw new Error("The tab came back.");
+    const shown = new TestViewport();
+    again.attachViewport(shown);
+    await flush();
+    expect(again.state.get().layout).toBe("quad");
+    expect(shown.getLayout()).toEqual(layout);
+    expect(shown.getCamera()).toEqual(FRONT);
+  });
+
+  it("takes a comment's camera and screenshot shape from the focused pane", async () => {
+    const { client, session, viewport } = await openStone();
+    session.setLayout("columns");
+    viewport.focusPane(1);
+    session.setCamera(FRONT, false);
+    viewport.paneSize = () => ({ width: 200, height: 300 });
+    viewport.emit("pinPlaced", { anchor: POINT });
+    session.setBoxText("Lean the head forward.");
+    await session.submitBox();
+    await flush();
+    const create = client.calls.find((call) => call.name === "comment.create");
+    expect(create?.input).toMatchObject({ camera: FRONT });
+    const shot = viewport.screenshots.at(-1);
+    expect(shot && shot.height / shot.width).toBeCloseTo(1.5, 2);
+  });
+
+  it("refuses a layout before the view shows the model", async () => {
+    const { client, session, assetId } = await openStone();
+    session.state.patch({ viewportReady: false });
+    await expect(client.execute("view.setLayout", { assetId, layout: "columns" })).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(session.state.get().layout).toBe("single");
+  });
+});

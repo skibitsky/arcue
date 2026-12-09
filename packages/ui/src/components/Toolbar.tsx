@@ -1,10 +1,10 @@
-import type { DisplayMode } from "@arcue/protocol";
+import type { DisplayMode, ViewLayout } from "@arcue/protocol";
 import type { MaterialSlot, MaterialSlots, SceneDescription, Texture } from "@arcue/scene";
 import { fileNameOf, materialSlots, skeletonNodes } from "@arcue/scene";
-import { Popover } from "radix-ui";
+import { DropdownMenu, Popover } from "radix-ui";
 import type { DragEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { formatCount, formatHeight, plural, sceneStats } from "../format";
+import { ctrlAltShortcut, formatCount, formatHeight, plural, sceneStats } from "../format";
 import type { ImageUrls } from "../image-urls";
 import type { AssetSession } from "../store/asset-session";
 import { BRUSH_MAX, BRUSH_MIN } from "../store/asset-session";
@@ -12,9 +12,15 @@ import { useSelect } from "../store/observable";
 import { hasOutline, lodOptions, lodShown, visibilityChanged } from "../store/outline";
 import { slotLabel } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
-import { IconButton, SegmentThumb, Tip } from "./controls";
+import { IconButton, SegmentThumb, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 import { outlineButtonDomId } from "./Outline";
+
+const layouts: { layout: ViewLayout; label: string; icon: "paneSingle" | "paneColumns" | "paneQuad" }[] = [
+  { layout: "single", label: "One view", icon: "paneSingle" },
+  { layout: "columns", label: "Two views", icon: "paneColumns" },
+  { layout: "quad", label: "Four views", icon: "paneQuad" },
+];
 
 const displayModes: { mode: DisplayMode; label: string; icon: "lit" | "clay" | "wireframe" }[] = [
   { mode: "lit", label: "Lit", icon: "lit" },
@@ -66,6 +72,7 @@ export function Toolbar({ store, session }: { store: WorkspaceStore; session: As
       <SkeletonButton session={session} />
       <LodSwitch session={session} />
       <span className="tb-sep" />
+      <LayoutMenu session={session} />
       <IconButton
         icon="frame"
         label="Frame selection"
@@ -99,6 +106,61 @@ function OutlineButton({ session }: { session: AssetSession }) {
       />
       <span className="tb-sep" />
     </>
+  );
+}
+
+/** Splits the 3D view into panes with their own cameras; the side views and framing act on the focused pane. */
+function LayoutMenu({ session }: { session: AssetSession }) {
+  const ready = useSelect(session.state, (state) => state.viewportReady);
+  const layout = useSelect(session.state, (state) => state.layout);
+  const quietReturn = useQuietFocusReturn();
+  const current = layouts.find((option) => option.layout === layout) ?? layouts[0];
+  return (
+    <DropdownMenu.Root modal={false}>
+      <Tip label="Split view" side="bottom">
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            className="ibtn"
+            aria-label="Split view"
+            disabled={!ready}
+            onFocus={quietReturn.onFocus}
+          >
+            <Icon name={current?.icon ?? "paneSingle"} />
+          </button>
+        </DropdownMenu.Trigger>
+      </Tip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="menu"
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          onCloseAutoFocus={quietReturn.onCloseAutoFocus}
+        >
+          <DropdownMenu.RadioGroup
+            value={layout}
+            onValueChange={(value) => {
+              const picked = layouts.find((option) => option.layout === value);
+              if (picked) session.setLayout(picked.layout);
+            }}
+          >
+            {layouts.map((option) => (
+              <DropdownMenu.RadioItem key={option.layout} className="menu-item" value={option.layout}>
+                <span className="mi-check">
+                  <DropdownMenu.ItemIndicator>
+                    <Icon name="check" />
+                  </DropdownMenu.ItemIndicator>
+                </span>
+                <span className="mi-label">{option.label}</span>
+                <span className="mi-len">{option.layout === "quad" ? ctrlAltShortcut("Q") : ""}</span>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 

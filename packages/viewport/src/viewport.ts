@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, TimeSelection, ViewLayout } from "@arcue/protocol";
 import type {
   CameraAnchor,
   PartView,
@@ -42,7 +42,7 @@ export interface PlaybackRange {
 export interface ScreenshotOptions {
   width: number;
   height: number;
-  /** Defaults to the camera on screen. */
+  /** Defaults to the focused pane's camera. */
   camera?: CameraAnchor;
   /** Defaults to the clip and time on screen. A range renders its start frame. */
   time?: TimeSelection;
@@ -67,10 +67,12 @@ export interface ViewportEvents {
   /** The time on screen, sent while playing and after every change. */
   time: { seconds: number; playing: boolean };
   /**
-   * The camera moved, by the user or by an animation, sent on every rendered frame while it moves.
+   * A pane's camera moved, by the user or by an animation, sent on every rendered frame while it moves.
    * The UI uses it with `screenPosition` to keep the comment box beside its pin.
    */
   cameraChange: { camera: CameraAnchor };
+  /** Another pane took the focus, as when the pointer goes down in it, or the layout changed. */
+  focusChange: { pane: number };
   /**
    * The browser took the view's graphics context away, as after a GPU reset. The view draws nothing until the context
    * comes back, then rebuilds itself and sends `contextRestored`.
@@ -80,6 +82,15 @@ export interface ViewportEvents {
 }
 
 export type ViewportEventName = keyof ViewportEvents;
+
+/** The panes of a view. */
+export interface PaneLayout {
+  layout: ViewLayout;
+  /** Each pane's camera, or where it is animating to, left to right and then top to bottom. */
+  cameras: CameraAnchor[];
+  /** The pane that the camera, framing, `screenPosition`, `computeContext` and screenshots use. */
+  focused: number;
+}
 
 /** Where an anchor's point is on screen, in CSS pixels from the container's top left. */
 export interface ScreenPosition {
@@ -127,10 +138,19 @@ export interface Viewport {
   setTool(tool: ToolId): void;
   /** Brush radius in CSS pixels. */
   setBrushSize(radius: number): void;
-  /** The camera, or where it is animating to. */
+  /**
+   * Splits the view into panes that share the scene, time, parts and comments, each with its own camera. Without
+   * cameras, the focused pane's camera moves to the free pane, the focused one, and the others look from the front, or
+   * in four panes from the top, front and right, orthographic and fitting the model.
+   */
+  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void;
+  getLayout(): PaneLayout;
+  /** The focused pane's size in CSS pixels. */
+  paneSize(): { width: number; height: number };
+  /** The focused pane's camera, or where it is animating to. */
   getCamera(): CameraAnchor;
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void;
-  /** Fits the posed model, or the given target, keeping the view direction. */
+  /** Fits the posed model, or the given target, in the focused pane, keeping the view direction. */
   frame(target?: SpatialAnchor | null, options?: { animate?: boolean }): void;
   /** Replaces every drawn comment. */
   setOverlays(overlays: readonly CommentOverlay[]): void;
@@ -140,7 +160,8 @@ export interface Viewport {
    */
   setHighlight(meshes: readonly string[] | null): void;
   /**
-   * Where the anchor's point is on screen in the current pose, or null when it is off screen or not in the scene.
+   * Where the anchor's point is in the focused pane in the current pose, or null when it is outside the pane or not in
+   * the scene.
    * A region's point is its posed centroid, the same point as `context.centroid.posed`.
    */
   screenPosition(anchor: SpatialAnchor): ScreenPosition | null;

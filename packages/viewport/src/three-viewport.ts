@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, TimeSelection, ViewLayout } from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
 import { defaultPartView, visibleMeshes } from "@arcue/scene";
@@ -22,14 +22,12 @@ import {
 import { clampToClip, poseAt, worldMatrices } from "./math/pose";
 import { jointMatrices, meshSkinMatrices, posedVertex } from "./math/skinning";
 import { viewLabel } from "./math/view-label";
-import { BrushCursor } from "./overlay/brush";
-import { PinLayer } from "./overlay/pins";
+import { cameraSide, sideCamera, type ViewSide } from "./math/view-side";
 import { installStyles } from "./overlay/styles";
+import { type OverlayEntry, Pane, type PinCandidate, paneRects } from "./pane";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera, regionRadius, resolveAnchor, triangleCorners } from "./render/anchor-points";
-import { CameraRig } from "./render/camera-rig";
 import type { IdSample } from "./render/id-pass";
-import { IdPass } from "./render/id-pass";
 import type { MeshRuntime } from "./render/model";
 import { Model } from "./render/model";
 import type { Palette } from "./render/palette";
@@ -41,6 +39,7 @@ import { cameraEye } from "./render/view-camera";
 import { renderScreenshot } from "./screenshot";
 import type {
   CommentOverlay,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,
@@ -54,6 +53,13 @@ import type {
 const CLICK_SLOP = 4;
 /** While playing, pins are checked for hidden surface at most this often. */
 const PLAYING_VISIBILITY_MS = 100;
+
+/** The side each pane of a layout looks from when the layout is chosen, null for the free pane. */
+const LAYOUT_SIDES: Record<ViewLayout, (ViewSide | null)[]> = {
+  single: [null],
+  columns: [null, "front"],
+  quad: ["top", null, "front", "right"],
+};
 
 type Rgba = [number, number, number, number];
 
@@ -71,21 +77,8 @@ interface TintStyles {
   highlight: Rgba;
 }
 
-interface OverlayEntry {
-  overlay: CommentOverlay;
-  key: string;
-  resolved: ResolvedAnchor | null;
-}
-
-interface PinCandidate {
-  entry: OverlayEntry;
-  x: number;
-  y: number;
-  depth: number;
-  facing: boolean;
-}
-
 interface Gesture {
+  pane: Pane;
   pointerId: number;
   startX: number;
   startY: number;
@@ -104,17 +97,16 @@ export class ThreeViewport implements Viewport {
   private readonly container: HTMLElement;
   private readonly root: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
-  private readonly overlayLayer: HTMLDivElement;
   private readonly maxPixelRatio: number;
   private readonly emitter = new Emitter<ViewportEvents>();
   private readonly renderer;
   private readonly palette: Palette;
   private readonly tintStyles: TintStyles;
   private readonly stage: Stage;
-  private readonly rig: CameraRig;
-  private readonly idPass: IdPass;
-  private readonly pins: PinLayer;
-  private readonly brush: BrushCursor;
+  private panes: Pane[] = [];
+  private layout: ViewLayout = "single";
+  private focused = 0;
+  private brushRadius = 22;
   private readonly resizeObserver: ResizeObserver;
   private readonly detach: (() => void)[] = [];
 
@@ -144,34 +136,28 @@ export class ThreeViewport implements Viewport {
   private tool: ToolId = "view";
 
   private overlays: OverlayEntry[] = [];
-  private readonly surfaceVisibility = new Map<string, boolean>();
   private hoveredOverlay: string | null = null;
   private highlighted: ReadonlySet<string> = new Set();
   private tintDirty = true;
-  private pinCandidates: PinCandidate[] = [];
 
   private width = 1;
   private height = 1;
   private frameRequest = 0;
   private lastTick = 0;
-  private lastCameraRevision = -1;
-  private viewStamp = 0;
-  private seenCameraRevision = -1;
-  private visibilityVersion = -1;
-  private lastVisibilityAt = 0;
   private contextLost = false;
   private stopPixelRatioWatch: () => void = () => {};
-  private visibilityInFlight = false;
 
   private gesture: Gesture | null = null;
   private stroke: PaintStroke | null = null;
+  /** The pane the stroke is painted in. */
+  private strokePane: Pane | null = null;
   private strokeFinished = false;
-  private pointer: { x: number; y: number; inside: boolean } = { x: 0, y: 0, inside: false };
+  /** Where the pointer is, in the pane it is over. */
+  private pointer: { x: number; y: number; pane: Pane | null } = { x: 0, y: 0, pane: null };
   private hoverScheduled = false;
   private hoverInFlight = false;
   private hoverAgain = false;
   private hoverAnchorKey = "null";
-  private hoverRevision = -1;
   private overModel = false;
 
   constructor(options: ViewportOptions) {
@@ -187,29 +173,17 @@ export class ThreeViewport implements Viewport {
     this.canvas.className = "arcue-vp-canvas";
     this.canvas.setAttribute("role", "img");
     this.canvas.setAttribute("aria-label", "3D view of the model");
-    this.overlayLayer = document.createElement("div");
-    this.overlayLayer.className = "arcue-vp-overlay";
-    this.root.append(this.canvas, this.overlayLayer);
+    this.root.append(this.canvas);
     this.container.append(this.root);
 
     this.palette = readPalette(this.container);
     this.tintStyles = tintStyles(this.palette);
     this.renderer = createRenderer(this.canvas);
     this.stage = new Stage(this.renderer, this.palette);
-    this.rig = new CameraRig(this.canvas, () => this.requestRender());
-    this.idPass = new IdPass(this.renderer);
-    this.pins = new PinLayer(
-      this.overlayLayer,
-      (id) => this.emitter.emit("overlayClicked", { id }),
-      (id) => this.setHoveredOverlay(id),
-    );
-    this.brush = new BrushCursor(this.overlayLayer);
+    this.panes = [this.createPane(null)];
 
     this.listen(this.root, "pointerdown", (event) => this.onPointerDown(event), true);
-    this.listen(this.canvas, "pointermove", (event) => this.onPointerMove(event));
-    this.listen(this.canvas, "pointerup", (event) => this.onPointerUp(event));
-    this.listen(this.canvas, "pointercancel", () => this.cancelGesture());
-    this.listen(this.canvas, "pointerleave", () => this.onPointerLeave());
+    this.listen(this.root, "wheel", (event) => this.focusPaneAt(event.target), true);
 
     const onContextLost = (event: Event) => this.onContextLost(event);
     const onContextRestored = () => this.onContextRestored();
@@ -231,9 +205,119 @@ export class ThreeViewport implements Viewport {
     type: K,
     listener: (event: HTMLElementEventMap[K]) => void,
     capture = false,
+    detach = this.detach,
   ): void {
     target.addEventListener(type, listener, capture);
-    this.detach.push(() => target.removeEventListener(type, listener, capture));
+    detach.push(() => target.removeEventListener(type, listener, capture));
+  }
+
+  private createPane(side: ViewSide | null): Pane {
+    const pane = new Pane(this.root, this.renderer, side, {
+      onCameraChange: () => this.requestRender(),
+      onPinClick: (id) => this.emitter.emit("overlayClicked", { id }),
+      onPinHover: (id) => this.setHoveredOverlay(id),
+    });
+    this.listen(pane.surface, "pointermove", (event) => this.onPointerMove(pane, event), false, pane.detach);
+    this.listen(pane.surface, "pointerup", (event) => this.onPointerUp(pane, event), false, pane.detach);
+    this.listen(pane.surface, "pointercancel", () => this.cancelGesture(), false, pane.detach);
+    this.listen(pane.surface, "pointerleave", () => this.onPointerLeave(pane), false, pane.detach);
+    pane.brush.setRadius(this.brushRadius);
+    pane.pins.sync(this.overlays.map((entry) => entry.overlay));
+    pane.pins.setHovered(this.hoveredOverlay);
+    if (this.model) pane.rig.setModelSize(extentOf(this.model.scene.bounds).size);
+    return pane;
+  }
+
+  private get focusedPane(): Pane {
+    const pane = this.panes[this.focused] ?? this.panes[0];
+    if (!pane) throw new Error("The view has no pane.");
+    return pane;
+  }
+
+  /** Every pane's ID pass is stale after the scene, its pose, parts or display mode changed. */
+  private invalidatePanes(): void {
+    for (const pane of this.panes) pane.invalidate();
+  }
+
+  private paneOf(target: EventTarget | null): Pane | null {
+    if (!(target instanceof Node)) return null;
+    return this.panes.find((pane) => pane.element.contains(target)) ?? null;
+  }
+
+  private focusPaneAt(target: EventTarget | null): void {
+    const pane = this.paneOf(target);
+    if (pane) this.focusPane(this.panes.indexOf(pane));
+  }
+
+  private focusPane(index: number): void {
+    if (index === this.focused || index < 0 || index >= this.panes.length) return;
+    this.focused = index;
+    this.updateLabels();
+    this.emitter.emit("focusChange", { pane: index });
+  }
+
+  private updateLabels(): void {
+    const split = this.panes.length > 1;
+    for (const [index, pane] of this.panes.entries()) pane.showLabel(split, index === this.focused);
+  }
+
+  setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void {
+    if (this.disposed) return;
+    const cameras = options?.cameras;
+    if (layout === this.layout && !cameras) return;
+    const sides = LAYOUT_SIDES[layout];
+    const free = sides.indexOf(null);
+    const kept = this.focusedPane;
+    const base = kept.rig.destination();
+    this.cancelGesture();
+    this.dropStroke();
+    if (this.pointer.pane) this.onPointerLeave(this.pointer.pane);
+    for (const pane of this.panes) if (pane !== kept) pane.dispose();
+    const second: ViewSide = cameraSide(base) === "front" ? "right" : "front";
+    this.panes = sides.map((side, index) => {
+      if (index === free) {
+        kept.side = null;
+        return kept;
+      }
+      return this.createPane(layout === "columns" ? second : side);
+    });
+    for (const pane of this.panes) this.root.append(pane.element);
+    this.layout = layout;
+    this.focused = -1;
+    this.layoutPanes();
+    for (const [index, pane] of this.panes.entries()) {
+      const camera = cameras?.[index];
+      if (camera) pane.rig.setAnchor(camera, false);
+      else if (pane.side) this.lookFromSide(pane, pane.side, base);
+    }
+    const focused = options?.focused ?? free;
+    this.focusPane(Number.isInteger(focused) && focused >= 0 && focused < this.panes.length ? focused : free);
+    this.readToken++;
+    this.renderNow();
+    this.scheduleHover();
+  }
+
+  /** Looks from a side of the model, fitting it when there is one. */
+  private lookFromSide(pane: Pane, side: ViewSide, base: CameraAnchor): void {
+    pane.rig.setAnchor(sideCamera(base, side), false);
+    const model = this.model;
+    if (!model) return;
+    this.ensurePose();
+    const { center, radius } = this.posedBounds(model);
+    pane.rig.frameSphere(center, radius, false);
+  }
+
+  getLayout(): PaneLayout {
+    return {
+      layout: this.layout,
+      cameras: this.panes.map((pane) => pane.rig.destination()),
+      focused: this.focused,
+    };
+  }
+
+  paneSize(): { width: number; height: number } {
+    const { width, height } = this.focusedPane.rect;
+    return { width, height };
   }
 
   async setScene(scene: SceneDescription | null): Promise<void> {
@@ -265,10 +349,14 @@ export class ThreeViewport implements Viewport {
     this.replaceModel(model);
     const extent = extentOf(scene.bounds);
     this.stage.fit(extent);
-    this.rig.setModelSize(extent.size);
+    for (const pane of this.panes) pane.rig.setModelSize(extent.size);
     if (first) {
       const radius = Math.hypot(...scene.bounds.max.map((max, axis) => max - (scene.bounds.min[axis] ?? 0))) / 2;
-      this.rig.frameInitial([extent.center.x, extent.center.y, extent.center.z], radius);
+      const center: Vec3 = [extent.center.x, extent.center.y, extent.center.z];
+      const free = this.panes.find((pane) => pane.side === null) ?? this.focusedPane;
+      free.rig.frameInitial(center, radius);
+      const base = free.rig.destination();
+      for (const pane of this.panes) if (pane.side) this.lookFromSide(pane, pane.side, base);
     }
     this.renderNow();
     if (this.playing) this.requestRender();
@@ -284,11 +372,8 @@ export class ThreeViewport implements Viewport {
     this.model = model;
     this.skeleton = null;
     this.readToken++;
-    this.viewStamp++;
     this.poseDirty = true;
-    this.idPass.invalidate();
-    this.surfaceVisibility.clear();
-    this.visibilityVersion = -1;
+    this.invalidatePanes();
     if (model) {
       this.stage.scene.add(model.root);
       model.setDisplayMode(this.displayMode);
@@ -405,10 +490,7 @@ export class ThreeViewport implements Viewport {
     this.displayMode = mode;
     this.model?.setDisplayMode(mode);
     this.readToken++;
-    this.viewStamp++;
-    this.idPass.invalidate();
-    this.surfaceVisibility.clear();
-    this.visibilityVersion = -1;
+    this.invalidatePanes();
     this.requestRender();
     this.scheduleHover();
   }
@@ -428,10 +510,7 @@ export class ThreeViewport implements Viewport {
     this.cancelGesture();
     model.setVisibleMeshes(visibleMeshes(model.scene.parts, this.partView));
     this.readToken++;
-    this.viewStamp++;
-    this.idPass.invalidate();
-    this.surfaceVisibility.clear();
-    this.visibilityVersion = -1;
+    this.invalidatePanes();
     this.overlays = this.overlays.map((entry) => this.resolveEntry(entry.overlay));
     this.syncPins();
     this.tintDirty = true;
@@ -449,17 +528,18 @@ export class ThreeViewport implements Viewport {
 
   setBrushSize(radius: number): void {
     if (this.disposed) return;
-    this.brush.setRadius(radius);
-    this.brush.moveTo(this.pointer.x, this.pointer.y);
+    for (const pane of this.panes) pane.brush.setRadius(radius);
+    this.brushRadius = this.focusedPane.brush.size;
+    this.pointer.pane?.brush.moveTo(this.pointer.x, this.pointer.y);
   }
 
   getCamera(): CameraAnchor {
-    return this.rig.destination();
+    return this.focusedPane.rig.destination();
   }
 
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void {
     if (this.disposed) return;
-    this.rig.setAnchor(camera, this.active && (options?.animate ?? false));
+    this.focusedPane.rig.setAnchor(camera, this.active && (options?.animate ?? false));
     this.requestRender();
   }
 
@@ -470,16 +550,17 @@ export class ThreeViewport implements Viewport {
     const animate = this.active && (options?.animate ?? false);
     const extent = extentOf(model.scene.bounds);
     const resolved = target ? resolveAnchor(model, target) : null;
+    const rig = this.focusedPane.rig;
     if (resolved?.kind === "surface") {
       const point = anchorPoint(resolved);
-      this.rig.frameSphere([point.x, point.y, point.z], Math.max(extent.size * 0.08, 0.01), animate);
+      rig.frameSphere([point.x, point.y, point.z], Math.max(extent.size * 0.08, 0.01), animate);
     } else if (resolved?.kind === "region") {
       const center = anchorPoint(resolved);
       const radius = Math.max(regionRadius(resolved, center) * 1.15, extent.size * 0.04);
-      this.rig.frameSphere([center.x, center.y, center.z], radius, animate);
+      rig.frameSphere([center.x, center.y, center.z], radius, animate);
     } else {
       const { center, radius } = this.posedBounds(model);
-      this.rig.frameSphere(center, radius, animate);
+      rig.frameSphere(center, radius, animate);
     }
     this.requestRender();
   }
@@ -534,13 +615,14 @@ export class ThreeViewport implements Viewport {
       if (old?.overlay.pending !== overlay.pending) changed = true;
       if (old?.overlay.number !== overlay.number || this.overlays[index]?.overlay.id !== overlay.id) changed = true;
       if (!same) {
-        this.surfaceVisibility.delete(overlay.id);
+        for (const pane of this.panes) pane.surfaceVisibility.delete(overlay.id);
         anchorsChanged = true;
       }
       return same && old ? { overlay: { ...overlay }, key, resolved: old.resolved } : this.resolveEntry(overlay);
     });
-    for (const id of this.surfaceVisibility.keys())
-      if (!overlays.some((overlay) => overlay.id === id)) this.surfaceVisibility.delete(id);
+    const ids = new Set(overlays.map((overlay) => overlay.id));
+    for (const pane of this.panes)
+      for (const id of pane.surfaceVisibility.keys()) if (!ids.has(id)) pane.surfaceVisibility.delete(id);
     if (anchorsChanged) this.readToken++;
     if (this.strokeFinished) {
       this.stroke = null;
@@ -549,7 +631,7 @@ export class ThreeViewport implements Viewport {
     if (!changed) return;
     this.syncPins();
     this.tintDirty = true;
-    this.visibilityVersion = -1;
+    for (const pane of this.panes) pane.visibilityVersion = -1;
     this.requestRender();
   }
 
@@ -563,7 +645,8 @@ export class ThreeViewport implements Viewport {
 
   /** A hovered pin that goes away sends no pointerleave, so it stops being hovered here. */
   private syncPins(): void {
-    this.pins.sync(this.overlays.map((entry) => entry.overlay));
+    const overlays = this.overlays.map((entry) => entry.overlay);
+    for (const pane of this.panes) pane.pins.sync(overlays);
     const hovered = this.hoveredOverlay;
     if (hovered !== null && !this.overlays.some((entry) => entry.overlay.id === hovered)) this.setHoveredOverlay(null);
   }
@@ -571,7 +654,7 @@ export class ThreeViewport implements Viewport {
   private setHoveredOverlay(id: string | null): void {
     if (id === this.hoveredOverlay) return;
     this.hoveredOverlay = id;
-    this.pins.setHovered(id);
+    for (const pane of this.panes) pane.pins.setHovered(id);
     this.tintDirty = true;
     this.requestRender();
   }
@@ -580,11 +663,12 @@ export class ThreeViewport implements Viewport {
     const model = this.model;
     if (!model) return null;
     this.ensurePose();
-    const camera = this.rig.view;
+    const pane = this.focusedPane;
+    const camera = pane.rig.view;
     camera.updateMatrixWorld();
     const resolved = resolveAnchor(model, anchor);
     if (!resolved) return null;
-    const projector = new Projector(camera, this.width, this.height);
+    const projector = new Projector(camera, pane.rect.width, pane.rect.height);
     const point = anchorPoint(resolved);
     const projected = projector.project(point.x, point.y, point.z);
     if (!projector.onScreen(projected)) return null;
@@ -592,16 +676,16 @@ export class ThreeViewport implements Viewport {
     if (visible) {
       const key = anchorKey(anchor);
       const entry = this.overlays.find((candidate) => candidate.key === key);
-      const known = entry ? this.surfaceVisibility.get(entry.overlay.id) : undefined;
+      const known = entry ? pane.surfaceVisibility.get(entry.overlay.id) : undefined;
       if (known !== undefined) {
         visible = known;
       } else {
-        this.idPass.render(this.stage.scene, camera, this.viewVersion());
-        const sample = this.idPass.read(projected.x, projected.y, 1, 1).at(projected.x, projected.y);
+        pane.idPass.render(this.stage.scene, camera, pane.version());
+        const sample = pane.idPass.read(projected.x, projected.y, 1, 1).at(projected.x, projected.y);
         visible = this.judgeVisible(resolved, point, projected.depth, sample);
       }
     }
-    return { x: projected.x, y: projected.y, visible };
+    return { x: pane.rect.x + projected.x, y: pane.rect.y + projected.y, visible };
   }
 
   on<Name extends ViewportEventName>(name: Name, listener: (payload: ViewportEvents[Name]) => void): () => void {
@@ -610,7 +694,7 @@ export class ThreeViewport implements Viewport {
 
   computeContext(anchor: SpatialAnchor | null, time: TimeSelection): ComputedContext {
     const model = this.model;
-    const camera = this.rig.destination();
+    const camera = this.focusedPane.rig.destination();
     const label = viewLabel(camera.position, camera.target, camera.projection);
     if (!model) throw new ArcueError("unavailable", "No scene is shown.");
     const at = resolveTimeSelection(model.scene.clips, time);
@@ -672,7 +756,7 @@ export class ThreeViewport implements Viewport {
       canvas = renderScreenshot({
         renderer: this.renderer,
         scene: this.stage.scene,
-        cameraAnchor: options.camera ?? this.rig.getAnchor(),
+        cameraAnchor: options.camera ?? this.focusedPane.rig.getAnchor(),
         width: Math.min(4096, Math.max(1, Math.round(options.width))),
         height: Math.min(4096, Math.max(1, Math.round(options.height))),
         palette: this.palette,
@@ -716,8 +800,14 @@ export class ThreeViewport implements Viewport {
       this.poseDirty = this.poseDirty || timeChanged;
       again = step.playing;
     }
-    if (this.rig.step(now)) again = true;
-    else if (this.pointer.inside && !this.gesture && this.rig.revision !== this.hoverRevision) this.scheduleHover();
+    for (const pane of this.panes) {
+      pane.moving = pane.rig.step(now);
+      if (pane.moving) again = true;
+    }
+    const hovered = this.pointer.pane;
+    if (hovered && !hovered.moving && !this.gesture && hovered.rig.revision !== hovered.hoverRevision) {
+      this.scheduleHover();
+    }
     this.renderNow();
     if (timeChanged) this.emitTime();
     if (again || this.stroke?.hasPending) this.requestRender();
@@ -727,34 +817,51 @@ export class ThreeViewport implements Viewport {
   private ensurePose(): void {
     if (!this.poseDirty) return;
     this.poseDirty = false;
-    this.viewStamp++;
+    for (const pane of this.panes) pane.touch();
     this.model?.applyPose(this.clip, this.shownTime());
   }
 
+  /**
+   * Draws each pane's part of the canvas with its camera. The shadow map follows the pose, not the camera, so only the
+   * first pane updates it.
+   */
   private renderNow(): void {
     if (this.contextLost) return;
     this.ensurePose();
-    const camera = this.rig.view;
-    camera.updateMatrixWorld();
     if (this.stroke?.hasPending) this.processStroke();
     if (this.tintDirty) this.updateTint();
     if (this.model) this.skeleton?.update(this.model.worlds);
-    this.renderer.render(this.stage.scene, camera);
-    this.placePins();
-    if (this.rig.revision !== this.lastCameraRevision) {
-      this.lastCameraRevision = this.rig.revision;
-      this.emitter.emit("cameraChange", { camera: this.rig.getAnchor() });
+    const split = this.panes.length > 1;
+    const shadows = this.renderer.shadowMap;
+    try {
+      for (const [index, pane] of this.panes.entries()) {
+        const camera = pane.rig.view;
+        camera.updateMatrixWorld();
+        if (split) {
+          const { x, y, width, height } = pane.rect;
+          this.renderer.setViewport(x, this.height - y - height, width, height);
+          this.renderer.setScissor(x, this.height - y - height, width, height);
+          this.renderer.setScissorTest(true);
+          shadows.autoUpdate = index === 0;
+        }
+        this.renderer.render(this.stage.scene, camera);
+      }
+    } finally {
+      if (split) {
+        shadows.autoUpdate = true;
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, this.width, this.height);
+      }
     }
-    this.checkVisibility();
-  }
-
-  /** A number that changes whenever the scene, pose, camera or size changes, so the ID pass knows when it is stale. */
-  private viewVersion(): number {
-    if (this.rig.revision !== this.seenCameraRevision) {
-      this.seenCameraRevision = this.rig.revision;
-      this.viewStamp++;
+    for (const pane of this.panes) {
+      this.placePins(pane);
+      if (pane.rig.revision !== pane.lastCameraRevision) {
+        pane.lastCameraRevision = pane.rig.revision;
+        if (split) this.updateLabels();
+        this.emitter.emit("cameraChange", { camera: pane.rig.getAnchor() });
+      }
     }
-    return this.viewStamp;
+    for (const pane of this.panes) this.checkVisibility(pane);
   }
 
   private resize(): void {
@@ -763,12 +870,22 @@ export class ThreeViewport implements Viewport {
     if (width <= 0 || height <= 0 || this.disposed) return;
     this.width = width;
     this.height = height;
-    this.viewStamp++;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
     this.renderer.setSize(width, height, false);
-    this.rig.setAspect(width / height);
-    this.idPass.setSize(width, height);
+    this.layoutPanes();
     this.renderNow();
+  }
+
+  private layoutPanes(): void {
+    const rects = paneRects(this.panes.length, this.width, this.height);
+    for (const [index, pane] of this.panes.entries()) {
+      const rect = rects[index];
+      if (!rect) continue;
+      pane.place(rect, {
+        right: rect.x + rect.width < this.width,
+        bottom: rect.y + rect.height < this.height,
+      });
+    }
   }
 
   /** Resizes when the window moves to a screen with another pixel ratio, which changes no element size. */
@@ -833,68 +950,70 @@ export class ThreeViewport implements Viewport {
     return this.tintStyles[`${state}${level}` as keyof TintStyles];
   }
 
-  private placePins(): void {
-    const camera = this.rig.view;
-    const projector = new Projector(camera, this.width, this.height);
+  private placePins(pane: Pane): void {
+    const camera = pane.rig.view;
+    const projector = new Projector(camera, pane.rect.width, pane.rect.height);
     const candidates: PinCandidate[] = [];
     for (const entry of this.overlays) {
       const resolved = entry.resolved;
       if (!resolved) {
-        this.pins.place(entry.overlay.id, null);
+        pane.pins.place(entry.overlay.id, null);
         continue;
       }
       const point = anchorPoint(resolved);
       const projected = projector.project(point.x, point.y, point.z);
       const onScreen = projector.onScreen(projected, 16);
       const facing = facesCamera(resolved, camera);
-      const visible = facing && (this.surfaceVisibility.get(entry.overlay.id) ?? true);
-      this.pins.place(entry.overlay.id, { x: projected.x, y: projected.y, onScreen, surfaceVisible: visible });
+      const visible = facing && (pane.surfaceVisibility.get(entry.overlay.id) ?? true);
+      pane.pins.place(entry.overlay.id, { x: projected.x, y: projected.y, onScreen, surfaceVisible: visible });
       if (onScreen) candidates.push({ entry, x: projected.x, y: projected.y, depth: projected.depth, facing });
     }
-    this.pinCandidates = candidates;
+    pane.pinCandidates = candidates;
   }
 
   /**
    * Reads the ID pass under the pins on screen in a few rectangles, without stalling, and fades pins whose surface
    * is hidden.
    */
-  private checkVisibility(): void {
+  private checkVisibility(pane: Pane): void {
     if (this.contextLost || !this.model || !this.active) return;
-    const version = this.viewVersion();
-    if (this.visibilityInFlight || version === this.visibilityVersion) return;
+    const version = pane.version();
+    if (pane.visibilityInFlight || version === pane.visibilityVersion) return;
     const now = performance.now();
-    if (this.playing && now - this.lastVisibilityAt < PLAYING_VISIBILITY_MS) return;
-    this.visibilityVersion = version;
-    this.lastVisibilityAt = now;
+    if (this.playing && now - pane.lastVisibilityAt < PLAYING_VISIBILITY_MS) return;
+    pane.visibilityVersion = version;
+    pane.lastVisibilityAt = now;
+    const { width, height } = pane.rect;
     const clusters = clusterPoints(
-      this.pinCandidates.filter(({ facing, x, y }) => facing && x >= 0 && y >= 0 && x < this.width && y < this.height),
+      pane.pinCandidates.filter(({ facing, x, y }) => facing && x >= 0 && y >= 0 && x < width && y < height),
     );
     if (clusters.length === 0) return;
-    this.idPass.render(this.stage.scene, this.rig.view, version);
-    this.visibilityInFlight = true;
+    pane.idPass.render(this.stage.scene, pane.rig.view, version);
+    pane.visibilityInFlight = true;
     const token = this.readToken;
     const reads = clusters.map(async ({ left, top, width, height, points }) => {
-      const pixels = await this.idPass.readAsync(left, top, width, height);
+      const pixels = await pane.idPass.readAsync(left, top, width, height);
       return points.map((candidate) => ({ candidate, sample: pixels.at(candidate.x, candidate.y) }));
     });
     Promise.all(reads)
       .then((groups) => {
-        if (this.disposed || token !== this.readToken) return;
+        if (this.disposed || token !== this.readToken || !this.panes.includes(pane)) return;
         for (const { candidate, sample } of groups.flat()) {
           const resolved = candidate.entry.resolved;
           if (!resolved) continue;
           const point = anchorPoint(resolved);
-          this.surfaceVisibility.set(
+          pane.surfaceVisibility.set(
             candidate.entry.overlay.id,
             this.judgeVisible(resolved, point, candidate.depth, sample),
           );
         }
-        this.placePins();
+        this.placePins(pane);
       })
       .catch(() => {})
       .finally(() => {
-        this.visibilityInFlight = false;
-        if (!this.disposed && !this.playing && this.visibilityVersion !== this.viewVersion()) this.checkVisibility();
+        pane.visibilityInFlight = false;
+        if (this.disposed || this.playing || !this.panes.includes(pane)) return;
+        if (pane.visibilityVersion !== pane.version()) this.checkVisibility(pane);
       });
   }
 
@@ -910,23 +1029,22 @@ export class ThreeViewport implements Viewport {
     return sample.depth >= depth - tolerance;
   }
 
-  private localPoint(event: PointerEvent): { x: number; y: number } {
-    const rect = this.canvas.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
-  }
-
   private onPointerDown(event: PointerEvent): void {
-    if (event.target !== this.canvas) return;
+    const pane = this.paneOf(event.target);
+    if (!pane) return;
     if (this.gesture) {
-      this.cancelGesture();
+      if (event.target === this.gesture.pane.surface) this.cancelGesture();
       return;
     }
+    this.focusPane(this.panes.indexOf(pane));
+    if (event.target !== pane.surface) return;
     const comment = this.tool === "comment" && !event.altKey && event.button === 0;
-    this.rig.setLeftButtonOrbits(!(this.tool === "comment" && !event.altKey));
+    pane.rig.setLeftButtonOrbits(!(this.tool === "comment" && !event.altKey));
     if (event.button !== 0) return;
-    if (comment) this.rig.stopAnimation();
-    const { x, y } = this.localPoint(event);
+    if (comment) pane.rig.stopAnimation();
+    const { x, y } = pane.localPoint(event);
     this.gesture = {
+      pane,
       pointerId: event.pointerId,
       startX: x,
       startY: y,
@@ -936,35 +1054,36 @@ export class ThreeViewport implements Viewport {
     };
   }
 
-  private onPointerMove(event: PointerEvent): void {
-    const { x, y } = this.localPoint(event);
-    this.pointer = { x, y, inside: true };
-    this.brush.moveTo(x, y);
+  private onPointerMove(pane: Pane, event: PointerEvent): void {
+    const { x, y } = pane.localPoint(event);
+    if (this.pointer.pane && this.pointer.pane !== pane) this.onPointerLeave(this.pointer.pane);
+    this.pointer = { x, y, pane };
+    pane.brush.moveTo(x, y);
     const gesture = this.gesture;
     if (!gesture || gesture.pointerId !== event.pointerId) {
       if (event.buttons === 0) this.scheduleHover();
       return;
     }
     if (event.buttons === 0) {
-      this.endLostPointer(event);
+      this.endLostPointer(gesture.pane, event);
       this.scheduleHover();
       return;
     }
     if (!gesture.moved && Math.hypot(x - gesture.startX, y - gesture.startY) > CLICK_SLOP) {
       gesture.moved = true;
-      if (gesture.comment) this.beginStroke(gesture.mode, gesture.startX, gesture.startY);
+      if (gesture.comment) this.beginStroke(pane, gesture.mode, gesture.startX, gesture.startY);
     }
-    if (gesture.moved && this.stroke && !this.strokeFinished) {
-      this.stroke.addPoint(x, y, this.brush.size);
+    if (gesture.moved && this.stroke && !this.strokeFinished && this.strokePane === pane) {
+      this.stroke.addPoint(x, y, pane.brush.size);
       this.requestRender();
     }
   }
 
-  private onPointerUp(event: PointerEvent): void {
+  private onPointerUp(pane: Pane, event: PointerEvent): void {
     const gesture = this.gesture;
-    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (!gesture || gesture.pointerId !== event.pointerId || gesture.pane !== pane) return;
     this.gesture = null;
-    const { x, y } = this.localPoint(event);
+    const { x, y } = pane.localPoint(event);
     if (gesture.moved) {
       if (gesture.comment) this.finishStroke();
     } else {
@@ -974,22 +1093,23 @@ export class ThreeViewport implements Viewport {
   }
 
   /** Cancels a drag whose pointerup never came as the browser cancels one, which also ends the orbit controls' drag. */
-  private endLostPointer(event: PointerEvent): void {
-    this.canvas.dispatchEvent(
+  private endLostPointer(pane: Pane, event: PointerEvent): void {
+    pane.surface.dispatchEvent(
       new PointerEvent("pointercancel", { pointerId: event.pointerId, pointerType: event.pointerType }),
     );
   }
 
-  private onPointerLeave(): void {
-    this.pointer = { ...this.pointer, inside: false };
-    if (!this.stroke || this.strokeFinished) this.brush.setVisible(false);
+  private onPointerLeave(pane: Pane): void {
+    if (this.pointer.pane !== pane) return;
+    this.pointer = { ...this.pointer, pane: null };
+    if (!this.stroke || this.strokeFinished || this.strokePane !== pane) pane.brush.setVisible(false);
     this.overModel = false;
     this.updateCursor();
     this.emitHover(null);
   }
 
   private click(gesture: Gesture, x: number, y: number): void {
-    const pick = this.pickAt(x, y);
+    const pick = this.pickAt(gesture.pane, x, y);
     if (gesture.comment) {
       if (pick) this.emitter.emit("pinPlaced", { anchor: pick.anchor });
       else this.emitter.emit("emptyClicked", {});
@@ -1013,31 +1133,32 @@ export class ThreeViewport implements Viewport {
   private cancelGesture(): void {
     this.gesture = null;
     if (!this.strokeFinished) this.dropStroke();
-    this.brush.setPainting(false);
+    for (const pane of this.panes) pane.brush.setPainting(false);
   }
 
   private dropStroke(): void {
     if (!this.stroke) return;
     this.stroke = null;
+    this.strokePane = null;
     this.strokeFinished = false;
     this.tintDirty = true;
     this.requestRender();
   }
 
-  private pickAt(x: number, y: number): Pick | null {
+  private pickAt(pane: Pane, x: number, y: number): Pick | null {
     const model = this.model;
     if (!model || this.contextLost) return null;
     this.ensurePose();
-    this.rig.view.updateMatrixWorld();
-    this.idPass.render(this.stage.scene, this.rig.view, this.viewVersion());
-    const sample = this.idPass.read(x, y, 1, 1).at(x, y);
-    return this.anchorFromSample(sample, x, y);
+    pane.rig.view.updateMatrixWorld();
+    pane.idPass.render(this.stage.scene, pane.rig.view, pane.version());
+    const sample = pane.idPass.read(x, y, 1, 1).at(x, y);
+    return this.anchorFromSample(pane, sample, x, y);
   }
 
-  private anchorFromSample(sample: IdSample, x: number, y: number): Pick | null {
+  private anchorFromSample(pane: Pane, sample: IdSample, x: number, y: number): Pick | null {
     const runtime = this.model?.meshes.find((candidate) => candidate.index === sample.mesh);
     if (!runtime || sample.triangle < 0 || sample.triangle >= runtime.triangleCount) return null;
-    const projector = new Projector(this.rig.view, this.width, this.height);
+    const projector = new Projector(pane.rig.view, pane.rect.width, pane.rect.height);
     const ray = projector.ray(x, y);
     const [a, b, c] = triangleCorners(runtime, sample.triangle);
     const hit = rayTriangleWeights(
@@ -1072,29 +1193,29 @@ export class ThreeViewport implements Viewport {
 
   /** Reads the ID pass under the cursor without stalling and reports the surface there. Draws no frame. */
   private probeHover(): void {
-    if (!this.model || !this.pointer.inside || this.gesture || this.disposed || this.contextLost || !this.active)
-      return;
+    const pane = this.pointer.pane;
+    if (!this.model || !pane || this.gesture || this.disposed || this.contextLost || !this.active) return;
     if (this.hoverInFlight) {
       this.hoverAgain = true;
       return;
     }
     this.ensurePose();
-    this.rig.view.updateMatrixWorld();
-    this.idPass.render(this.stage.scene, this.rig.view, this.viewVersion());
+    pane.rig.view.updateMatrixWorld();
+    pane.idPass.render(this.stage.scene, pane.rig.view, pane.version());
     const { x, y } = this.pointer;
     const token = this.readToken;
-    this.hoverRevision = this.rig.revision;
+    pane.hoverRevision = pane.rig.revision;
     this.hoverInFlight = true;
-    this.idPass
+    pane.idPass
       .readAsync(x, y, 1, 1)
       .then((pixels) => {
-        if (this.disposed || !this.pointer.inside) return;
+        if (this.disposed || this.pointer.pane !== pane) return;
         if (token !== this.readToken) {
           this.hoverAgain = true;
           return;
         }
         if (this.gesture || this.contextLost) return;
-        const pick = this.anchorFromSample(pixels.at(x, y), x, y);
+        const pick = this.anchorFromSample(pane, pixels.at(x, y), x, y);
         this.overModel = pick !== null;
         this.updateBrush();
         this.updateCursor();
@@ -1119,15 +1240,21 @@ export class ThreeViewport implements Viewport {
 
   private updateBrush(): void {
     const painting = this.stroke !== null && !this.strokeFinished;
-    this.brush.setVisible(this.tool === "comment" && this.pointer.inside && (this.overModel || painting));
-    this.brush.setPainting(painting);
+    const shown = painting ? this.strokePane : this.pointer.pane;
+    for (const pane of this.panes) {
+      const here = pane === shown;
+      pane.brush.setVisible(here && this.tool === "comment" && (this.overModel || painting));
+      pane.brush.setPainting(here && painting);
+    }
   }
 
   private updateCursor(): void {
-    this.canvas.style.cursor = this.tool === "comment" && this.overModel ? "crosshair" : "";
+    for (const pane of this.panes) {
+      pane.setCursor(this.tool === "comment" && this.overModel && pane === this.pointer.pane ? "crosshair" : "");
+    }
   }
 
-  private beginStroke(mode: StrokeMode, x: number, y: number): void {
+  private beginStroke(pane: Pane, mode: StrokeMode, x: number, y: number): void {
     const selected = this.overlays.find((entry) => entry.overlay.selected && entry.resolved?.kind === "region");
     const base =
       selected?.resolved?.kind === "region"
@@ -1135,27 +1262,30 @@ export class ThreeViewport implements Viewport {
         : null;
     if (mode === "erase" && !base) return;
     this.stroke = new PaintStroke(mode, base);
+    this.strokePane = pane;
     this.strokeFinished = false;
-    this.stroke.addPoint(x, y, this.brush.size);
+    this.stroke.addPoint(x, y, pane.brush.size);
     this.updateBrush();
     this.requestRender();
   }
 
   private processStroke(): void {
     const stroke = this.stroke;
+    const pane = this.strokePane;
     const model = this.model;
-    if (!stroke || !model) return;
-    const camera = this.rig.view;
-    const version = this.viewVersion();
+    if (!stroke || !pane || !model) return;
+    const camera = pane.rig.view;
+    camera.updateMatrixWorld();
+    const version = pane.version();
     const changed = stroke.process({
       model,
-      projector: new Projector(camera, this.width, this.height),
+      projector: new Projector(camera, pane.rect.width, pane.rect.height),
       eye: cameraEye(camera),
-      radius: this.brush.size,
+      radius: pane.brush.size,
       modelSize: extentOf(model.scene.bounds).size,
       read: (x, y, width, height) => {
-        this.idPass.render(this.stage.scene, camera, version);
-        return this.idPass.read(x, y, width, height);
+        pane.idPass.render(this.stage.scene, camera, version);
+        return pane.idPass.read(x, y, width, height);
       },
     });
     if (changed) this.tintDirty = true;
@@ -1166,7 +1296,6 @@ export class ThreeViewport implements Viewport {
     if (!stroke || this.strokeFinished) return;
     if (stroke.hasPending) {
       this.ensurePose();
-      this.rig.view.updateMatrixWorld();
       this.processStroke();
     }
     this.strokeFinished = true;
@@ -1198,9 +1327,11 @@ export class ThreeViewport implements Viewport {
   private onContextRestored(): void {
     this.contextLost = false;
     this.stage.rebuildEnvironment(this.renderer);
-    this.idPass.invalidate();
-    this.viewStamp++;
-    this.visibilityVersion = -1;
+    for (const pane of this.panes) {
+      pane.idPass.invalidate();
+      pane.touch();
+      pane.visibilityVersion = -1;
+    }
     this.tintDirty = true;
     this.lastTick = 0;
     this.requestRender();
@@ -1214,15 +1345,13 @@ export class ThreeViewport implements Viewport {
     this.resizeObserver.disconnect();
     this.stopPixelRatioWatch();
     for (const detach of this.detach) detach();
-    this.rig.dispose();
+    for (const pane of this.panes) pane.dispose();
+    this.panes = [];
     this.model?.dispose();
     this.skeleton?.dispose();
     this.model = null;
     this.skeleton = null;
     this.stage.dispose();
-    this.idPass.dispose();
-    this.pins.dispose();
-    this.brush.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.root.remove();

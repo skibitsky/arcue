@@ -79,6 +79,7 @@ export const VIEW_COMMANDS = [
   "view.setLoop",
   "view.setRange",
   "view.setCamera",
+  "view.setLayout",
   "view.frame",
   "view.setDisplayMode",
   "view.setSkeleton",
@@ -511,6 +512,13 @@ export class WorkspaceStore {
     "view.setLoop": ({ assetId, loop }) => this.#require(assetId).setLoop(loop),
     "view.setRange": ({ assetId, range }) => this.#require(assetId).setRange(range),
     "view.setCamera": ({ assetId, camera, animate }) => this.#require(assetId).setCamera(camera, animate),
+    "view.setLayout": ({ assetId, layout }) => {
+      const session = this.#require(assetId);
+      if (!session.state.get().viewportReady) {
+        throw new ArcueError("unavailable", `The 3D view of asset ${assetId} is not ready.`);
+      }
+      session.setLayout(layout);
+    },
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),
     "view.setSkeleton": ({ assetId, visible }) => this.#require(assetId).setSkeleton(visible),

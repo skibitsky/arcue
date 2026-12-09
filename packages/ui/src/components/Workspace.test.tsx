@@ -352,6 +352,56 @@ describe("Workspace", () => {
     expect(document.activeElement).toBe(gizmo.getByRole("button", { name: "Orthographic" }));
   });
 
+  it("splits the view from the split view menu, and toggles four views with Ctrl+Alt+Q", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    const free = viewport()?.camera;
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Two views/ }));
+    expect(viewport()?.panes.layout).toBe("columns");
+    expect(viewport()?.getLayout().cameras[0]).toEqual(free);
+    expect(session.viewState()?.split).toMatchObject({ layout: "columns", focused: 0 });
+
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true });
+    expect(session.state.get().layout).toBe("quad");
+    expect(viewport()?.panes.focused).toBe(1);
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true, repeat: true });
+    expect(session.state.get().layout).toBe("quad");
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitemradio", { name: /^Four views/ }).getAttribute("aria-checked")).toBe("true");
+    expect(menu.getByRole("menuitemradio", { name: /^Four views/ }).textContent).toMatch(/Ctrl\+Alt\+Q|⌃⌥Q/);
+    await user.keyboard("{Escape}");
+
+    const altGr = new KeyboardEvent("keydown", { key: "@", code: "KeyQ", ctrlKey: true, altKey: true, bubbles: true });
+    Object.defineProperty(altGr, "getModifierState", { value: (key: string) => key === "AltGraph" });
+    act(() => {
+      window.dispatchEvent(altGr);
+    });
+    expect(session.state.get().layout).toBe("quad");
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true });
+    expect(session.state.get().layout).toBe("single");
+    expect(session.viewState()?.split).toBeUndefined();
+  });
+
+  it("turns the focused pane with the numpad keys and shows its side in the view menu", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    act(() => session.setLayout("quad"));
+    const shown = viewport();
+    if (!shown) throw new Error("No view.");
+    act(() => shown.focusPane(0));
+    fireEvent.keyDown(window, { key: "1", code: "Numpad1" });
+    expect(session.viewState()?.split?.focused).toBe(0);
+    expect(session.viewSide()).toBe("front");
+    await user.click(screen.getByRole("button", { name: "View from" }));
+    expect(
+      within(screen.getByRole("menu"))
+        .getByRole("menuitemradio", { name: /^Front/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
   it("leaves the undo and redo keys to the host's menu when the host turns history keys off", async () => {
     const { client, store } = setup();
     render(<Workspace store={store} createViewport={() => new TestViewport()} now={() => NOW} historyKeys={false} />);

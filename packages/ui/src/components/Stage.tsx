@@ -155,7 +155,7 @@ export function ViewportHost({
     if (!container) return;
     const viewport = factoryRef.current({ container });
     viewport.setActive(activeRef.current);
-    const detach = session.attachViewport(viewport, container);
+    const detach = session.attachViewport(viewport);
     return () => {
       detach();
       viewport.dispose();
