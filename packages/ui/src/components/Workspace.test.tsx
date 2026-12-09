@@ -189,9 +189,32 @@ describe("Workspace", () => {
     expect(viewport()?.camera.projection).toBeUndefined();
     fireEvent.keyDown(window, { key: "1", code: "Digit1" });
     expect(direction()).toEqual([0, 0, 1]);
-    fireEvent.keyDown(window, { key: "!", code: "Digit1", shiftKey: true });
+    fireEvent.keyDown(window, { key: "#", code: "Digit3", shiftKey: true });
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", repeat: true });
     fireEvent.keyDown(window, { key: "5", code: "Digit5", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "5", code: "Digit5", repeat: true });
+    expect(direction()).toEqual([0, 0, 1]);
     expect(viewport()?.camera.projection).toBe("orthographic");
+  });
+
+  it("leaves digits typed with AltGr, as brackets on some layouts, to the brush size", async () => {
+    const { session, viewport } = await renderStone();
+    const before = viewport()?.camera;
+    const altGr = new KeyboardEvent("keydown", { key: "]", code: "Digit9", bubbles: true, cancelable: true });
+    Object.defineProperty(altGr, "getModifierState", { value: (key: string) => key === "AltGraph" });
+    act(() => {
+      window.dispatchEvent(altGr);
+    });
+    expect(viewport()?.camera).toEqual(before);
+    expect(session.state.get().brushSize).toBe(26);
+  });
+
+  it("ignores the view keys while typing", async () => {
+    const { viewport } = await renderStone();
+    const before = viewport()?.camera;
+    const field = screen.getByRole("textbox", { name: "Comment without a pin" });
+    fireEvent.keyDown(field, { key: "1", code: "Digit1" });
+    expect(viewport()?.camera).toEqual(before);
   });
 
   it("looks from a side and switches orthographic from the view menu", async () => {

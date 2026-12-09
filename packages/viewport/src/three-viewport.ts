@@ -454,7 +454,7 @@ export class ThreeViewport implements Viewport {
   }
 
   getCamera(): CameraAnchor {
-    return this.rig.getAnchor();
+    return this.rig.destination();
   }
 
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void {
@@ -610,7 +610,7 @@ export class ThreeViewport implements Viewport {
 
   computeContext(anchor: SpatialAnchor | null, time: TimeSelection): ComputedContext {
     const model = this.model;
-    const camera = this.rig.getAnchor();
+    const camera = this.rig.destination();
     const label = viewLabel(camera.position, camera.target, camera.projection);
     if (!model) throw new ArcueError("unavailable", "No scene is shown.");
     const at = resolveTimeSelection(model.scene.clips, time);

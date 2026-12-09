@@ -765,22 +765,25 @@ export class AssetSession {
 
   /** Looks at the camera's target from a side of the model, orthographic, as Blender's numpad views do. */
   viewFrom(side: ViewSide): void {
-    this.#turnCamera((camera) => sideCamera(camera, side), true);
+    this.#turnCamera((camera) => sideCamera(camera, side));
   }
 
   /** Looks from the opposite side, or from half a turn around the model when the camera is between sides. */
   viewOpposite(): void {
-    this.#turnCamera(oppositeCamera, true);
+    this.#turnCamera(oppositeCamera);
   }
 
+  /** Switches at once, or as an animation on its way arrives. */
   toggleOrthographic(): void {
-    this.#turnCamera(toggleProjection, false);
+    this.#turnCamera(toggleProjection);
   }
 
-  #turnCamera(turn: (camera: CameraAnchor) => CameraAnchor, animate: boolean): void {
+  /** Turns the camera from where it is heading, so a key pressed while it animates acts on where it ends. */
+  #turnCamera(turn: (camera: CameraAnchor) => CameraAnchor): void {
     const viewport = this.#viewport;
     if (!viewport || !this.state.get().viewportReady) return;
-    viewport.setCamera(turn(viewport.getCamera()), { animate });
+    viewport.setCamera(turn(viewport.getCamera()), { animate: true });
+    this.#scheduleReport();
   }
 
   /** The side the camera looks from, or null between sides. */

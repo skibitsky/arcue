@@ -127,6 +127,7 @@ export interface Viewport {
   setTool(tool: ToolId): void;
   /** Brush radius in CSS pixels. */
   setBrushSize(radius: number): void;
+  /** The camera, or where it is animating to. */
   getCamera(): CameraAnchor;
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void;
   /** Fits the posed model, or the given target, keeping the view direction. */
@@ -145,7 +146,7 @@ export interface Viewport {
   screenPosition(anchor: SpatialAnchor): ScreenPosition | null;
   on<Name extends ViewportEventName>(name: Name, listener: (payload: ViewportEvents[Name]) => void): () => void;
   /**
-   * Bones, positions and joints for a target at a time, and a view label for the current camera.
+   * Bones, positions and joints for a target at a time, and a view label for the camera `getCamera` gives.
    * A range is evaluated at its start frame.
    */
   computeContext(anchor: SpatialAnchor | null, time: TimeSelection): ComputedContext;

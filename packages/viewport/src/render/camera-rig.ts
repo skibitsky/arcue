@@ -17,6 +17,8 @@ interface Tween {
   fromFov: number;
   toFov: number;
   toOrthographic: boolean;
+  /** Where the animation ends. */
+  anchor: CameraAnchor;
   start: number;
 }
 
@@ -38,7 +40,6 @@ export class CameraRig {
   readonly controls: OrbitControls;
   private readonly ortho = new OrthographicCamera();
   private orthographic = false;
-  private orthoRevision = -1;
   /** Where the camera looked from when an orbit began on a side view seen orthographically. */
   private orbitStart: Vector3 | null = null;
   private dragging = false;
@@ -217,7 +218,6 @@ export class CameraRig {
 
   setModelSize(size: number): void {
     this.modelSize = Math.max(size, 0.01);
-    this.orthoRevision = -1;
     this.controls.minDistance = this.modelSize * 0.02;
     this.controls.maxDistance = this.modelSize * 40;
     this.updateClipping();
@@ -229,15 +229,12 @@ export class CameraRig {
    */
   get view(): ViewCamera {
     if (!this.orthographic) return this.camera;
-    if (this.orthoRevision !== this.changes) {
-      this.orthoRevision = this.changes;
-      const distance = this.camera.position.distanceTo(this.controls.target);
-      this.ortho.position.copy(this.camera.position);
-      this.ortho.quaternion.copy(this.camera.quaternion);
-      this.ortho.up.copy(this.camera.up);
-      matchOrthographic(this.ortho, this.camera.fov, this.camera.aspect, distance, this.modelSize);
-      this.ortho.updateMatrixWorld();
-    }
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    this.ortho.position.copy(this.camera.position);
+    this.ortho.quaternion.copy(this.camera.quaternion);
+    this.ortho.up.copy(this.camera.up);
+    matchOrthographic(this.ortho, this.camera.fov, this.camera.aspect, distance, this.modelSize);
+    this.ortho.updateMatrixWorld();
     return this.ortho;
   }
 
@@ -254,14 +251,23 @@ export class CameraRig {
     };
   }
 
-  /** An animation to an orthographic view turns orthographic as it arrives; one away from it, as it leaves. */
+  /** Where the camera animates to, or where it is when it doesn't animate. */
+  destination(): CameraAnchor {
+    return this.tween ? structuredClone(this.tween.anchor) : this.getAnchor();
+  }
+
+  /**
+   * Moves the camera, ending any drift left from an orbit. An animation to an orthographic view turns orthographic as
+   * it arrives; one away from it, as it leaves. One that would not move the camera switches its projection at once.
+   */
   setAnchor(anchor: CameraAnchor, animate: boolean): void {
+    this.orbitStart = null;
+    this.stopDrift();
     const up = new Vector3(...anchor.up);
     if (up.lengthSq() > 0) this.camera.up.copy(up.normalize());
     const orthographic = anchor.projection === "orthographic";
-    this.orbitStart = null;
     this.changes++;
-    if (!animate) {
+    if (!animate || this.isAt(anchor)) {
       this.tween = null;
       this.orthographic = orthographic;
       this.apply(new Vector3(...anchor.position), new Vector3(...anchor.target), anchor.fov);
@@ -282,13 +288,43 @@ export class CameraRig {
       fromFov: this.camera.fov,
       toFov: anchor.fov,
       toOrthographic: orthographic,
+      anchor: {
+        position: [...anchor.position],
+        target: [...anchor.target],
+        up: [this.camera.up.x, this.camera.up.y, this.camera.up.z],
+        fov: anchor.fov,
+        ...(orthographic ? { projection: "orthographic" as const } : {}),
+      },
       start: performance.now(),
     };
     this.onChange();
   }
 
+  /** Whether the camera already sits at the anchor's position and target, with its field of view. */
+  private isAt(anchor: CameraAnchor): boolean {
+    const target = new Vector3(...anchor.target);
+    const tolerance = 1e-9 * Math.max(1, target.distanceTo(new Vector3(...anchor.position)));
+    return (
+      this.tween === null &&
+      this.camera.position.distanceTo(new Vector3(...anchor.position)) <= tolerance &&
+      this.controls.target.distanceTo(target) <= tolerance &&
+      Math.abs(this.camera.fov - anchor.fov) <= 1e-9
+    );
+  }
+
+  /** Applies at once what is left of an orbit's or pan's damping, so it does not carry the camera on afterwards. */
+  private stopDrift(): void {
+    if (!this.controls.enableDamping) return;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+  }
+
   frameSphere(center: Vec3, radius: number, animate: boolean): void {
-    const direction = this.camera.position.clone().sub(this.controls.target);
+    const destination = this.tween?.anchor;
+    const direction = destination
+      ? new Vector3(...destination.position).sub(new Vector3(...destination.target))
+      : this.camera.position.clone().sub(this.controls.target);
     if (direction.lengthSq() === 0) direction.copy(INITIAL_DIRECTION);
     direction.normalize();
     this.setAnchor(this.fitAnchor(center, radius, direction), animate);
@@ -299,7 +335,8 @@ export class CameraRig {
   }
 
   private fitAnchor(center: Vec3, radius: number, direction: Vector3): CameraAnchor {
-    const vertical = MathUtils.degToRad(this.camera.fov) / 2;
+    const fov = this.tween?.anchor.fov ?? this.camera.fov;
+    const vertical = MathUtils.degToRad(fov) / 2;
     const horizontal = Math.atan(Math.tan(vertical) * this.camera.aspect);
     const distance = (Math.max(radius, 1e-4) / Math.sin(Math.min(vertical, horizontal))) * 1.04;
     const position = new Vector3(...center).addScaledVector(direction, distance);
@@ -309,7 +346,7 @@ export class CameraRig {
       position: [position.x, position.y, position.z],
       target: center,
       up: [u.x, u.y, u.z],
-      fov: this.camera.fov,
+      fov,
       ...(orthographic ? { projection: "orthographic" as const } : {}),
     };
   }

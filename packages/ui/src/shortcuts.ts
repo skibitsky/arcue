@@ -26,17 +26,19 @@ function historyKey(event: KeyboardEvent): "undo" | "redo" | null {
 
 /**
  * The numpad's view keys, also on the digit row for keyboards without one: 1, 3 and 7 look from the front, right and
- * top, with Ctrl from the opposite side, 9 looks from the other side, and 5 switches orthographic.
+ * top, with Ctrl from the opposite side, 9 looks from the other side, and 5 switches orthographic. A held key acts
+ * once. AltGr is left alone, since some layouts type brackets with AltGr and a digit.
  */
 function viewKey(event: KeyboardEvent, session: AssetSession): boolean {
-  if (event.altKey || event.metaKey || event.shiftKey) return false;
+  if (event.altKey || event.metaKey || event.shiftKey || event.getModifierState("AltGraph")) return false;
   const digit = /^(?:Digit|Numpad)([13579])$/.exec(event.code)?.[1];
   if (digit === undefined) return false;
   const sides = SIDE_KEYS[digit];
   if (event.ctrlKey && !sides) return false;
+  if (event.repeat) return true;
   if (sides) session.viewFrom(sides[event.ctrlKey ? 1 : 0]);
   else if (digit === "9") session.viewOpposite();
-  else if (!event.repeat) session.toggleOrthographic();
+  else session.toggleOrthographic();
   return true;
 }
 

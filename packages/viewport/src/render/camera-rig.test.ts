@@ -84,6 +84,38 @@ describe("CameraRig projections", () => {
     expect(rig.view).toBeInstanceOf(PerspectiveCamera);
   });
 
+  it("reports where an animation is heading, and switches projection there for a call made on the way", () => {
+    const rig = makeRig();
+    const between: CameraAnchor = { ...front, position: [3, 2, 4], projection: "perspective" };
+    rig.setAnchor(between, false);
+    rig.setAnchor(front, true);
+    rig.step(performance.now() + 100);
+    expect(rig.destination()).toEqual(front);
+    expect(rig.getAnchor().position).not.toEqual(front.position);
+
+    const perspectiveFront = { ...front, projection: "perspective" as const };
+    rig.setAnchor(perspectiveFront, true);
+    expect(rig.destination()).toEqual({ ...front, projection: undefined, up: [0, 1, 0] });
+    rig.step(performance.now() + 1000);
+    expect(rig.view).toBe(rig.camera);
+    expect(rig.getAnchor().position.map((value) => Math.round(value * 1e6) / 1e6)).toEqual(front.position);
+  });
+
+  it("switches projection at once when an animation would not move the camera", () => {
+    const rig = makeRig();
+    rig.setAnchor({ ...front, projection: "perspective" }, false);
+    rig.setAnchor(front, true);
+    expect(rig.view).toBeInstanceOf(OrthographicCamera);
+    expect(rig.animating).toBe(false);
+  });
+
+  it("follows camera moves too small for the controls to announce", () => {
+    const rig = makeRig();
+    rig.setAnchor(front, false);
+    rig.camera.position.x += 0.0009;
+    expect(rig.view.position.x).toBe(rig.camera.position.x);
+  });
+
   it("returns a side view seen orthographically to perspective when an orbit turns it, but not when it pans", () => {
     const rig = makeRig();
     rig.setAnchor(front, false);

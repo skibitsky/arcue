@@ -7,7 +7,8 @@ export type ViewCamera = PerspectiveCamera | OrthographicCamera;
 
 /**
  * Fits an orthographic camera to what a perspective camera with this field of view shows at `distance`, its target's
- * distance. Its depth range reaches as far behind it as in front, so moving it close never cuts the model.
+ * distance, or at the model's size for a camera on its target. Its depth range reaches as far behind it as in front,
+ * so moving it close never cuts the model.
  */
 export function matchOrthographic(
   camera: OrthographicCamera,
@@ -16,7 +17,7 @@ export function matchOrthographic(
   distance: number,
   modelSize: number,
 ): void {
-  const half = Math.max(distance, 1e-6) * Math.tan(MathUtils.degToRad(fov) / 2);
+  const half = (distance > 0 ? distance : Math.max(modelSize, 1e-3)) * Math.tan(MathUtils.degToRad(fov) / 2);
   const depth = (distance + modelSize * 4) * 6;
   camera.top = half;
   camera.bottom = -half;
