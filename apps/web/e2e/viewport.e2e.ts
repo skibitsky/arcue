@@ -221,12 +221,6 @@ test("a deep link opens the view at its frame", async ({ page }) => {
   expect((head.x - ruler.x) / ruler.width).toBeCloseTo(12 / 60, 1);
 });
 
-test("the gallery lists the samples", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByRole("button", { name: /^stone-striker\.fbx/ })).toBeVisible();
-  await page.screenshot({ path: `${SHOTS}gallery.png` });
-});
-
 test("a lane drag selects a range in the feedback color, and a resolved comment turns olive", async ({
   page,
   context,

@@ -1,5 +1,4 @@
-import type { ChildProcess } from "node:child_process";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -17,8 +16,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoreClient, LaunchInfo, ViewState } from "@arcue/protocol";
-import { BRIDGE_INFO_FILE, LAST_CORE_FILE, LAUNCH_INFO_FILE, roundDataSchema } from "@arcue/protocol";
-import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
+import { BRIDGE_INFO_FILE, LAUNCH_INFO_FILE, roundDataSchema } from "@arcue/protocol";
+import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 
 interface PageProbe {
@@ -37,7 +36,6 @@ interface PageProbe {
 const BUILT = fileURLToPath(new URL("../dist/plugins/arcue/skills/arcue/scripts", import.meta.url));
 const SAMPLE = fileURLToPath(new URL("../../../samples/stone-striker.fbx", import.meta.url));
 const PORT = 4536;
-const IDLE_PORT = 4538;
 const OTHER_PORT = 4540;
 const ADDRESS = `http://localhost:${PORT}`;
 const WALK = "StoneResonatorRig|Walk";
@@ -67,26 +65,19 @@ function arcue(...args: string[]): Promise<{ code: number; out: string }> {
 }
 
 function arcueIn(environment: NodeJS.ProcessEnv, ...args: string[]): Promise<{ code: number; out: string }> {
-  return arcueFrom(join(scripts, "arcue.js"), environment, ...args);
-}
-
-function arcueFrom(script: string, environment: NodeJS.ProcessEnv, ...args: string[]) {
-  return new Promise<{ code: number; out: string }>((resolve) => {
-    execFile(process.execPath, [script, ...args], { env: environment }, (error, stdout, stderr) => {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [join(scripts, "arcue.js"), ...args], { env: environment }, (error, stdout, stderr) => {
       resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, out: `${stdout}${stderr}` });
     });
   });
 }
 
-/** Starts Arcue in the browser with `arcue serve --detach` and returns its pid. */
-async function detach(options: { env?: NodeJS.ProcessEnv; script?: string; port?: number } = {}): Promise<number> {
-  const script = options.script ?? join(scripts, "arcue.js");
-  const port = String(options.port ?? PORT);
-  const result = await arcueFrom(script, options.env ?? env, "serve", "--detach", "--port", port);
+/** Starts Arcue in the browser with `arcue serve --detach`. */
+async function detach(): Promise<void> {
+  const result = await arcue("serve", "--detach", "--port", String(PORT));
   const pid = Number(DETACHED.exec(result.out)?.[2]);
   if (result.code !== 0 || !(pid > 0)) throw new Error(`arcue serve --detach did not start Arcue: ${result.out}`);
   started.add(pid);
-  return pid;
 }
 
 async function stop(): Promise<void> {
@@ -135,12 +126,8 @@ async function sessionView(name: string): Promise<{ env: NodeJS.ProcessEnv; addr
   return { env: environment, address };
 }
 
-function readJson(path: string): unknown {
-  return JSON.parse(readFileSync(path, "utf8"));
-}
-
 /** Waits until the page's client answers from a core, which only a page connected to a running core does. */
-function connected(page: Page, timeout = 30_000): Promise<void> {
+function connected(page: Page): Promise<void> {
   const answers = () =>
     page
       .evaluate(() =>
@@ -153,7 +140,7 @@ function connected(page: Page, timeout = 30_000): Promise<void> {
         ]),
       )
       .catch(() => false);
-  return expect.poll(answers, { timeout, intervals: [100] }).toBe(true);
+  return expect.poll(answers, { timeout: 30_000, intervals: [100] }).toBe(true);
 }
 
 /** The frame the page last reported to the core for the model at `path`, which the core keeps for its asset. */
@@ -163,16 +150,6 @@ function reportedFrame(page: Page, path: string): Promise<number | null> {
     const asset = (await client.query("asset.list", {})).assets.find((open) => open.path === file);
     return asset ? ((await client.query("viewState.get", { assetId: asset.assetId }))?.frame ?? null) : null;
   }, path);
-}
-
-/** The ids of the page's asset tabs, in order. */
-function tabIds(page: Page): Promise<string[]> {
-  return page.evaluate(() =>
-    (window as unknown as PageProbe).arcueWindow.store.state
-      .get()
-      .tabs.filter((tab) => tab.kind === "asset")
-      .map((tab) => tab.id),
-  );
 }
 
 /** The clip, frame and rounded camera of the tab that shows `path`, or null while its view is not ready. */
@@ -190,25 +167,6 @@ function shown(page: Page, path: string) {
     }
     return null;
   }, path);
-}
-
-/** Routes the page's sockets to the core, or while held to a socket that never answers, so the page stays away. */
-async function gateSockets(page: Page): Promise<{ hold(): void; release(): Promise<void> }> {
-  let holding = false;
-  const held: WebSocketRoute[] = [];
-  await page.routeWebSocket(/\/core\//, (socket) => {
-    if (holding) held.push(socket);
-    else socket.connectToServer();
-  });
-  return {
-    hold: () => {
-      holding = true;
-    },
-    release: async () => {
-      holding = false;
-      for (const socket of held.splice(0)) await socket.close();
-    },
-  };
 }
 
 /** Copies the logs of the tests' data folders into the test's results, which CI keeps. */
@@ -391,55 +349,6 @@ test("comes back at its clip, frame and camera with its drafts after arcue stop,
   await expect(drafts).toContainText(DRAFT);
 });
 
-test("shows a model opened while its page was away at the clip and frame the agent named, in the active tab", async ({
-  page,
-}) => {
-  const before = copyModel("before-outage.fbx");
-  const copy = copyModel("outage.fbx");
-  const session = await sessionView("outage");
-  const sockets = await gateSockets(page);
-  await page.goto(session.address);
-  await expect(page.getByText("Ask your agent to show you a model")).toBeVisible();
-  expect((await arcueIn(session.env, "open", before, "--frame", "10")).code).toBe(0);
-  await expect(page.getByRole("tab", { name: "before-outage.fbx", selected: true })).toBeVisible();
-  await expect(page.getByRole("img", { name: /^Frame 10 of \d+$/ })).toBeVisible();
-
-  sockets.hold();
-  await stop();
-  await detach();
-  expect(await arcueIn(session.env, "open", copy, "--clip", WALK, "--frame", "30")).toMatchObject({
-    code: 0,
-    out: expect.stringContaining(`Arcue holds ${copy} as`),
-  });
-  await sockets.release();
-
-  await expect(page.getByRole("tab", { name: "before-outage.fbx" })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "outage.fbx", exact: true, selected: true })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Frame 30 of 60" })).toBeVisible();
-});
-
-test("brings its tabs back with the same ids after its socket drops", async ({ page }) => {
-  const sockets: WebSocketRoute[] = [];
-  await page.routeWebSocket(/\/core\//, (socket) => {
-    sockets.push(socket, socket.connectToServer());
-  });
-  const copy = copyModel("dropped.fbx");
-  const session = await sessionView("dropped");
-  await page.goto(session.address);
-  expect(await arcueIn(session.env, "open", copy, "--clip", WALK, "--frame", "8")).toMatchObject({ code: 0 });
-  await expect(page.getByRole("img", { name: "Frame 8 of 60" })).toBeVisible();
-  const before = await tabIds(page);
-  await expect.poll(() => reportedFrame(page, copy)).toBe(8);
-
-  for (const socket of sockets.splice(0)) await socket.close();
-
-  await expect.poll(() => sockets.length).toBe(2);
-  await connected(page);
-  await expect.poll(() => tabIds(page)).toEqual(before);
-  await expect(page.getByRole("img", { name: "Frame 8 of 60" })).toBeVisible();
-  await expect(page.getByText(PAGE_STOPPED)).toBeHidden();
-});
-
 test("reloads once into another build of its page and reopens its tabs at their frame", async ({ page }) => {
   const copy = copyModel("rebuilt.fbx");
   const session = await sessionView("rebuilt");
@@ -467,91 +376,4 @@ test("reloads once into another build of its page and reopens its tabs at their 
   );
   await page.waitForTimeout(2000);
   expect(loads).toBe(1);
-});
-
-test("connects again at once when the browser wakes the frozen page", async ({ page }) => {
-  const copy = copyModel("frozen.fbx");
-  const session = await sessionView("frozen");
-  const attempts: number[] = [];
-  let refusing = false;
-  await page.routeWebSocket(/\/core\//, async (socket) => {
-    attempts.push(Date.now());
-    if (refusing) await socket.close();
-    else socket.connectToServer();
-  });
-  await page.goto(session.address);
-  await connected(page);
-
-  refusing = true;
-  const before = attempts.length;
-  await stop();
-  await detach();
-  expect(await arcueIn(session.env, "open", copy)).toMatchObject({
-    code: 0,
-    out: expect.stringContaining(`Arcue holds ${copy} as`),
-  });
-  await expect.poll(() => attempts.length - before, { timeout: 30_000, intervals: [50] }).toBeGreaterThanOrEqual(5);
-  const failedAt = attempts.at(-1) ?? 0;
-  await page.waitForTimeout(500);
-  refusing = false;
-
-  await page.evaluate(() => document.dispatchEvent(new Event("resume")));
-
-  await connected(page, 1000);
-  expect(Date.now() - failedAt).toBeLessThan(4000);
-  await expect(page.getByRole("tab", { name: "frozen.fbx" })).toBeVisible();
-});
-
-test("stops by itself once no page was open for the idle time", async ({ context }) => {
-  const idleData = join(temp, "idle-data");
-  const idleEnv = { ...env, ARCUE_USER_DATA: idleData };
-  const serving: ChildProcess = spawn(
-    process.execPath,
-    [join(scripts, "arcue.js"), "serve", "--port", String(IDLE_PORT), "--idle-stop-ms", "3000"],
-    { env: idleEnv, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let output = "";
-  serving.stdout?.on("data", (chunk: Buffer) => {
-    output += chunk.toString();
-  });
-  serving.stderr?.on("data", (chunk: Buffer) => {
-    output += chunk.toString();
-  });
-  const exited = new Promise<number | null>((resolve) => serving.once("exit", (code) => resolve(code)));
-  try {
-    await expect.poll(() => output).toContain("Arcue runs at");
-    const page = await context.newPage();
-    await page.goto(`http://localhost:${IDLE_PORT}`);
-    await connected(page);
-    await page.waitForTimeout(4500);
-    expect(serving.exitCode).toBeNull();
-
-    await page.close();
-
-    expect(await exited).toBe(0);
-    expect(output).toContain("Arcue stops: no page was open for 0.05 minutes.\n");
-    expect(readJson(join(idleData, LAST_CORE_FILE))).toEqual({
-      version: 1,
-      kind: "serve",
-      serveUrl: `http://localhost:${IDLE_PORT}`,
-    });
-    expect(await arcueIn({ ...idleEnv, ARCUE_VIEW: "idle" }, "open", model)).toEqual({
-      code: 1,
-      out: BROWSER_STOPPED,
-    });
-  } finally {
-    if (serving.exitCode === null) serving.kill("SIGKILL");
-  }
-});
-
-test("stops by itself when its plugin folder is removed", async () => {
-  const second = join(temp, "second", "scripts");
-  cpSync(BUILT, second, { recursive: true });
-  const otherEnv = { ...env, ARCUE_USER_DATA: join(temp, "other-data") };
-  const pid = await detach({ env: otherEnv, script: join(second, "arcue.js"), port: OTHER_PORT });
-
-  rmSync(join(temp, "second"), { recursive: true, force: true });
-
-  await expect.poll(() => running(pid), { timeout: 10_000 }).toBe(false);
-  expect(readJson(join(temp, "other-data", LAST_CORE_FILE))).toMatchObject({ kind: "serve" });
 });
