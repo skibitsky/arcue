@@ -263,7 +263,10 @@ export class ThreeViewport implements Viewport {
 
   private updateLabels(): void {
     const split = this.panes.length > 1;
-    for (const [index, pane] of this.panes.entries()) pane.showLabel(split, index === this.focused);
+    for (const [index, pane] of this.panes.entries()) {
+      pane.showLabel(split, index === this.focused);
+      pane.pins.setFocusable(!split || index === this.focused);
+    }
   }
 
   setLayout(layout: ViewLayout, options?: { cameras?: readonly CameraAnchor[]; focused?: number }): void {
@@ -287,7 +290,7 @@ export class ThreeViewport implements Viewport {
       }
       return this.createPane(layout === "columns" ? second : side);
     });
-    for (const pane of this.panes) this.root.append(pane.element);
+    for (const pane of this.panes.slice(0, free)) kept.element.before(pane.element);
     this.layout = layout;
     this.focused = -1;
     this.layoutPanes();
@@ -1056,6 +1059,7 @@ export class ThreeViewport implements Viewport {
   private onPointerDown(event: PointerEvent): void {
     const pane = this.paneOf(event.target);
     if (!pane) return;
+    if (this.gesture?.pointerId === event.pointerId) this.cancelGesture();
     if (this.gesture) {
       if (this.panes.some((candidate) => candidate.surface === event.target)) this.cancelGesture();
       return;

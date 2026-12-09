@@ -2,6 +2,15 @@ import type { CameraAnchor } from "@arcue/scene";
 import { describe, expect, it } from "vitest";
 import { flush, openStone, POINT, TestViewport } from "../test-helpers";
 
+const LEFT_ABOVE: CameraAnchor = { position: [-4, 4, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
+const RIGHT_BELOW: CameraAnchor = { position: [4, -2, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
+
+function direction(camera: CameraAnchor): number[] {
+  const offset = camera.position.map((value, axis) => value - (camera.target[axis] ?? 0));
+  const length = Math.hypot(...offset);
+  return offset.map((value) => Number((value / length).toFixed(6)));
+}
+
 const FRONT: CameraAnchor = {
   position: [0, 1, 6],
   target: [0, 1, 0],
@@ -69,6 +78,33 @@ describe("split view", () => {
     await flush();
     expect(shown.getLayout()).toMatchObject({ layout: "columns", focused: 1 });
     expect(shown.getCamera()).toEqual(FRONT);
+  });
+
+  it("focuses the pane a command names, in a new layout or the one shown", async () => {
+    const { client, session, viewport, assetId } = await openStone();
+    await client.execute("view.setLayout", { assetId, layout: "quad", focused: 2 });
+    expect(viewport.getLayout()).toMatchObject({ layout: "quad", focused: 2 });
+    await client.execute("view.setLayout", { assetId, layout: "quad", focused: 0 });
+    expect(viewport.getLayout()).toMatchObject({ layout: "quad", focused: 0 });
+    await expect(client.execute("view.setLayout", { assetId, layout: "columns", focused: 2 })).rejects.toMatchObject({
+      code: "invalid-input",
+    });
+    expect(session.state.get().layout).toBe("quad");
+  });
+
+  it("goes back to the free view each pane last had", async () => {
+    const { session, viewport } = await openStone();
+    session.setLayout("columns");
+    session.setCamera(LEFT_ABOVE, false);
+    session.viewFrom("front");
+    viewport.focusPane(1);
+    session.setCamera(RIGHT_BELOW, false);
+    session.viewFrom("top");
+    session.viewFree();
+    expect(direction(viewport.getCamera())).toEqual(direction(RIGHT_BELOW));
+    viewport.focusPane(0);
+    session.viewFree();
+    expect(direction(viewport.getCamera())).toEqual(direction(LEFT_ABOVE));
   });
 
   it("refuses a layout before the view shows the model", async () => {

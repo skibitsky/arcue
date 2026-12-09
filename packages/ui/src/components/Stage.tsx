@@ -190,7 +190,7 @@ function PaneGizmos({ session }: { session: AssetSession }) {
   useSelect(session.camera, (camera) => camera.focuses);
   const overlays = ready ? (session.viewport?.paneOverlays() ?? []) : [];
   return overlays.map((overlay, pane) =>
-    createPortal(<ViewGizmo session={session} pane={pane} split={overlays.length > 1} />, overlay, overlayKey(overlay)),
+    createPortal(<ViewGizmo session={session} pane={pane} panes={overlays.length} />, overlay, overlayKey(overlay)),
   );
 }
 

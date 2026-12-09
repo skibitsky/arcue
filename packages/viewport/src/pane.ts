@@ -45,7 +45,7 @@ const SIDE_NAMES: Record<ViewSide, string> = {
 };
 
 /** A side's name as Blender gives it: "Right" looks from +X. */
-export function viewSideName(side: ViewSide): string {
+function viewSideName(side: ViewSide): string {
   return SIDE_NAMES[side];
 }
 

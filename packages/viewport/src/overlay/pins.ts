@@ -18,6 +18,7 @@ export class PinLayer {
   private readonly layer: HTMLElement;
   private readonly onClick: (id: string) => void;
   private readonly onHover: (id: string | null) => void;
+  private focusable = true;
 
   constructor(layer: HTMLElement, onClick: (id: string) => void, onHover: (id: string | null) => void) {
     this.layer = layer;
@@ -58,6 +59,12 @@ export class PinLayer {
     pin.button.classList.toggle("is-hidden-surface", !placement.surfaceVisible);
   }
 
+  /** Takes the pins out of the tab order, as in a split view's other panes, where the same pins show. */
+  setFocusable(focusable: boolean): void {
+    this.focusable = focusable;
+    for (const pin of this.pins.values()) pin.button.tabIndex = focusable ? 0 : -1;
+  }
+
   setHovered(id: string | null): void {
     for (const [pinId, pin] of this.pins) pin.button.classList.toggle("is-hovered", pinId === id);
   }
@@ -66,6 +73,7 @@ export class PinLayer {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "arcue-vp-pin is-offscreen";
+    button.tabIndex = this.focusable ? 0 : -1;
     button.dataset.overlayId = id;
     const dot = document.createElement("span");
     dot.className = "arcue-vp-pin-dot";

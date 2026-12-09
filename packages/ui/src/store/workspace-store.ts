@@ -9,6 +9,7 @@ import type {
   FileRole,
   IncomingRequest,
   Settings,
+  ViewLayout,
   ViewState,
 } from "@arcue/protocol";
 import { ArcueError, commands, isCommandName, withTransfer } from "@arcue/protocol";
@@ -99,6 +100,7 @@ type ViewHandlers = {
 };
 
 const TOAST_MS = 3200;
+const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, quad: 4 };
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
@@ -512,12 +514,15 @@ export class WorkspaceStore {
     "view.setLoop": ({ assetId, loop }) => this.#require(assetId).setLoop(loop),
     "view.setRange": ({ assetId, range }) => this.#require(assetId).setRange(range),
     "view.setCamera": ({ assetId, camera, animate }) => this.#require(assetId).setCamera(camera, animate),
-    "view.setLayout": ({ assetId, layout }) => {
+    "view.setLayout": ({ assetId, layout, focused }) => {
       const session = this.#require(assetId);
       if (!session.state.get().viewportReady) {
         throw new ArcueError("unavailable", `The 3D view of asset ${assetId} is not ready.`);
       }
-      session.setLayout(layout);
+      if (focused !== undefined && focused >= PANE_COUNTS[layout]) {
+        throw new ArcueError("invalid-input", `The ${layout} layout has no pane ${focused}.`);
+      }
+      session.setLayout(layout, focused);
     },
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),

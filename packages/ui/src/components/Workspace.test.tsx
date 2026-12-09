@@ -400,19 +400,20 @@ describe("Workspace", () => {
     expect(after.slice(1)).toEqual(before.slice(1));
     act(() => shown.emit("cameraChange", { camera: shown.camera, pane: 0 }));
 
-    expect(screen.getAllByRole("group", { name: /^View orientation \d$/ })).toHaveLength(4);
+    expect(screen.getAllByRole("group", { name: /^View orientation, / })).toHaveLength(4);
     expect(document.querySelector(".gizmo-name")).toBeNull();
-    const center = (pane: number) =>
-      within(screen.getByRole("group", { name: `View orientation ${pane}` })).getByRole("button", {
+    const center = (place: string) =>
+      within(screen.getByRole("group", { name: `View orientation, ${place}` })).getByRole("button", {
         name: "Orthographic",
       });
-    expect([1, 2, 3, 4].map((pane) => center(pane).getAttribute("aria-pressed"))).toEqual([
+    const places = ["top left", "top right", "bottom left", "bottom right"];
+    expect(places.map((place) => center(place).getAttribute("aria-pressed"))).toEqual([
       "false",
       "false",
       "false",
       "false",
     ]);
-    const third = within(screen.getByRole("group", { name: "View orientation 3" }));
+    const third = within(screen.getByRole("group", { name: "View orientation, bottom left" }));
     fireEvent.contextMenu(third.getByRole("button", { name: "Orthographic" }));
     expect(shown.getLayout().focused).toBe(2);
     const menu = within(screen.getByRole("menu"));
@@ -422,14 +423,16 @@ describe("Workspace", () => {
     expect(session.viewSide(0)).toBe("top");
 
     await user.click(
-      within(screen.getByRole("group", { name: "View orientation 1" })).getByRole("button", { name: "Orthographic" }),
+      within(screen.getByRole("group", { name: "View orientation, top left" })).getByRole("button", {
+        name: "Orthographic",
+      }),
     );
     expect(shown.getLayout().focused).toBe(0);
     expect(session.orthographic(0)).toBe(true);
     expect(session.orthographic(2)).toBe(false);
 
-    act(() => center(4).focus());
-    expect(shown.getLayout().focused).toBe(3);
+    act(() => center("bottom right").focus());
+    expect(shown.getLayout().focused).toBe(0);
   });
 
   it("leaves the undo and redo keys to the host's menu when the host turns history keys off", async () => {

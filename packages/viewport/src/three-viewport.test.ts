@@ -636,7 +636,7 @@ describe("panes", () => {
     }
   });
 
-  it("forgets a hovered pin of a pane that goes away, and focuses a pane whose pin is pressed from the keyboard", () => {
+  it("forgets a hovered pin of a pane that goes away, and focuses a pane whose pin is pressed", () => {
     view.setOverlays([{ id: "c1", number: 1, state: "draft", anchor: surface(0), selected: false }]);
     view.setLayout("columns");
     const pinIn = (pane: number) => {
@@ -655,6 +655,40 @@ describe("panes", () => {
     expect(clicked).toEqual(["c1"]);
     view.setLayout("single");
     expect(pin("c1").classList.contains("is-hovered")).toBe(false);
+  });
+
+  it("keeps only the focused pane's pins in the tab order", () => {
+    view.setOverlays([{ id: "c1", number: 1, state: "draft", anchor: surface(0), selected: false }]);
+    const tabIndexes = () =>
+      [...container.querySelectorAll<HTMLButtonElement>("[data-overlay-id]")].map((button) => button.tabIndex);
+    expect(tabIndexes()).toEqual([0]);
+    view.setLayout("quad");
+    expect(tabIndexes()).toEqual([-1, 0, -1, -1]);
+    view.focusPane(3);
+    expect(tabIndexes()).toEqual([-1, -1, -1, 0]);
+    view.setLayout("single");
+    expect(tabIndexes()).toEqual([0]);
+  });
+
+  it("keeps keyboard focus in the pane a layout change keeps", () => {
+    const control = document.createElement("button");
+    view.paneOverlays()[0]?.append(control);
+    control.focus();
+    view.setLayout("quad");
+    expect(document.activeElement).toBe(control);
+    expect([...container.querySelectorAll(".arcue-vp-pane-host")]).toEqual(view.paneOverlays());
+    view.setLayout("columns");
+    expect(document.activeElement).toBe(control);
+    expect(view.paneOverlays()[0]).toBe(control.parentElement);
+  });
+
+  it("takes a new press of the pointer whose release it missed", () => {
+    view.setLayout("columns");
+    sendTo(0, "pointerdown", 40, 40);
+    const control = document.createElement("button");
+    view.paneOverlays()[1]?.append(control);
+    control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+    expect(view.getLayout().focused).toBe(1);
   });
 
   it("keeps the focus on the pane of a gesture while the wheel turns over another", () => {

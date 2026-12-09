@@ -30,6 +30,11 @@ const SIDES: readonly ViewSide[] = ["front", "back", "right", "left", "top", "bo
 /** The positive axes, which carry their letter and a line from the center. */
 const AXIS_LETTERS: Partial<Record<ViewSide, string>> = { right: "X", top: "Y", front: "Z" };
 
+const PANE_PLACES: Readonly<Record<number, readonly string[]>> = {
+  2: ["left", "right"],
+  4: ["top left", "top right", "bottom left", "bottom right"],
+};
+
 /** Blender's numpad key and Unreal's Alt key for a side. */
 export function sideShortcuts(side: ViewSide): string[] {
   const keys: string[] = [];
@@ -49,7 +54,9 @@ export function sideShortcuts(side: ViewSide): string[] {
  * orthographic, Shift and the center go back to the free view, and the context menu lists every view. Each acts on its
  * pane. A split view names its panes itself, so the name shows only in a single pane.
  */
-export function ViewGizmo({ session, pane, split }: { session: AssetSession; pane: number; split: boolean }) {
+export function ViewGizmo({ session, pane, panes }: { session: AssetSession; pane: number; panes: number }) {
+  const split = panes > 1;
+  const panePlace = PANE_PLACES[panes]?.[pane];
   const ready = useSelect(session.state, (state) => state.viewportReady);
   const view = useSelect(session.camera, (camera) => camera.views[pane] ?? null);
   const side = useSelect(session.camera, () => session.viewSide(pane));
@@ -77,8 +84,7 @@ export function ViewGizmo({ session, pane, split }: { session: AssetSession; pan
   return (
     <fieldset
       className="gizmo"
-      aria-label={split ? `View orientation ${pane + 1}` : "View orientation"}
-      onFocus={() => session.focusPane(pane)}
+      aria-label={panePlace ? `View orientation, ${panePlace}` : "View orientation"}
       onContextMenu={(event) => openMenu(event, false)}
       onKeyDown={(event) => {
         if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) openMenu(event, true);

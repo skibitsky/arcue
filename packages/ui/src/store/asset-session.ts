@@ -187,8 +187,8 @@ export class AssetSession {
 
   readonly #host: SessionHost;
   #viewport: Viewport | null = null;
-  /** The last camera between sides, whose direction the free view goes back to. */
-  #freeCamera: CameraAnchor | null = null;
+  /** Each pane's last camera between sides, whose direction the free view goes back to. */
+  #freeCameras: (CameraAnchor | undefined)[] = [];
   #unbindViewport: (() => void) | null = null;
   #sceneOnViewport: SceneDescription | null = null;
   #sceneShown: SceneDescription | null = null;
@@ -419,19 +419,22 @@ export class AssetSession {
         if (wasPlaying && !playing) this.#scheduleReport();
       }),
       viewport.on("cameraChange", ({ camera, pane }) => {
-        this.#rememberFree(viewport.getCamera());
+        this.#rememberFree(pane, viewport.getLayout().cameras[pane]);
         const views = [...this.camera.get().views];
         views[pane] = camera;
         this.camera.patch({ tick: this.camera.get().tick + 1, views });
         this.#scheduleReport();
       }),
       viewport.on("focusChange", () => {
-        const { tick, focuses } = this.camera.get();
-        this.camera.set({ tick: tick + 1, views: viewport.getLayout().cameras, focuses: focuses + 1 });
+        const { tick, views, focuses } = this.camera.get();
+        const { cameras } = viewport.getLayout();
+        const panesChanged = cameras.length !== views.length;
+        this.camera.set({ tick: tick + 1, views: panesChanged ? cameras : views, focuses: focuses + 1 });
         this.#scheduleReport();
       }),
     ];
     const { layout } = this.state.get();
+    this.camera.patch({ views: [] });
     if (this.#initialViewApplied && layout !== "single") viewport.setLayout(layout);
     this.#unbindViewport = () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
@@ -481,6 +484,7 @@ export class AssetSession {
     if (saved?.split) {
       viewport.setLayout(saved.split.layout, { cameras: saved.split.cameras, focused: saved.split.focused });
       this.state.patch({ layout: saved.split.layout });
+      this.#freeCameras = [];
     }
     if (saved) {
       viewport.setCamera(saved.camera, { animate: false });
@@ -638,14 +642,23 @@ export class AssetSession {
 
   /**
    * Splits the 3D view into panes with their own cameras. The focused pane's camera moves to the free pane, and the
-   * others look from the sides.
+   * others look from the sides. The free pane takes the focus, or the given one.
    */
-  setLayout(layout: ViewLayout): void {
+  setLayout(layout: ViewLayout, focused?: number): void {
     const viewport = this.#viewport;
-    if (!viewport || !this.state.get().viewportReady || this.state.get().layout === layout) return;
-    viewport.setLayout(layout);
+    if (!viewport || !this.state.get().viewportReady) return;
+    if (this.state.get().layout === layout) {
+      if (focused !== undefined) viewport.focusPane(focused);
+      return;
+    }
+    const before = viewport.getLayout().focused;
+    viewport.setLayout(layout, focused === undefined ? undefined : { focused });
+    const after = viewport.getLayout();
+    const free = this.#freeCameras[before];
+    this.#freeCameras = [];
+    if (free && focused === undefined) this.#freeCameras[after.focused] = free;
     this.state.patch({ layout });
-    this.camera.patch({ tick: this.camera.get().tick + 1, views: viewport.getLayout().cameras });
+    this.camera.patch({ tick: this.camera.get().tick + 1, views: after.cameras });
     this.#scheduleReport();
   }
 
@@ -826,13 +839,13 @@ export class AssetSession {
    */
   viewFree(): void {
     this.#turnCamera((camera) => {
-      if (cameraSide(camera)) return angledCamera(camera, this.#freeCamera ?? undefined);
+      if (cameraSide(camera)) return angledCamera(camera, this.#freeCameras[this.#viewport?.getLayout().focused ?? 0]);
       return camera.projection === "orthographic" ? toggleProjection(camera) : angledCamera(camera);
     });
   }
 
-  #rememberFree(camera: CameraAnchor): void {
-    if (!cameraSide(camera)) this.#freeCamera = camera;
+  #rememberFree(pane: number, camera: CameraAnchor | undefined): void {
+    if (camera && !cameraSide(camera)) this.#freeCameras[pane] = camera;
   }
 
   /** Turns the camera from where it is heading, so a key pressed while it animates acts on where it ends. */
@@ -840,7 +853,7 @@ export class AssetSession {
     const viewport = this.#viewport;
     if (!viewport || !this.state.get().viewportReady) return;
     const camera = viewport.getCamera();
-    this.#rememberFree(camera);
+    this.#rememberFree(viewport.getLayout().focused, camera);
     viewport.setCamera(turn(camera), { animate: true });
     this.#scheduleReport();
   }
