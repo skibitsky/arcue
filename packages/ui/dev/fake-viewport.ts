@@ -609,7 +609,10 @@ export class FakeViewport implements Viewport {
     const sides = { single: [null], columns: [null, "front"], quad: ["top", null, "front", "right"] } as const;
     const free = sides[layout].indexOf(null);
     const cameras = sides[layout].map((side, index) =>
-      structuredClone(options?.cameras?.[index] ?? (side ? sideCamera(this.#camera, side) : this.#camera)),
+      structuredClone(
+        options?.cameras?.[index] ??
+          (side ? { ...sideCamera(this.#camera, side), projection: "orthographic" as const } : this.#camera),
+      ),
     );
     const asked = options?.focused ?? free;
     const focused = Number.isInteger(asked) && asked >= 0 && asked < cameras.length ? asked : free;

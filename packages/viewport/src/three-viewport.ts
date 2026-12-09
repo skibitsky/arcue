@@ -303,9 +303,12 @@ export class ThreeViewport implements Viewport {
     this.scheduleHover();
   }
 
-  /** Looks from a side of the model, fitting it once there is one and the pane has its size. */
+  /**
+   * Looks from a side of the model, orthographic as in Blender's quad view, fitting it once there is one and the pane
+   * has its size.
+   */
   private lookFromSide(pane: Pane, side: ViewSide, base: CameraAnchor): void {
-    pane.rig.setAnchor(sideCamera(base, side), false);
+    pane.rig.setAnchor({ ...sideCamera(base, side), projection: "orthographic" }, false);
     pane.unframed = true;
     this.frameUnframed();
   }

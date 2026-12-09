@@ -396,7 +396,7 @@ describe("Workspace", () => {
     const after = shown.getLayout().cameras;
     expect(session.viewState()?.split?.focused).toBe(0);
     expect(session.viewSide()).toBe("top");
-    expect(after[0]?.projection).toBe("orthographic");
+    expect(after[0]?.projection).toBeUndefined();
     expect(after.slice(1)).toEqual(before.slice(1));
     act(() => shown.emit("cameraChange", { camera: shown.camera, pane: 0 }));
 
@@ -407,7 +407,7 @@ describe("Workspace", () => {
         name: "Orthographic",
       });
     expect([1, 2, 3, 4].map((pane) => center(pane).getAttribute("aria-pressed"))).toEqual([
-      "true",
+      "false",
       "false",
       "false",
       "false",
@@ -425,8 +425,8 @@ describe("Workspace", () => {
       within(screen.getByRole("group", { name: "View orientation 1" })).getByRole("button", { name: "Orthographic" }),
     );
     expect(shown.getLayout().focused).toBe(0);
-    expect(session.orthographic(0)).toBe(false);
-    expect(session.orthographic(2)).toBe(true);
+    expect(session.orthographic(0)).toBe(true);
+    expect(session.orthographic(2)).toBe(false);
 
     act(() => center(4).focus());
     expect(shown.getLayout().focused).toBe(3);
