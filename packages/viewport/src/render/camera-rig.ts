@@ -2,7 +2,7 @@ import type { CameraAnchor, Vec3 } from "@arcue/scene";
 import { MathUtils, MOUSE, OrthographicCamera, PerspectiveCamera, Spherical, TOUCH, Vector3 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { WheelIntentTracker, type WheelSample, wheelSample } from "../interaction/wheel";
-import { ANGLED_DIRECTION, cameraSide } from "../math/view-side";
+import { ANGLED_DIRECTION } from "../math/view-side";
 import { matchOrthographic, type ViewCamera } from "./view-camera";
 
 const TWEEN_MS = 520;
@@ -32,16 +32,13 @@ function ease(k: number): number {
  * pinch, or two fingers with Ctrl or Cmd held.
  *
  * The controls always move a perspective camera. An orthographic view renders with a camera that follows it and shows
- * what it shows at its target, so orbiting, panning, framing and animation work the same in both. Orbiting away from a
- * side view seen orthographically switches to perspective, as Blender does.
+ * what it shows at its target, so orbiting, panning, framing and animation work the same in both.
  */
 export class CameraRig {
   readonly camera = new PerspectiveCamera(30, 1, 0.01, 100);
   readonly controls: OrbitControls;
   private readonly ortho = new OrthographicCamera();
   private orthographic = false;
-  /** Where the camera looked from when an orbit began on a side view seen orthographically. */
-  private orbitStart: Vector3 | null = null;
   private dragging = false;
   private readonly element: HTMLElement;
   private tween: Tween | null = null;
@@ -70,14 +67,11 @@ export class CameraRig {
     this.controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
     this.controls.addEventListener("change", () => {
       this.changes++;
-      this.leaveSideOnOrbit();
       onChange();
     });
     this.controls.addEventListener("start", () => {
       this.tween = null;
       this.dragging = true;
-      const sideView = this.orthographic && cameraSide(this.getAnchor()) !== null;
-      this.orbitStart = sideView ? this.direction() : null;
     });
     this.controls.addEventListener("end", () => {
       this.dragging = false;
@@ -142,19 +136,6 @@ export class CameraRig {
     this.controls.update();
     this.changes++;
     this.onChange();
-  }
-
-  private direction(): Vector3 {
-    return this.camera.position.clone().sub(this.controls.target).normalize();
-  }
-
-  /** An orbit that turns a side view seen orthographically away from its side switches it to perspective. */
-  private leaveSideOnOrbit(): void {
-    const start = this.orbitStart;
-    if (!start || this.tween) return;
-    if (this.direction().angleTo(start) < 1e-4) return;
-    this.orbitStart = null;
-    this.orthographic = false;
   }
 
   private readonly onPointerMove = (event: PointerEvent): void => {
@@ -261,7 +242,6 @@ export class CameraRig {
    * it arrives; one away from it, as it leaves. One that would not move the camera switches its projection at once.
    */
   setAnchor(anchor: CameraAnchor, animate: boolean): void {
-    this.orbitStart = null;
     this.stopDrift();
     const up = new Vector3(...anchor.up);
     if (up.lengthSq() > 0) this.camera.up.copy(up.normalize());

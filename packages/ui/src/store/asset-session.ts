@@ -766,7 +766,7 @@ export class AssetSession {
     this.#scheduleReport();
   }
 
-  /** Looks at the camera's target from a side of the model, orthographic, as Blender's numpad views do. */
+  /** Looks at the camera's target from a side of the model, keeping the projection. */
   viewFrom(side: ViewSide): void {
     this.#turnCamera((camera) => sideCamera(camera, side));
   }

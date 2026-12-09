@@ -116,7 +116,7 @@ describe("CameraRig projections", () => {
     expect(rig.view.position.x).toBe(rig.camera.position.x);
   });
 
-  it("returns a side view seen orthographically to perspective when an orbit turns it, but not when it pans", () => {
+  it("keeps orthographic while orbiting off a side view or a view between sides, and while panning", () => {
     const rig = makeRig();
     rig.setAnchor(front, false);
     rig.controls.dispatchEvent({ type: "start" });
@@ -125,13 +125,9 @@ describe("CameraRig projections", () => {
     rig.controls.update();
     rig.controls.dispatchEvent({ type: "end" });
     expect(rig.getAnchor().projection).toBe("orthographic");
-
     orbitTo(rig, [2, 1, 4.5]);
-    expect(rig.getAnchor().projection).toBeUndefined();
-  });
+    expect(rig.getAnchor().projection).toBe("orthographic");
 
-  it("keeps orthographic while orbiting a view between sides", () => {
-    const rig = makeRig();
     rig.setAnchor({ ...front, position: [3, 2, 4] }, false);
     orbitTo(rig, [4, 2, 3]);
     expect(rig.getAnchor().projection).toBe("orthographic");

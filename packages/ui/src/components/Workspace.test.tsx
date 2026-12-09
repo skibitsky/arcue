@@ -180,15 +180,16 @@ describe("Workspace", () => {
     };
     fireEvent.keyDown(window, { key: "3", code: "Numpad3" });
     expect(direction()).toEqual([1, 0, 0]);
-    expect(viewport()?.camera.projection).toBe("orthographic");
+    expect(viewport()?.camera.projection).toBeUndefined();
     fireEvent.keyDown(window, { key: "7", code: "Digit7", ctrlKey: true });
     expect(direction()).toEqual([0, -1, 0]);
     fireEvent.keyDown(window, { key: "9", code: "Numpad9" });
     expect(direction()).toEqual([0, 1, 0]);
     fireEvent.keyDown(window, { key: "5", code: "Numpad5" });
-    expect(viewport()?.camera.projection).toBeUndefined();
+    expect(viewport()?.camera.projection).toBe("orthographic");
     fireEvent.keyDown(window, { key: "1", code: "Digit1" });
     expect(direction()).toEqual([0, 0, 1]);
+    expect(viewport()?.camera.projection).toBe("orthographic");
     fireEvent.keyDown(window, { key: "#", code: "Digit3", shiftKey: true });
     fireEvent.keyDown(window, { key: "3", code: "Digit3", repeat: true });
     fireEvent.keyDown(window, { key: "5", code: "Digit5", ctrlKey: true });
@@ -226,7 +227,13 @@ describe("Workspace", () => {
       const length = Math.hypot(...offset);
       return offset.map((value) => Math.round((value / length) * 100) / 100 + 0);
     };
-    const free: CameraAnchor = { position: [3, 2, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
+    const free: CameraAnchor = {
+      position: [3, 2, 4],
+      target: [0, 1, 0],
+      up: [0, 1, 0],
+      fov: 30,
+      projection: "orthographic",
+    };
     act(() => viewport()?.setCamera(free));
     fireEvent.keyDown(window, { key: "j", code: "KeyJ", altKey: true });
     expect(direction()).toEqual([0, 1, 0]);
@@ -272,7 +279,7 @@ describe("Workspace", () => {
     expect(other.defaultPrevented).toBe(false);
   });
 
-  it("looks from a side, switches orthographic and goes back to the free view from the axis gizmo", async () => {
+  it("looks from a side, keeping the projection, switches it and goes back to the free view from the axis gizmo", async () => {
     const { viewport } = await renderStone();
     const user = userEvent.setup();
     const show = () => {
@@ -286,18 +293,18 @@ describe("Workspace", () => {
     await user.click(gizmo().getByRole("button", { name: "Top" }));
     show();
     const top = viewport()?.camera;
-    expect(top?.projection).toBe("orthographic");
+    expect(top?.projection).toBeUndefined();
     expect(top && top.position[1] - top.target[1]).toBeGreaterThan(0);
     expect(gizmo().queryByRole("button", { name: "Top" })).toBeNull();
     expect(gizmo().getByRole("button", { name: "Front" })).toBeTruthy();
     expect(screen.getByText("Top")).toBeTruthy();
 
     const center = gizmo().getByRole("button", { name: "Orthographic" });
-    expect(center.getAttribute("aria-pressed")).toBe("true");
+    expect(center.getAttribute("aria-pressed")).toBe("false");
     await user.click(center);
     show();
-    expect(viewport()?.camera.projection).toBeUndefined();
-    expect(gizmo().getByRole("button", { name: "Orthographic" }).getAttribute("aria-pressed")).toBe("false");
+    expect(viewport()?.camera.projection).toBe("orthographic");
+    expect(gizmo().getByRole("button", { name: "Orthographic" }).getAttribute("aria-pressed")).toBe("true");
 
     await user.keyboard("{Shift>}");
     await user.click(gizmo().getByRole("button", { name: "Orthographic" }));
@@ -320,6 +327,7 @@ describe("Workspace", () => {
     await user.click(menu.getByRole("menuitemradio", { name: /^Bottom/ }));
     const bottom = viewport()?.camera;
     expect(bottom && bottom.position[1] - bottom.target[1]).toBeLessThan(0);
+    expect(bottom?.projection).toBeUndefined();
     expect(screen.queryByRole("menu")).toBeNull();
 
     const center = gizmo.getByRole("button", { name: "Orthographic" });
@@ -328,7 +336,7 @@ describe("Workspace", () => {
     const reopened = within(screen.getByRole("menu", { name: "View" }));
     fireEvent.contextMenu(reopened.getByRole("menuitemcheckbox", { name: /Orthographic/ }));
     await user.keyboard("{End}{Enter}");
-    expect(viewport()?.camera.projection).toBeUndefined();
+    expect(viewport()?.camera.projection).toBe("orthographic");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(center);
   });

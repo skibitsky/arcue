@@ -51,16 +51,12 @@ export function cameraSide(camera: CameraAnchor): ViewSide | null {
   return null;
 }
 
-/**
- * Looks at the camera's target from a side, at the same distance, orthographic as Blender's numpad views are.
- */
+/** Looks at the camera's target from a side, at the same distance, keeping the projection. */
 export function sideCamera(camera: CameraAnchor, side: ViewSide): CameraAnchor {
-  return {
-    ...placed(camera, unit(SIDES[side]) ?? SIDES[side]),
-    up: [0, 1, 0],
-    fov: camera.fov,
-    projection: "orthographic",
-  };
+  return withProjection(
+    { ...placed(camera, unit(SIDES[side]) ?? SIDES[side]), up: [0, 1, 0], fov: camera.fov },
+    camera.projection,
+  );
 }
 
 /**
@@ -69,14 +65,13 @@ export function sideCamera(camera: CameraAnchor, side: ViewSide): CameraAnchor {
  */
 export function oppositeCamera(camera: CameraAnchor): CameraAnchor {
   const side = cameraSide(camera);
-  if (side) return withProjection(sideCamera(camera, OPPOSITE[side]), camera.projection);
+  if (side) return sideCamera(camera, OPPOSITE[side]);
   return orbitCamera(camera, 180, 0);
 }
 
 /**
  * Orbits the camera around its target: `yaw` degrees around the vertical axis, counterclockwise seen from above, and
- * `pitch` degrees up. A side view seen orthographically that turns away from its side becomes perspective, as in
- * Blender.
+ * `pitch` degrees up, keeping the projection.
  */
 export function orbitCamera(camera: CameraAnchor, yaw: number, pitch: number): CameraAnchor {
   const [x, y, z] = offset(camera);
@@ -85,9 +80,7 @@ export function orbitCamera(camera: CameraAnchor, yaw: number, pitch: number): C
   const polar = clamp(Math.acos(clamp(y / radius, -1, 1)) - toRadians(pitch), POLE_MARGIN, Math.PI - POLE_MARGIN);
   const azimuth = Math.atan2(x, z) + toRadians(yaw);
   const direction: Vec3 = [Math.sin(polar) * Math.sin(azimuth), Math.cos(polar), Math.sin(polar) * Math.cos(azimuth)];
-  const turned = { ...copy(camera), ...placed(camera, direction) };
-  const leftSide = cameraSide(camera) !== null && cameraSide(turned) === null;
-  return leftSide ? withProjection(turned, "perspective") : turned;
+  return { ...copy(camera), ...placed(camera, direction) };
 }
 
 /**

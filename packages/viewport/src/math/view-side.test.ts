@@ -24,7 +24,7 @@ function distance(camera: CameraAnchor): number {
 }
 
 describe("side views", () => {
-  it("looks at the target from each side at the same distance, orthographic", () => {
+  it("looks at the target from each side at the same distance, keeping the projection", () => {
     const expected: Record<ViewSide, Vec3> = {
       front: [0, 0, 1],
       back: [0, 0, -1],
@@ -38,7 +38,9 @@ describe("side views", () => {
       expect(direction(camera)).toEqual(axis);
       expect(camera.target).toEqual(free.target);
       expect(distance(camera)).toBeCloseTo(distance(free), 9);
-      expect(camera).toMatchObject({ up: [0, 1, 0], fov: 30, projection: "orthographic" });
+      expect(camera).toMatchObject({ up: [0, 1, 0], fov: 30 });
+      expect(camera.projection).toBeUndefined();
+      expect(sideCamera(toggleProjection(free), side).projection).toBe("orthographic");
       expect(cameraSide(camera)).toBe(side);
     }
   });
@@ -62,10 +64,10 @@ describe("side views", () => {
 
 describe("the opposite view", () => {
   it("looks from the opposite side, keeping the projection", () => {
-    const front = sideCamera(free, "front");
+    const front = sideCamera(toggleProjection(free), "front");
     expect(cameraSide(oppositeCamera(front))).toBe("back");
     expect(oppositeCamera(front).projection).toBe("orthographic");
-    const perspectiveTop = toggleProjection(sideCamera(free, "top"));
+    const perspectiveTop = sideCamera(free, "top");
     expect(cameraSide(oppositeCamera(perspectiveTop))).toBe("bottom");
     expect(oppositeCamera(perspectiveTop).projection).toBeUndefined();
   });
@@ -89,13 +91,10 @@ describe("orbiting", () => {
     expect(distance(raised)).toBeCloseTo(5, 9);
   });
 
-  it("returns an orthographic side view that turns away from its side to perspective", () => {
-    const front = sideCamera(free, "front");
-    expect(orbitCamera(front, 15, 0).projection).toBeUndefined();
-    const top = sideCamera(free, "top");
-    expect(orbitCamera(top, 30, 0).projection).toBe("orthographic");
-    const manual = toggleProjection(free);
-    expect(orbitCamera(manual, 15, 0).projection).toBe("orthographic");
+  it("keeps the projection", () => {
+    const front = sideCamera(toggleProjection(free), "front");
+    expect(orbitCamera(front, 15, 0).projection).toBe("orthographic");
+    expect(orbitCamera(free, 15, 0).projection).toBeUndefined();
   });
 });
 
