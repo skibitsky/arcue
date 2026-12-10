@@ -34,7 +34,7 @@ import {
   withTransfer,
 } from "@arcue/protocol";
 import type { SceneDescription, SceneNode } from "@arcue/scene";
-import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
+import { diffScenes, findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { CommentIds } from "./comment-ids";
 import {
   hasExtension,
@@ -360,7 +360,24 @@ export class ArcueCore {
       registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review),
       registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })),
       registry.handleQuery("viewState.get", (args) => this.#asset(args.assetId).viewState),
-      registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).loaded()),
+      registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).sceneOf(args.version)),
+      registry.handleQuery("scene.diff", (args) => {
+        const asset = this.#asset(args.assetId);
+        const from = asset.sceneOf(args.from);
+        const to = asset.sceneOf(args.to);
+        const { meshes } = diffScenes(from.scene, to.scene);
+        return {
+          from: from.version,
+          to: to.version,
+          meshes: meshes.map(({ mesh, change, vertices, moved, maxDistance }) => ({
+            mesh,
+            change,
+            vertices,
+            moved,
+            maxDistance,
+          })),
+        };
+      }),
       registry.handleQuery("scene.parts", (args) => ({ parts: partsOf(this.#asset(args.assetId).loaded().scene) })),
       registry.handleQuery("scene.materials", (args) => ({
         materials: materialSlots(this.#asset(args.assetId).loaded().scene).map(({ material, slots }) => ({
@@ -1220,8 +1237,7 @@ export class ArcueCore {
           result: "recorded" as const,
           apply: () => {
             asset.session.history.mapComments((comment) => reanchorer.reanchor(comment));
-            asset.scene = scene;
-            asset.version = versionId;
+            asset.show(versionId, scene);
             asset.identity = { hash: files.model.hash, size: files.model.size };
             asset.composition = files.composition?.file.path ?? null;
             asset.status = "ready";

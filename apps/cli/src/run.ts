@@ -3,11 +3,12 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import type { CoreConnection } from "@arcue/platform-node";
 import { connectToCore, readBridgeInfo } from "@arcue/platform-node";
-import type { BridgeInfo, CommandOutput, CoreKind } from "@arcue/protocol";
+import type { BridgeInfo, CommandOutput, CoreClient, CoreKind } from "@arcue/protocol";
 import { ArcueError, SERVE_STOPPED_CLOSE_CODE, sharesReviews, viewAddress } from "@arcue/protocol";
 import { userDataDir } from "./app-connection";
 import type { Command } from "./args";
 import { DEFAULT_SERVE_PORT, parseArgs, USAGE, UsageError } from "./args";
+import { compareInView, versionBefore } from "./compare";
 import { buildOf, detachServe, OTHER_BUILD, otherBuild } from "./detach";
 import { bundledImportWorker, formatInspection, inspectFile } from "./inspect";
 import { connectForOpen, doesNotAnswer, inBrowser } from "./routing";
@@ -238,11 +239,13 @@ async function open(
     if (view === null) {
       const { assetId } = await connection.client.execute("asset.open", at);
       output.out(`Opened ${path} in Arcue as ${assetId}.\n`);
+      if (command.compare) output.out(`${await compareLatest(connection.client, assetId)}\n`);
       return 0;
     }
     const opened = await connection.client.execute("asset.openInView", { ...at, view, move: command.move ?? false });
     const { text, shown } = openedInView(path, opened, url ? viewAddress(url, view) : null, url);
     output.out(`${text}\n`);
+    if (shown && command.compare) output.out(`${await compareLatest(connection.client, opened.assetId)}\n`);
     return shown ? 0 : 1;
   } catch (error) {
     if (!(error instanceof ArcueError)) throw error;
@@ -262,6 +265,12 @@ async function open(
   } finally {
     connection.close();
   }
+}
+
+/** Reads the model's file again and shows the version before it beside it, for `arcue open --compare`. */
+async function compareLatest(client: CoreClient, assetId: string): Promise<string> {
+  const { asset, version } = await versionBefore(client, assetId);
+  return compareInView(client, asset, version);
 }
 
 /** What `arcue open` says when the running core predates agent sessions' views. */

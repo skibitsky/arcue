@@ -83,6 +83,9 @@ export class TestViewport implements Viewport {
   highlighted: readonly string[] | null = null;
   screenshots: ScreenshotOptions[] = [];
   framed: (SpatialAnchor | null)[] = [];
+  /** The earlier version shown in the left pane while comparing. */
+  compared: SceneDescription | null = null;
+  heatmap = false;
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
   #overlays: (HTMLElement | undefined)[] = [];
   readonly #container: HTMLElement;
@@ -131,6 +134,7 @@ export class TestViewport implements Viewport {
     this.brush = radius;
   }
   setLayout(layout: ViewLayout) {
+    this.#endCompare();
     const count = layout === "quad" ? 4 : layout === "single" ? 1 : 2;
     const free = layout === "quad" ? 1 : 0;
     const kept = this.#overlays[this.panes.focused];
@@ -144,12 +148,14 @@ export class TestViewport implements Viewport {
     this.#showPanes(layoutTree(layout, cameras), free);
   }
   setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }) {
+    this.#endCompare();
     const count = paneLeaves(panes).length;
     for (const overlay of this.#overlays.splice(count)) overlay?.remove();
     const asked = options?.focused ?? 0;
     this.#showPanes(structuredClone(panes), Number.isInteger(asked) && asked >= 0 && asked < count ? asked : 0);
   }
   splitPane(split: SplitAxis, pane = this.panes.focused) {
+    if (this.compared) return false;
     const tree = this.#tree();
     const cameras = paneLeaves(tree);
     const rect = arrangePanes(tree, 400, 300).rects[pane];
@@ -160,11 +166,38 @@ export class TestViewport implements Viewport {
     return true;
   }
   closePane(pane = this.panes.focused) {
+    if (this.compared) {
+      this.#endCompare();
+      return true;
+    }
     const removed = removePaneAt(this.#tree(), pane);
     if (!removed) return false;
     for (const overlay of this.#overlays.splice(pane, 1)) overlay?.remove();
     this.#showPanes(removed.tree, removed.beside);
     return true;
+  }
+  async setCompare(scene: SceneDescription | null) {
+    if (!scene) {
+      this.#endCompare();
+      return;
+    }
+    const was = this.compared !== null;
+    this.compared = scene;
+    if (was) return;
+    const camera = this.getCamera();
+    for (const overlay of this.#overlays) if (overlay !== this.#overlays[this.panes.focused]) overlay?.remove();
+    this.#overlays = [undefined, this.#overlays[this.panes.focused]];
+    this.#showPanes({ split: "columns", share: 0.5, first: structuredClone(camera), second: camera }, 1);
+  }
+  setHeatmap(on: boolean) {
+    this.heatmap = on;
+  }
+  #endCompare() {
+    if (!this.compared) return;
+    this.compared = null;
+    this.#overlays[0]?.remove();
+    this.#overlays = [this.#overlays[1]];
+    this.#showPanes(this.getCamera(), 0);
   }
   evenPanes() {
     for (const split of paneSplits(this.panes.tree ?? this.camera)) split.share = evenShare(split);
@@ -172,7 +205,9 @@ export class TestViewport implements Viewport {
   #tree(): PaneTree<CameraAnchor> {
     const camera = this.getCamera();
     return this.panes.tree
-      ? mapPanes(this.panes.tree, (pane, index) => (index === this.panes.focused ? camera : pane))
+      ? mapPanes(this.panes.tree, (pane, index) =>
+          index === this.panes.focused || this.compared ? structuredClone(camera) : pane,
+        )
       : camera;
   }
   #showPanes(tree: PaneTree<CameraAnchor>, focused: number) {
@@ -183,7 +218,7 @@ export class TestViewport implements Viewport {
   }
   getLayout(): PaneLayout {
     const panes = structuredClone(this.#tree());
-    return { panes, cameras: paneLeaves(panes), focused: this.panes.focused };
+    return { panes, cameras: paneLeaves(panes), focused: this.panes.focused, compared: this.compared ? 0 : null };
   }
   /** An element per pane, for the controls the UI puts over each pane; a layout change keeps the focused pane's. */
   paneOverlays(): HTMLElement[] {
@@ -201,6 +236,7 @@ export class TestViewport implements Viewport {
     const tree = this.#tree();
     const cameras = paneLeaves(tree);
     if (index === this.panes.focused || index < 0 || index >= cameras.length) return;
+    if (this.compared && index === 0) return;
     this.panes = { tree, focused: index };
     this.camera = structuredClone(cameras[index] ?? this.camera);
     this.emit("focusChange", { pane: index });

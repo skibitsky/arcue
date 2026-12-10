@@ -93,6 +93,8 @@ export interface PaneLayout {
   cameras: CameraAnchor[];
   /** The pane that the camera, framing, `screenPosition`, `computeContext` and screenshots use. */
   focused: number;
+  /** The pane that shows the earlier version while comparing, or null. */
+  compared: number | null;
 }
 
 /** Where an anchor's point is on screen, in CSS pixels from the container's top left. */
@@ -159,6 +161,18 @@ export interface Viewport {
   closePane(pane?: number): boolean;
   /** Gives every pane the same room along each line, as Ghostty's equalize does. */
   evenPanes(): void;
+  /**
+   * Shows another version of the model beside this one, in the left of two panes side by side that share one camera,
+   * clip, time, display mode and parts; null goes back to the right pane alone, as does any other layout. The left
+   * pane only looks: it has no pins, picking or painting, and never takes the focus. Resolves once it is drawn, or,
+   * when a later call replaced it, without drawing it.
+   */
+  setCompare(scene: SceneDescription | null): Promise<void>;
+  /**
+   * While comparing, tints both versions where they differ at rest, as `diffScenes` measures: deeper the farther a
+   * vertex moved, and whole meshes only one version has.
+   */
+  setHeatmap(on: boolean): void;
   getLayout(): PaneLayout;
   /** Gives a pane the focus, as a pointer going down in it does. A pane keeps the focus while a gesture in it lasts. */
   focusPane(pane: number): void;

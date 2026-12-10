@@ -42,6 +42,8 @@ export const shownModelSchema = z.object({
   /** The clip and frame it was shown at, which the view shows again when it opens the model again. */
   clip: z.string().min(1).optional(),
   frame: z.int().min(0).max(0xffffffff).optional(),
+  /** An earlier version the view shows beside the model when it first shows it, as view.compare does. */
+  compare: z.string().min(1).optional(),
 });
 
 /** The model an `open_model` result shows. */

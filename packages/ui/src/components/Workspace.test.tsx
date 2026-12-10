@@ -415,6 +415,34 @@ describe("Workspace", () => {
     expect(session.viewState()?.split).toBeUndefined();
   });
 
+  it("compares with an earlier version from the compare menu, which appears once there is one", async () => {
+    const { client, session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    expect(screen.queryByRole("button", { name: "Compare versions" })).toBeNull();
+    await act(async () => {
+      await client.simulateExport(session.assetId, { scene: fakeScene(STONE_RESONATOR) });
+      await flush(10);
+    });
+    await user.click(screen.getByRole("button", { name: "Compare versions" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Exported/ }));
+    await act(() => flush(10));
+    expect(viewport()?.compared).not.toBeNull();
+    expect(screen.getByText("Before")).toBeTruthy();
+    expect(screen.getByText("After")).toBeTruthy();
+    expect(screen.getByText("Nothing moved")).toBeTruthy();
+    expect(screen.getAllByRole("group", { name: /View orientation/ })).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Compare versions" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Show what moved" }));
+    expect(viewport()?.heatmap).toBe(false);
+    expect(screen.queryByText("Nothing moved")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Compare versions" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Stop comparing" }));
+    expect(viewport()?.compared).toBeNull();
+    expect(screen.queryByText("Before")).toBeNull();
+    expect(session.state.get().layout).toBe("single");
+  });
+
   it("splits, moves between, evens out and closes views with Ghostty's letters", async () => {
     const { session, viewport } = await renderStone();
     const user = userEvent.setup();

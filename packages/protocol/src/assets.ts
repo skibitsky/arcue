@@ -27,6 +27,11 @@ export const assetSummarySchema = z.object({
   error: z.string().nullable(),
   /** Absolute path of the model's composition file while the version on screen applies it. */
   composition: z.string().min(1).optional(),
+  /**
+   * Ids of other versions the core still holds from this run, latest shown first, which view.compare can show beside
+   * the version on screen. Absent when there is none.
+   */
+  earlierVersions: z.array(z.string().min(1)).optional(),
 });
 
 export type AssetStatus = z.output<typeof assetStatusSchema>;

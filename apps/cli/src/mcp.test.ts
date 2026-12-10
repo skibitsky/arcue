@@ -313,6 +313,53 @@ describe("arcue mcp", () => {
       expect(first.structuredContent).toEqual({ [MCP_VIEW_META_KEY]: shown(first) });
     });
 
+    it("reads the file again and shows the version before it beside it, saying what changed", async () => {
+      const diff = {
+        from: "v1",
+        to: "v2",
+        meshes: [{ mesh: "Body", change: "moved", vertices: 400, moved: 12, maxDistance: 0.004 }],
+      };
+      const answers = {
+        "asset.list": () => ({ assets: [{ ...heroAsset(), version: "v2", earlierVersions: ["v1"] }] }),
+        "asset.reload": () => ({ version: "v2" }),
+        "asset.openInView": () => ({ assetId: "a1", shown: "view" }),
+        "view.compare": () => undefined,
+        "scene.diff": () => diff,
+      };
+      const core = await serve(answers);
+      const client = await connect();
+      const changed = [
+        "Beside it, version v1, with a heatmap of what moved at rest. Changed:",
+        "  Body: 12 of 400 vertices moved, up to 4 mm",
+      ];
+
+      const result = await call(client, "open_model", { path: model, compare: true });
+
+      expect(texts(result)).toEqual([["Arcue shows Hero.fbx in this session's page as a1.", ...changed].join("\n")]);
+      expect(requestsNamed(core, "asset.reload")).toEqual([{ assetId: "a1" }]);
+      expect(requestsNamed(core, "view.compare")).toEqual([{ assetId: "a1", version: "v1" }]);
+
+      const showing = await connect({}, SHOWS_VIEWS);
+      const shown = await call(showing, "open_model", { path: model, compare: true });
+      expect(texts(shown)).toEqual([
+        ["Arcue shows Hero.fbx as a1 in its view in this conversation.", ...changed].join("\n"),
+      ]);
+      expect(shown.structuredContent).toEqual({
+        [MCP_VIEW_META_KEY]: { path: model, assetId: "a1", shownAt: expect.any(Number), compare: "v1" },
+      });
+      expect(requestsNamed(core, "view.compare")).toHaveLength(1);
+    });
+
+    it("says when Arcue holds no earlier version to compare with", async () => {
+      await serve({ "asset.list": () => ({ assets: [] }) });
+      const client = await connect();
+
+      const result = await call(client, "open_model", { path: model, compare: true });
+
+      expect(result.isError).toBe(true);
+      expect(texts(result)[0]).toMatch(/^Arcue holds no earlier version of Hero\.fbx\./);
+    });
+
     it("refuses a clip or frame the model does not have, naming its clips", async () => {
       const core = await serve({ "scene.get": scene });
       const client = await connect();

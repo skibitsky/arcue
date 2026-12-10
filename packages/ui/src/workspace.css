@@ -1002,6 +1002,39 @@
   color: var(--text);
 }
 
+.cmp-caption {
+  position: absolute;
+  top: var(--space-8);
+  left: var(--space-10);
+  z-index: 4;
+  display: grid;
+  gap: var(--space-4);
+  max-width: calc(100% - 120px);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  pointer-events: none;
+}
+
+.cmp-name strong {
+  margin-right: var(--space-6);
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+
+.cmp-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.cmp-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-xs);
+  background: var(--change);
+}
+
 .gizmo-anchor {
   position: absolute;
   right: 0;

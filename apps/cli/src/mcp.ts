@@ -41,6 +41,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import type { CardComment, CardData, CommentsCardData, InspectionCardData, RoundMeta } from "./card-data";
 import { CARD_META_KEY, CARD_URI, MAX_SCREENSHOTS, ROUND_META_KEY } from "./card-data";
+import { compareInView, describeDiff, noEarlierVersion, versionBefore } from "./compare";
 import { formatInspection, formatLabel, inspectFile } from "./inspect";
 import { connectForOpen } from "./routing";
 import type { RelaySocket } from "./window-relay";
@@ -306,11 +307,17 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
         clip: clipInput.optional(),
         frame: frameInput.optional(),
         move: z.boolean().default(false).describe("Take the model from another session's view when one shows it."),
+        compare: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Read the file again and show the version before it beside it, with one camera and a heatmap of what moved; the result says what changed. Arcue holds earlier versions of a model only while it stays open, so export with the model shown.",
+          ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { resourceUri: MCP_VIEW_URI } },
     },
-    async ({ path, clip, frame, move }, { mcpReq: { signal } }) => {
+    async ({ path, clip, frame, move, compare }, { mcpReq: { signal } }) => {
       const file = await modelFile(options.cwd, path);
       const here = showsViews();
       if (here) await relay.sweep();
@@ -319,6 +326,8 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
         (core) =>
           leased(leases, core, file, true, async () => {
             const open = await openAsset(core, file);
+            if (compare && !open) throw noEarlierVersion(basename(file));
+            const before = compare && open ? await versionBefore(core.client, open.assetId) : null;
             const at = open?.path ?? file;
             let named = clip;
             if (clip !== undefined) {
@@ -346,6 +355,11 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
               const shownPath = assets.find((asset) => asset.assetId === assetId)?.path ?? fromNativePath(file);
               lastShown = Math.max(Date.now(), lastShown + 1);
               shownAt.set(shownPath, lastShown);
+              const shownLine = `Arcue shows ${name} as ${assetId} in its view in this conversation.`;
+              const diff =
+                before === null
+                  ? null
+                  : describeDiff(await core.client.query("scene.diff", { assetId, from: before.version }));
               return viewResult(
                 {
                   path: shownPath,
@@ -353,8 +367,9 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
                   shownAt: lastShown,
                   ...(named !== undefined ? { clip: named } : {}),
                   ...(frame !== undefined ? { frame } : {}),
+                  ...(before !== null ? { compare: before.version } : {}),
                 },
-                text(`Arcue shows ${name} as ${assetId} in its view in this conversation.`),
+                text(diff === null ? shownLine : `${shownLine}\n${diff}`),
               );
             }
             const lines = startedLine(core);
@@ -367,6 +382,9 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
             else if (core.page !== null) {
               lines.push(`Arcue holds ${name} as ${assetId} until this session's page opens: ${core.page}`);
             } else lines.push(`Arcue holds ${name} as ${assetId} until one of its windows opens.`);
+            if (before !== null && shown !== "held")
+              lines.push(await compareInView(core.client, before.asset, before.version));
+            else if (before !== null) lines.push("Call open_model with compare again once a window shows it.");
             return result(text(lines.join("\n")));
           }),
         here ? "serve" : "open",

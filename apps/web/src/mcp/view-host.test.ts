@@ -109,6 +109,10 @@ class FakeArcue {
     return this;
   }
 
+  idle(): Promise<void> {
+    return this.#running().idle();
+  }
+
   get platform(): RecordingPlatform {
     return this.#started().platform;
   }
@@ -122,11 +126,14 @@ class FakeArcue {
   }
 
   /** Shows a model in the view as `open_model` does, and answers what it answers. */
-  async openModel(path: string, at: { clip?: string; frame?: number } = {}): Promise<ToolResult> {
+  async openModel(
+    path: string,
+    { compare, ...at }: { clip?: string; frame?: number; compare?: string } = {},
+  ): Promise<ToolResult> {
     const { assetId } = await this.bridge().execute("asset.openInView", { path, view: VIEW, move: false, ...at });
     this.#lastShown++;
     this.#shownAt.set(path, this.#lastShown);
-    const shown = { path, assetId, shownAt: this.#lastShown, ...at };
+    const shown = { path, assetId, shownAt: this.#lastShown, ...at, ...(compare !== undefined ? { compare } : {}) };
     return {
       content: [{ type: "text", text: `Arcue shows ${path} as ${assetId} in its view in this conversation.` }],
       structuredContent: { [MCP_VIEW_META_KEY]: shown },
@@ -324,6 +331,27 @@ describe("McpView", () => {
     await vi.waitFor(() => expect(tabs(view)).toEqual({ paths: [HERO], active: HERO }));
     expect(await arcue.paths()).toEqual([HERO]);
     expect(execute).toHaveBeenCalledWith("asset.open", { path: HERO, clip: "Armature|Walk", frame: 12 });
+  });
+
+  it("shows the earlier version the result names beside the model, once", async () => {
+    const arcue = await new FakeArcue().start();
+    await arcue.openModel(HERO);
+    await arcue.idle();
+    const { assets } = await arcue.bridge().query("asset.list", {});
+    const assetId = assets[0]?.assetId ?? "";
+    const earlier = assets[0]?.version ?? "";
+    await arcue.platform.writeFile(HERO, fakeAsset({ meshes: [{ name: "Body", grid: 1, offset: [0, 0.1, 0] }] }));
+    await arcue.bridge().execute("asset.reload", { assetId });
+
+    const view = startView(new FakeApp(arcue), await arcue.openModel(HERO, { compare: earlier }));
+    await vi.waitFor(() => expect(view.phase.get().kind).toBe("shown"));
+    const session = hostOf(view).store.session(assetId);
+    await vi.waitFor(() => expect(session?.state.get().compare).toEqual({ version: earlier, heatmap: true }));
+    const compare = vi.spyOn(session ?? { compare: async () => {} }, "compare");
+    await session?.compare(null);
+    await view.take();
+    expect(compare).toHaveBeenCalledTimes(1);
+    expect(session?.state.get().compare).toBeNull();
   });
 
   it("gives the model up to a later view, and takes it back when asked", async () => {

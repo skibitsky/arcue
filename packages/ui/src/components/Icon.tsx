@@ -55,6 +55,12 @@ const paths = {
       <path d="M12 4.5v15M3.5 12h17" />
     </>
   ),
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5M12 7v5l4 2" />
+    </>
+  ),
   paneSplit: (
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />

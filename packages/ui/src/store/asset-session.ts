@@ -3,10 +3,12 @@ import type {
   AssetWarning,
   CommandInput,
   Comment,
+  CompareView,
   CoreClient,
   DisplayMode,
   FrameRange,
   PartView,
+  QueryOutput,
   ReviewCandidate,
   ReviewFile,
   SavedBox,
@@ -143,6 +145,10 @@ export interface SessionState {
   layout: ViewLayout | null;
   /** How many panes, each with its own camera, the 3D view is split into. */
   paneCount: number;
+  /** The earlier version shown beside this one, or null. */
+  compare: CompareView | null;
+  /** What changed from the compared version to the one on screen, as `scene.diff` tells it, once known. */
+  diff: QueryOutput<"scene.diff"> | null;
   brushSize: number;
   clip: string | null;
   loop: boolean;
@@ -196,6 +202,11 @@ export class AssetSession {
   #freeCameras: (CameraAnchor | undefined)[] = [];
   /** The panes of the last view, which a new view of the same tab takes. */
   #keptPanes: PaneLayout | null = null;
+  /** The compared version's scene, and the one the 3D view shows; see `compare`. */
+  #comparedScene: SceneDescription | null = null;
+  #comparedOnViewport: SceneDescription | null = null;
+  #compareSequence = 0;
+  #diffSequence = 0;
   #unbindViewport: (() => void) | null = null;
   #sceneOnViewport: SceneDescription | null = null;
   #sceneShown: SceneDescription | null = null;
@@ -236,6 +247,8 @@ export class AssetSession {
       outlineOpen: false,
       layout: "single",
       paneCount: 1,
+      compare: null,
+      diff: null,
       brushSize: 22,
       clip: null,
       loop: true,
@@ -299,9 +312,17 @@ export class AssetSession {
   }
 
   setSummary(summary: AssetSummary): void {
-    const previous = this.state.get().summary;
+    const { summary: previous, compare } = this.state.get();
     this.state.patch({ summary });
     if (previous.error !== summary.error) void this.refreshWarnings();
+    if (
+      compare &&
+      previous.earlierVersions?.includes(compare.version) &&
+      !summary.earlierVersions?.includes(compare.version) &&
+      this.#leaveCompare()
+    ) {
+      this.#panesChanged();
+    }
     void this.#loadScene();
   }
 
@@ -391,6 +412,8 @@ export class AssetSession {
       if (this.#disposed || sequence !== this.#loadSequence) return;
       this.state.patch({ scene: result.scene, version: result.version, sceneError: null });
       void this.refreshWarnings();
+      if (this.state.get().compare?.version === result.version) this.#leaveCompare();
+      else if (this.state.get().compare) void this.#refreshDiff();
       await this.#applyScene();
     } catch (error) {
       if (sequence === this.#loadSequence) this.state.patch({ sceneError: messageOf(error) });
@@ -403,6 +426,7 @@ export class AssetSession {
     this.#unbindViewport?.();
     this.#viewport = viewport;
     this.#sceneOnViewport = null;
+    this.#comparedOnViewport = null;
     this.#sceneShown = null;
     this.#overlayKey = [];
     const { tool, displayMode, skeleton, parts, brushSize, speed, loop } = this.state.get();
@@ -477,13 +501,16 @@ export class AssetSession {
     } else {
       const kept = this.#keptPanes;
       this.#keptPanes = null;
-      if (kept && isPaneSplit(kept.panes)) viewport.setPanes(kept.panes, { focused: kept.focused });
+      if (kept && kept.compared === null && isPaneSplit(kept.panes)) {
+        viewport.setPanes(kept.panes, { focused: kept.focused });
+      }
       this.#syncPanes();
       this.#reconcileClip(scene, viewport);
       this.#reconcileParts(scene);
     }
     this.#sceneShown = scene;
     this.state.patch({ viewportReady: true });
+    void this.#applyCompare();
     viewport.setHighlight(this.#highlightedMeshes());
     this.#syncSelection(true);
   }
@@ -517,6 +544,9 @@ export class AssetSession {
     }
     if (saved?.box) this.#restoreBox(saved.box);
     if (saved?.note && this.state.get().note === "") this.state.patch({ note: saved.note });
+    if (saved?.compare && !this.state.get().compare) {
+      void this.compare(saved.compare.version, { heatmap: saved.compare.heatmap }).catch(() => {});
+    }
   }
 
   /**
@@ -659,6 +689,7 @@ export class AssetSession {
   setLayout(layout: ViewLayout, options: { focused?: number } = {}): void {
     const viewport = this.#viewport;
     if (!viewport || !this.state.get().viewportReady) return;
+    this.#leaveCompare();
     if (this.state.get().layout !== layout) {
       const free = this.#freeCameras[viewport.getLayout().focused];
       viewport.setLayout(layout);
@@ -681,7 +712,8 @@ export class AssetSession {
   split(direction: SplitDirection, pane?: number): boolean {
     const viewport = this.#viewport;
     if (!viewport || !this.state.get().viewportReady) return false;
-    const index = pane ?? viewport.getLayout().focused;
+    const comparing = this.#leaveCompare();
+    const index = comparing ? viewport.getLayout().focused : (pane ?? viewport.getLayout().focused);
     const free = this.#freeCameras;
     this.#freeCameras = [...free.slice(0, index + 1), undefined, ...free.slice(index + 1)];
     if (!viewport.splitPane(direction === "right" ? "columns" : "rows", index)) {
@@ -696,6 +728,10 @@ export class AssetSession {
   closePane(pane?: number): boolean {
     const viewport = this.#viewport;
     if (!viewport || !this.state.get().viewportReady) return false;
+    if (this.#leaveCompare()) {
+      this.#panesChanged();
+      return true;
+    }
     const index = pane ?? viewport.getLayout().focused;
     const free = this.#freeCameras;
     this.#freeCameras = [...free];
@@ -724,11 +760,88 @@ export class AssetSession {
     this.#scheduleReport();
   }
 
+  /**
+   * Shows an earlier version, one the summary lists in `earlierVersions`, beside the one on screen: two panes side by
+   * side with one camera, the earlier on the left. The heatmap starts on, or as it was. Null goes back to one view.
+   * Rejects when the core no longer holds the version.
+   */
+  async compare(version: string | null, options: { heatmap?: boolean } = {}): Promise<void> {
+    if (version === null) {
+      if (this.#leaveCompare()) this.#panesChanged();
+      return;
+    }
+    const sequence = ++this.#compareSequence;
+    const heatmap = options.heatmap ?? this.state.get().compare?.heatmap ?? true;
+    const { scene } = await this.#client.query("scene.get", { assetId: this.assetId, version });
+    if (this.#disposed || sequence !== this.#compareSequence) return;
+    this.#comparedScene = scene;
+    const previous = this.state.get().compare;
+    this.state.patch({ compare: { version, heatmap }, ...(previous?.version === version ? {} : { diff: null }) });
+    void this.#refreshDiff();
+    await this.#applyCompare();
+    this.#scheduleReport();
+  }
+
+  /** `compare` from the window's menu, which shows a refusal as a toast. */
+  chooseCompare(version: string | null): void {
+    void this.#run(() => this.compare(version));
+  }
+
+  /** Tints where the compared versions differ, or stops. */
+  setHeatmap(on: boolean): void {
+    const compare = this.state.get().compare;
+    if (!compare || compare.heatmap === on) return;
+    this.state.patch({ compare: { ...compare, heatmap: on } });
+    this.#viewport?.setHeatmap(on);
+    this.#scheduleReport();
+  }
+
+  /** Puts the compared version in the 3D view once it shows the current scene. */
+  async #applyCompare(): Promise<void> {
+    const viewport = this.#viewport;
+    const compare = this.state.get().compare;
+    const scene = this.#comparedScene;
+    if (!viewport || !compare || !scene || !this.state.get().viewportReady) return;
+    viewport.setHeatmap(compare.heatmap);
+    if (this.#comparedOnViewport === scene) return;
+    this.#comparedOnViewport = scene;
+    this.#freeCameras = [];
+    await viewport.setCompare(scene);
+    if (this.#viewport !== viewport || this.#comparedScene !== scene) return;
+    this.#panesChanged();
+  }
+
+  /** Ends a comparison, for one view or another layout. Returns whether there was one. */
+  #leaveCompare(): boolean {
+    this.#compareSequence++;
+    const comparing = this.state.get().compare !== null || this.#comparedOnViewport !== null;
+    this.#comparedScene = null;
+    this.#comparedOnViewport = null;
+    if (comparing) {
+      this.state.patch({ compare: null, diff: null });
+      void this.#viewport?.setCompare(null);
+      this.#freeCameras = [];
+    }
+    return comparing;
+  }
+
+  async #refreshDiff(): Promise<void> {
+    const compare = this.state.get().compare;
+    if (!compare) return;
+    const sequence = ++this.#diffSequence;
+    const diff = await this.#client
+      .query("scene.diff", { assetId: this.assetId, from: compare.version })
+      .catch(() => null);
+    if (this.#disposed || sequence !== this.#diffSequence || this.state.get().compare?.version !== compare.version)
+      return;
+    this.state.patch({ diff });
+  }
+
   #syncPanes(): void {
     const viewport = this.#viewport;
     if (!viewport) return;
-    const { panes, cameras } = viewport.getLayout();
-    this.state.patch({ layout: layoutOf(panes), paneCount: cameras.length });
+    const { panes, cameras, compared } = viewport.getLayout();
+    this.state.patch({ layout: compared === null ? layoutOf(panes) : null, paneCount: cameras.length });
     this.camera.patch({ tick: this.camera.get().tick + 1, views: cameras });
   }
 
@@ -1646,7 +1759,7 @@ export class AssetSession {
   viewState(): ViewState | null {
     const viewport = this.#viewport;
     if (!viewport || !this.#initialViewApplied) return null;
-    const { clip, range, displayMode, skeleton, parts, outlineOpen, box, note } = this.state.get();
+    const { clip, range, displayMode, skeleton, parts, outlineOpen, box, note, compare } = this.state.get();
     const panes = viewport.getLayout();
     return {
       camera: viewport.getCamera(),
@@ -1659,7 +1772,10 @@ export class AssetSession {
       ...(this.#offerDismissed ? { relinkOfferDismissed: true } : {}),
       ...(box ? { box: savedBox(box) } : {}),
       ...(note !== "" ? { note } : {}),
-      ...(isPaneSplit(panes.panes) ? { split: { panes: panes.panes, focused: panes.focused } } : {}),
+      ...(isPaneSplit(panes.panes) && panes.compared === null
+        ? { split: { panes: panes.panes, focused: panes.focused } }
+        : {}),
+      ...(compare ? { compare } : {}),
     };
   }
 

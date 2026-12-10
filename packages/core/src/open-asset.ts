@@ -25,6 +25,9 @@ export interface Retry {
   delayMs: number;
 }
 
+/** How many earlier versions an asset keeps for `view.compare`, besides the one on screen. */
+export const HELD_VERSIONS = 3;
+
 /** Where to show an asset in its tab, as `asset.open` asks. */
 export interface ShowAt {
   clip?: string | undefined;
@@ -65,6 +68,8 @@ export class OpenAsset {
   status: AssetStatus = "loading";
   version: string | null = null;
   scene: SceneDescription | null = null;
+  /** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
+  readonly held = new Map<string, SceneDescription>();
   error: string | null = null;
   viewState: ViewState | null = null;
   /** The connection of the window that shows the asset. */
@@ -159,7 +164,37 @@ export class OpenAsset {
       error: this.error,
     };
     if (this.composition !== null) summary.composition = this.composition;
+    if (this.held.size > 0) summary.earlierVersions = [...this.held.keys()].reverse();
     return summary;
+  }
+
+  /** Puts a new version on screen, holding the one it replaces for `view.compare`. */
+  show(version: string, scene: SceneDescription): void {
+    if (this.version !== null && this.scene !== null && this.version !== version) {
+      this.held.delete(this.version);
+      this.held.set(this.version, this.scene);
+      for (const id of this.held.keys()) {
+        if (this.held.size <= HELD_VERSIONS) break;
+        this.held.delete(id);
+      }
+    }
+    this.held.delete(version);
+    this.version = version;
+    this.scene = scene;
+  }
+
+  /** The scene of the version on screen or of a held one. */
+  sceneOf(version: string | undefined): { scene: SceneDescription; version: string } {
+    const loaded = this.loaded();
+    if (version === undefined || version === loaded.version) return loaded;
+    const scene = this.held.get(version);
+    if (!scene) {
+      throw new ArcueError(
+        "not-found",
+        `Arcue no longer holds version ${version} of ${this.name}. It keeps the last ${HELD_VERSIONS} versions it loaded while the model was open.`,
+      );
+    }
+    return { scene, version };
   }
 
   loaded(): { scene: SceneDescription; version: string } {

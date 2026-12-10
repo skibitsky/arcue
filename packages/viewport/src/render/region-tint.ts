@@ -41,6 +41,13 @@ export class RegionTint {
     }
   }
 
+  /** Tints one triangle. */
+  set(triangle: number, rgba: readonly [number, number, number, number]): void {
+    if (triangle < 0 || triangle >= this.triangleCount) return;
+    this.data.set(rgba, triangle * 4);
+    this.empty = false;
+  }
+
   /** Tints every triangle. */
   fill(rgba: readonly [number, number, number, number]): void {
     for (let triangle = 0; triangle < this.triangleCount; triangle++) this.data.set(rgba, triangle * 4);

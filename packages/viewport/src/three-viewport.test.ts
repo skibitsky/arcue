@@ -602,7 +602,12 @@ describe("panes", () => {
     view.setLayout("quad");
     const saved = view.getLayout();
     view.setLayout("single");
-    expect(view.getLayout()).toEqual({ panes: saved.cameras[1], cameras: [saved.cameras[1]], focused: 0 });
+    expect(view.getLayout()).toEqual({
+      panes: saved.cameras[1],
+      cameras: [saved.cameras[1]],
+      focused: 0,
+      compared: null,
+    });
     expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(0);
     view.setPanes(saved.panes, { focused: 3 });
     const restored = view.getLayout();
@@ -811,7 +816,7 @@ describe("panes", () => {
     expect(view.getLayout().focused).toBe(1);
     expect(view.paneSize()).toEqual({ width: 200, height: 300 });
     expect(view.closePane()).toBe(true);
-    expect(view.getLayout()).toEqual({ panes: free, cameras: [free], focused: 0 });
+    expect(view.getLayout()).toEqual({ panes: free, cameras: [free], compared: null, focused: 0 });
     expect(view.closePane()).toBe(false);
     expect(dividers("vertical")).toHaveLength(0);
   });
@@ -897,5 +902,143 @@ describe("panes", () => {
     expect(single).not.toBeNull();
     expect(quad?.x).toBeGreaterThanOrEqual(200);
     expect(quad?.y).toBeGreaterThanOrEqual(150);
+  });
+});
+
+describe("comparing versions", () => {
+  function rounded(camera: CameraAnchor | undefined): unknown {
+    return JSON.parse(
+      JSON.stringify(camera ?? null, (_key, value) => (typeof value === "number" ? +value.toFixed(9) : value)),
+    );
+  }
+
+  /** The strip with its top row raised by `lift` meters at rest. */
+  function raised(lift: number): SceneDescription {
+    const scene = stripScene();
+    const mesh = scene.meshes[0];
+    if (!mesh) throw new Error("No mesh.");
+    const rest = mesh.restPositions.slice();
+    for (const vertex of [4, 5]) rest[vertex * 3 + 1] = (rest[vertex * 3 + 1] ?? 0) + lift;
+    return { ...scene, meshes: [{ ...mesh, restPositions: rest }] };
+  }
+
+  /** Which model each draw showed: "earlier", "shown" or "both". */
+  function drawn(): string[] {
+    const shows: string[] = [];
+    vi.spyOn(fake.renderer, "render").mockImplementation(() => {
+      const [shown, earlier] = [models[0]?.root.visible, models[1]?.root.visible];
+      shows.push(shown && earlier ? "both" : earlier ? "earlier" : shown ? "shown" : "none");
+    });
+    return shows;
+  }
+
+  function heatAlpha(model: Model | undefined, triangle: number): number {
+    return model?.meshes[0]?.tint.uniforms.regionTint.value.image.data?.[triangle * 4 + 3] ?? -1;
+  }
+
+  beforeEach(async () => {
+    await view.setScene(raised(0.2));
+  });
+
+  it("shows the earlier version on the left with the same camera, and keeps the focus on the right", async () => {
+    view.setLayout("quad");
+    const camera = view.getCamera();
+    const shows = drawn();
+    await view.setCompare(stripScene());
+    const layout = view.getLayout();
+    expect(layout.compared).toBe(0);
+    expect(layout.focused).toBe(1);
+    expect(layout.cameras.map(rounded)).toEqual([rounded(camera), rounded(camera)]);
+    expect(layoutOf(layout.panes)).toBe("columns");
+    expect(shows.slice(-2)).toEqual(["earlier", "shown"]);
+    expect(models[1]?.root.visible).toBe(false);
+
+    sendTo(0, "pointerdown", 40, 40);
+    sendTo(0, "pointerup", 40, 40);
+    expect(view.getLayout().focused).toBe(1);
+  });
+
+  it("moves both panes' cameras together, whichever moves", async () => {
+    await view.setCompare(stripScene());
+    const moved: CameraAnchor = { ...view.getCamera(), position: [0, 0.5, 9] };
+    view.setCamera(moved);
+    runFrames();
+    const [left, right] = view.getLayout().cameras;
+    expect(rounded(left)).toEqual(rounded(right));
+    expect(rounded(right)).toEqual(rounded(moved));
+  });
+
+  it("only looks in the earlier pane: no pins, no picking and no hover", async () => {
+    await view.setCompare(stripScene());
+    view.setOverlays([{ id: "c1", number: 1, state: "draft", anchor: surface(0), selected: false }]);
+    runFrames();
+    expect(container.querySelectorAll(".arcue-vp-pane")[0]?.querySelector('[data-overlay-id="c1"]')).toBeNull();
+    expect(container.querySelectorAll(".arcue-vp-pane")[1]?.querySelector('[data-overlay-id="c1"]')).not.toBeNull();
+    view.setTool("comment");
+    sendTo(0, "pointerdown", 40, 40);
+    sendTo(0, "pointerup", 40, 40);
+    expect(pins).toEqual([]);
+    sendTo(0, "pointermove", 40, 40, { buttons: 0 });
+    runFrames();
+    await settle();
+    expect(hovers.filter((anchor) => anchor !== null)).toEqual([]);
+  });
+
+  it("goes back to the shown version alone, with the shared camera, when it ends or the layout changes", async () => {
+    await view.setCompare(stripScene());
+    const camera = view.getCamera();
+    await view.setCompare(null);
+    expect(view.getLayout()).toMatchObject({ focused: 0, compared: null });
+    expect(view.getLayout().cameras.map(rounded)).toEqual([rounded(camera)]);
+    expect(models[1]?.root.parent).toBeNull();
+
+    await view.setCompare(stripScene());
+    expect(view.splitPane("columns")).toBe(false);
+    view.setLayout("quad");
+    expect(view.getLayout()).toMatchObject({ compared: null });
+    expect(view.getLayout().cameras).toHaveLength(4);
+
+    await view.setCompare(stripScene());
+    expect(view.closePane(0)).toBe(true);
+    expect(view.getLayout()).toMatchObject({ compared: null, focused: 0 });
+  });
+
+  it("drops a comparison that a layout change replaced while it loaded", async () => {
+    const loading = view.setCompare(stripScene());
+    view.setLayout("columns");
+    await loading;
+    expect(view.getLayout().compared).toBeNull();
+    expect(models.at(-1)?.root.parent).toBeNull();
+  });
+
+  it("tints both versions where they differ while the heatmap is on", async () => {
+    await view.setCompare(stripScene());
+    runFrames();
+    const [shown, earlier] = models;
+    expect(heatAlpha(shown, 2)).toBe(0);
+
+    view.setHeatmap(true);
+    runFrames();
+    expect(heatAlpha(shown, 2)).toBeGreaterThan(0);
+    expect(heatAlpha(shown, 3)).toBeGreaterThan(0);
+    expect(heatAlpha(shown, 0)).toBe(0);
+    expect(heatAlpha(earlier, 3)).toBeGreaterThan(0);
+
+    view.setHeatmap(false);
+    runFrames();
+    expect(heatAlpha(shown, 3)).toBe(0);
+    expect(heatAlpha(earlier, 3)).toBe(0);
+  });
+
+  it("poses the earlier version at the shown clip and time", async () => {
+    await view.setCompare(stripScene());
+    runFrames();
+    const [shown, earlier] = models;
+    const rest = Array.from(earlier?.worlds ?? []);
+    view.setClip(BEND);
+    view.setTime(1);
+    runFrames();
+    expect(Array.from(earlier?.worlds ?? [])).not.toEqual(rest);
+    expect(Array.from(earlier?.worlds ?? [])).toEqual(Array.from(shown?.worlds ?? []));
   });
 });
