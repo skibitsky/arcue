@@ -3,7 +3,7 @@ import type { CreateViewport } from "@arcue/viewport";
 import { Tooltip } from "radix-ui";
 import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
-import { handleShortcut } from "../shortcuts";
+import { handleCopyKey, handleShortcut } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
@@ -154,8 +154,15 @@ function AssetView({
   useEffect(() => {
     if (!active) return;
     let spaceUsed = false;
+    const shown = () => rootRef.current !== null && rootRef.current.closest("[hidden]") === null;
+    const onCopyKey = (event: KeyboardEvent) => {
+      if (shown() && handleCopyKey(event, session)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!rootRef.current || rootRef.current.closest("[hidden]")) return;
+      if (!shown()) return;
       if (handleShortcut(event, session, { history: historyKeys })) {
         event.preventDefault();
         spaceUsed = event.key === " ";
@@ -167,9 +174,11 @@ function AssetView({
         spaceUsed = false;
       }
     };
+    window.addEventListener("keydown", onCopyKey, { capture: true });
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     return () => {
+      window.removeEventListener("keydown", onCopyKey, { capture: true });
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };

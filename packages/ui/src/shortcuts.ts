@@ -1,5 +1,5 @@
 import type { ViewSide } from "@arcue/viewport";
-import { isMacPlatform } from "./format";
+import { altLettersOpenMenus, isMacPlatform } from "./format";
 import type { AssetSession } from "./store/asset-session";
 
 const TEXT_FIELDS =
@@ -10,12 +10,11 @@ const BRUSH_STEP = 4;
 const BRACES: Readonly<Record<string, -1 | 1>> = { "{": -1, "}": 1 };
 const BRACKET_CODES: Readonly<Record<string, -1 | 1>> = { BracketLeft: -1, BracketRight: 1 };
 
-/** Blender's numpad views: each key looks from a side, and with Ctrl from the opposite one. */
-export const SIDE_KEYS: Readonly<Record<string, readonly [ViewSide, ViewSide]>> = {
-  "1": ["front", "back"],
-  "3": ["right", "left"],
-  "7": ["top", "bottom"],
-};
+/**
+ * Blender's numpad views. Blender looks from the opposite side with Ctrl, which switches tabs in browsers and views in
+ * Codex, so 9, Blender's key for the other side, does that here.
+ */
+export const SIDE_KEYS: Readonly<Record<string, ViewSide>> = { "1": "front", "3": "right", "7": "top" };
 
 /** Unreal's view keys: each looks from a side with Alt, and from the opposite one with Alt and Shift. */
 export const UNREAL_SIDE_KEYS: Readonly<Record<string, readonly [ViewSide, ViewSide]>> = {
@@ -38,17 +37,18 @@ function historyKey(event: KeyboardEvent): "undo" | "redo" | null {
 
 /**
  * The numpad's view keys, also on the digit row for keyboards without one: 1, 3 and 7 look from the front, right and
- * top, with Ctrl from the opposite side, 9 looks from the other side, and 5 switches orthographic. A held key acts
- * once. AltGr is left alone, since some layouts type brackets with AltGr and a digit.
+ * top, 9 looks from the other side, and 5 switches orthographic. A held key acts once. AltGr is left alone, since some
+ * layouts type brackets with AltGr and a digit.
  */
 function viewKey(event: KeyboardEvent, session: AssetSession): boolean {
-  if (event.altKey || event.metaKey || event.shiftKey || event.getModifierState("AltGraph")) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.getModifierState("AltGraph")) {
+    return false;
+  }
   const digit = /^(?:Digit|Numpad)([13579])$/.exec(event.code)?.[1];
   if (digit === undefined) return false;
-  const sides = SIDE_KEYS[digit];
-  if (event.ctrlKey && !sides) return false;
   if (event.repeat) return true;
-  if (sides) session.viewFrom(sides[event.ctrlKey ? 1 : 0]);
+  const side = SIDE_KEYS[digit];
+  if (side) session.viewFrom(side);
   else if (digit === "9") session.viewOpposite();
   else session.toggleOrthographic();
   return true;
@@ -57,10 +57,11 @@ function viewKey(event: KeyboardEvent, session: AssetSession): boolean {
 /**
  * Unreal's view keys: Alt+H, J and K look from the front, top and left, with Shift from the opposite side, and Alt+G
  * goes back to the free view. The letter is read from the key's place when Option turns it into a symbol on macOS,
- * where some browsers also report Option as AltGr.
+ * where some browsers also report Option as AltGr. Where the browser opens its menus with Alt and a letter, they stay
+ * its own.
  */
 function unrealViewKey(event: KeyboardEvent, session: AssetSession): boolean {
-  if (!event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (!event.altKey || event.ctrlKey || event.metaKey || altLettersOpenMenus()) return false;
   if (!isMacPlatform() && event.getModifierState("AltGraph")) return false;
   const letter = (/^[a-z]$/i.test(event.key) ? event.key : /^Key([A-Z])$/.exec(event.code)?.[1])?.toUpperCase();
   if (letter === undefined) return false;
@@ -111,6 +112,24 @@ function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
   return false;
 }
 
+/**
+ * Cmd+Enter or Ctrl+Enter copies the prompt from anywhere in the window, also while typing or on a button that opens a
+ * menu with Enter, so it runs before the window's other keys. A focused link keeps it, since browsers open the link in
+ * a new tab with it. Returns true when the key was used.
+ */
+export function handleCopyKey(event: KeyboardEvent, session: AssetSession): boolean {
+  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return false;
+  const target = event.target instanceof Element ? event.target : null;
+  if (event.isComposing || target?.closest("a[href]")) return false;
+  if (!event.repeat) void session.copyPrompt();
+  return true;
+}
+
+/** Enter alone saves a comment: Shift+Enter starts a new line, and with Cmd or Ctrl it copies the prompt. */
+export function isSubmitKey(event: KeyboardEvent): boolean {
+  return event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.isComposing;
+}
+
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
 export function inTextField(element: Element | null): boolean {
   return element !== null && element.closest(TEXT_FIELDS) !== null;
@@ -130,10 +149,6 @@ export function handleShortcut(
   const target = event.target instanceof Element ? event.target : null;
   const mod = event.metaKey || event.ctrlKey;
   const key = event.key;
-  if (mod && event.shiftKey && key.toLowerCase() === "c") {
-    void session.copyPrompt();
-    return true;
-  }
   if (event.defaultPrevented || inTextField(target)) return false;
   const history = options.history ? historyKey(event) : null;
   if (history === "undo") void session.undo();

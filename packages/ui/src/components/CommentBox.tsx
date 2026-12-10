@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { clipDisplayName, targetLabel, timeLabel } from "../format";
+import { isSubmitKey } from "../shortcuts";
 import type { AssetSession, CommentBox as CommentBoxState } from "../store/asset-session";
 import { placeBox } from "../store/box-placement";
 import { useSelect } from "../store/observable";
@@ -78,7 +79,7 @@ function CommentBox({ session, box }: { session: AssetSession; box: CommentBoxSt
   }, [box.nudge]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (isSubmitKey(event.nativeEvent)) {
       event.preventDefault();
       void session.submitBox();
     } else if (event.key === "Escape") {
