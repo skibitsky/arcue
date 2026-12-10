@@ -160,6 +160,18 @@ describe("split view", () => {
     expect(direction(viewport.getCamera())).toEqual(direction(LEFT_ABOVE));
   });
 
+  it("keeps a later pane's free view when an earlier pane without one closes", async () => {
+    const { session, viewport } = await openStone();
+    session.setLayout("quad");
+    viewport.focusPane(3);
+    session.setCamera(RIGHT_BELOW, false);
+    session.viewFrom("top");
+    session.closePane(0);
+    viewport.focusPane(2);
+    session.viewFree();
+    expect(direction(viewport.getCamera())).toEqual(direction(RIGHT_BELOW));
+  });
+
   it("focuses the pane a command names, in a new layout or the one shown", async () => {
     const { client, session, viewport, assetId } = await openStone();
     await client.execute("view.setLayout", { assetId, layout: "quad", focused: 2 });

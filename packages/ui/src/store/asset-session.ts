@@ -698,7 +698,8 @@ export class AssetSession {
     if (!viewport || !this.state.get().viewportReady) return false;
     const index = pane ?? viewport.getLayout().focused;
     const free = this.#freeCameras;
-    this.#freeCameras = free.filter((_, at) => at !== index);
+    this.#freeCameras = [...free];
+    this.#freeCameras.splice(index, 1);
     if (!viewport.closePane(index)) {
       this.#freeCameras = free;
       return false;
