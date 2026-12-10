@@ -6,6 +6,7 @@ import type {
   CoreClient,
   DisplayMode,
   FrameRange,
+  PaneDividers,
   PartView,
   ReviewCandidate,
   ReviewFile,
@@ -47,6 +48,16 @@ const ADDED_FLASH_MS = 1200;
 const SCREENSHOT_WIDTH = 1280;
 const THUMBNAIL_RETRY_MS = 2000;
 const THUMBNAIL_ATTEMPTS = 3;
+
+/** Where Ghostty's split keys add a pane. */
+export type SplitDirection = "right" | "down";
+
+const SPLITS: Readonly<Record<ViewLayout, Partial<Record<SplitDirection, ViewLayout>>>> = {
+  single: { right: "columns", down: "rows" },
+  columns: { down: "quad" },
+  rows: { right: "quad" },
+  quad: {},
+};
 let nextBoxId = 1;
 
 export type ToastKind = "copied" | "info" | "alert";
@@ -646,15 +657,19 @@ export class AssetSession {
    * Splits the 3D view into panes with their own cameras. The focused pane's camera moves to the free pane, and the
    * others look from the sides. The free pane takes the focus, or the given one.
    */
-  setLayout(layout: ViewLayout, focused?: number): void {
+  setLayout(layout: ViewLayout, options: { focused?: number; dividers?: PaneDividers } = {}): void {
     const viewport = this.#viewport;
+    const { focused, dividers } = options;
     if (!viewport || !this.state.get().viewportReady) return;
     if (this.state.get().layout === layout) {
       if (focused !== undefined) viewport.focusPane(focused);
       return;
     }
     const before = viewport.getLayout().focused;
-    viewport.setLayout(layout, focused === undefined ? undefined : { focused });
+    viewport.setLayout(layout, {
+      ...(focused === undefined ? {} : { focused }),
+      ...(dividers === undefined ? {} : { dividers }),
+    });
     const after = viewport.getLayout();
     const free = this.#freeCameras[before];
     this.#freeCameras = [];
@@ -667,6 +682,18 @@ export class AssetSession {
   /** Ctrl+Alt+Q, as in Blender: four panes, or one again. */
   toggleQuad(): void {
     this.setLayout(this.state.get().layout === "quad" ? "single" : "quad");
+  }
+
+  /**
+   * Ghostty's split keys on the panes' grid: one view splits into two side by side or stacked, and two split the other
+   * way into four, keeping the line between them.
+   */
+  split(direction: SplitDirection): void {
+    const { layout } = this.state.get();
+    const next = SPLITS[layout][direction];
+    if (!next) return;
+    const dividers = layout === "single" ? undefined : this.#viewport?.getLayout().dividers;
+    this.setLayout(next, dividers ? { dividers } : {});
   }
 
   /**

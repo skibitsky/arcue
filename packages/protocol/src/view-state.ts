@@ -39,8 +39,8 @@ export const savedBoxSchema = z.object({
   needsRepick: z.boolean(),
 });
 
-/** How a view is split: one pane, two side by side, or four, two by two. */
-export const viewLayoutSchema = z.enum(["single", "columns", "quad"]);
+/** How a view is split: one pane, two side by side, two stacked, or four, two by two. */
+export const viewLayoutSchema = z.enum(["single", "columns", "rows", "quad"]);
 
 /** Where the lines between panes sit, as shares of the view's width and height from its top left. */
 export const paneDividersSchema = z.object({
@@ -53,7 +53,7 @@ export const paneDividersSchema = z.object({
  * that camera commands act on; the view state's `camera` is its camera.
  */
 export const splitViewSchema = z.object({
-  layout: z.enum(["columns", "quad"]),
+  layout: z.enum(["columns", "rows", "quad"]),
   cameras: z.array(cameraAnchorSchema).min(1).max(4),
   focused: indexSchema,
   /** Absent while the panes are even. */

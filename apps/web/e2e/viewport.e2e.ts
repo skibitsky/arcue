@@ -214,10 +214,15 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   expect(camera && Math.abs(camera.position[0] - camera.target[0])).toBeLessThan(1e-6);
 });
 
-test("dragging the line between two views resizes them, and a double click evens them", async ({ page }) => {
+test("Ghostty's split keys split the view, and dragging the line between two views resizes them", async ({ page }) => {
   await openWalk(page);
+  const mac = process.platform === "darwin";
+  await page.keyboard.press(mac ? "Meta+Shift+D" : "Control+Shift+E");
+  await expect(page.getByRole("group", { name: /^View orientation, (top|bottom)$/ })).toHaveCount(2);
+  await page.keyboard.press(mac ? "Meta+D" : "Control+Shift+O");
+  await expect(page.getByRole("group", { name: /^View orientation, / })).toHaveCount(4);
   await page.getByRole("button", { name: "Split view" }).click();
-  await page.getByRole("menuitemradio", { name: /^Two views/ }).click();
+  await page.getByRole("menuitemradio", { name: /^Side by side/ }).click();
   const panes = page.locator(".arcue-vp-pane");
   const line = page.getByRole("separator", { name: "Resize the left and right views" });
   const start = await box(line);

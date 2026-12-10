@@ -46,11 +46,9 @@ export class DividerHandles {
 
   /** Puts the lines between the panes of a layout, at the given place in CSS pixels. */
   place(layout: ViewLayout, at: { x: number; y: number }): void {
-    const columns = layout !== "single";
-    const rows = layout === "quad";
-    this.vertical.hidden = !columns;
-    this.horizontal.hidden = !rows;
-    this.corner.hidden = !rows;
+    this.vertical.hidden = layout !== "columns" && layout !== "quad";
+    this.horizontal.hidden = layout !== "rows" && layout !== "quad";
+    this.corner.hidden = layout !== "quad";
     const { x, y } = this.callbacks.get();
     this.vertical.style.transform = `translateX(${at.x}px)`;
     this.vertical.setAttribute("aria-valuenow", String(Math.round(x * 100)));

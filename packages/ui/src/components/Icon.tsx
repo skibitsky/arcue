@@ -43,6 +43,12 @@ const paths = {
       <path d="M12 4.5v15" />
     </>
   ),
+  paneRows: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M3.5 12h17" />
+    </>
+  ),
   paneQuad: (
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />

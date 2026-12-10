@@ -1,6 +1,6 @@
 import type { ViewSide } from "@arcue/viewport";
 import { isMacPlatform } from "./format";
-import type { AssetSession } from "./store/asset-session";
+import type { AssetSession, SplitDirection } from "./store/asset-session";
 
 const TEXT_FIELDS =
   "input:not([type='range'], [type='checkbox'], [type='radio'], [type='button'], [type='submit']), textarea, select, [contenteditable='true']";
@@ -81,6 +81,21 @@ function isQuadKey(event: KeyboardEvent): boolean {
   return isMacPlatform() && event.code === "KeyQ";
 }
 
+/**
+ * Ghostty's split keys: Cmd+D splits right and Cmd+Shift+D down on macOS, Ctrl+Shift+O and Ctrl+Shift+E elsewhere. The
+ * letter is read from the key's place on layouts whose keys type other letters.
+ */
+function splitKey(event: KeyboardEvent): SplitDirection | null {
+  if (event.altKey) return null;
+  const letter = (/^[a-z]$/i.test(event.key) ? event.key : /^Key([A-Z])$/.exec(event.code)?.[1])?.toUpperCase();
+  if (isMacPlatform()) {
+    if (!event.metaKey || event.ctrlKey || letter !== "D") return null;
+    return event.shiftKey ? "down" : "right";
+  }
+  if (!event.ctrlKey || !event.shiftKey || event.metaKey) return null;
+  return letter === "O" ? "right" : letter === "E" ? "down" : null;
+}
+
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
 export function inTextField(element: Element | null): boolean {
   return element !== null && element.closest(TEXT_FIELDS) !== null;
@@ -122,6 +137,11 @@ export function handleShortcut(
   if (viewKey(event, session) || unrealViewKey(event, session)) return true;
   if (isQuadKey(event)) {
     if (!event.repeat) session.toggleQuad();
+    return true;
+  }
+  const split = splitKey(event);
+  if (split) {
+    if (!event.repeat) session.split(split);
     return true;
   }
   if (mod || event.altKey) return false;

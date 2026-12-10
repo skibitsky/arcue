@@ -1,4 +1,4 @@
-import type { PaneDividers } from "@arcue/protocol";
+import type { PaneDividers, ViewLayout } from "@arcue/protocol";
 import type { WebGLRenderer } from "three";
 import type { ViewSide } from "./math/view-side";
 import { BrushCursor } from "./overlay/brush";
@@ -157,19 +157,25 @@ export function dividerLines(width: number, height: number, dividers: PaneDivide
 
 /** Each pane's rectangle, whole pixels that tile the view, left to right and then top to bottom. */
 export function paneRects(
-  count: number,
+  layout: ViewLayout,
   width: number,
   height: number,
   dividers: PaneDividers = EVEN_DIVIDERS,
 ): PaneRect[] {
   const { x: left, y: top } = dividerLines(width, height, dividers);
-  if (count === 2) {
+  if (layout === "columns") {
     return [
       { x: 0, y: 0, width: left, height },
       { x: left, y: 0, width: width - left, height },
     ];
   }
-  if (count === 4) {
+  if (layout === "rows") {
+    return [
+      { x: 0, y: 0, width, height: top },
+      { x: 0, y: top, width, height: height - top },
+    ];
+  }
+  if (layout === "quad") {
     return [
       { x: 0, y: 0, width: left, height: top },
       { x: left, y: 0, width: width - left, height: top },

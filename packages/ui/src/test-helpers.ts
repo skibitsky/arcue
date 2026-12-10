@@ -127,7 +127,7 @@ export class TestViewport implements Viewport {
     layout: ViewLayout,
     options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
   ) {
-    const count = layout === "quad" ? 4 : layout === "columns" ? 2 : 1;
+    const count = layout === "quad" ? 4 : layout === "single" ? 1 : 2;
     const free = layout === "quad" ? 1 : 0;
     const kept = this.#overlays[this.panes.focused];
     for (const overlay of this.#overlays) if (overlay !== kept) overlay?.remove();

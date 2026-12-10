@@ -1,3 +1,4 @@
+import type { ViewLayout } from "@arcue/protocol";
 import type { ViewSide } from "@arcue/viewport";
 import { sideAxes } from "@arcue/viewport";
 import { DropdownMenu } from "radix-ui";
@@ -30,9 +31,11 @@ const SIDES: readonly ViewSide[] = ["front", "back", "right", "left", "top", "bo
 /** The positive axes, which carry their letter and a line from the center. */
 const AXIS_LETTERS: Partial<Record<ViewSide, string>> = { right: "X", top: "Y", front: "Z" };
 
-const PANE_PLACES: Readonly<Record<number, readonly string[]>> = {
-  2: ["left", "right"],
-  4: ["top left", "top right", "bottom left", "bottom right"],
+const PANE_PLACES: Readonly<Record<ViewLayout, readonly string[]>> = {
+  single: [],
+  columns: ["left", "right"],
+  rows: ["top", "bottom"],
+  quad: ["top left", "top right", "bottom left", "bottom right"],
 };
 
 /** Blender's numpad key and Unreal's Alt key for a side. */
@@ -54,9 +57,9 @@ export function sideShortcuts(side: ViewSide): string[] {
  * orthographic, Shift and the center go back to the free view, and the context menu lists every view. Each acts on its
  * pane. In a split view the focused pane's name stands out.
  */
-export function ViewGizmo({ session, pane, panes }: { session: AssetSession; pane: number; panes: number }) {
-  const split = panes > 1;
-  const panePlace = PANE_PLACES[panes]?.[pane];
+export function ViewGizmo({ session, pane, layout }: { session: AssetSession; pane: number; layout: ViewLayout }) {
+  const split = layout !== "single";
+  const panePlace = PANE_PLACES[layout][pane];
   const ready = useSelect(session.state, (state) => state.viewportReady);
   const view = useSelect(session.camera, (camera) => camera.views[pane] ?? null);
   const side = useSelect(session.camera, () => session.viewSide(pane));

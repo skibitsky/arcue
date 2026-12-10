@@ -4,7 +4,7 @@ import { fileNameOf, materialSlots, skeletonNodes } from "@arcue/scene";
 import { DropdownMenu, Popover } from "radix-ui";
 import type { DragEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { ctrlAltShortcut, formatCount, formatHeight, plural, sceneStats } from "../format";
+import { ctrlAltShortcut, formatCount, formatHeight, plural, sceneStats, splitShortcut } from "../format";
 import type { ImageUrls } from "../image-urls";
 import type { AssetSession } from "../store/asset-session";
 import { BRUSH_MAX, BRUSH_MIN } from "../store/asset-session";
@@ -16,10 +16,16 @@ import { IconButton, SegmentThumb, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 import { outlineButtonDomId } from "./Outline";
 
-const layouts: { layout: ViewLayout; label: string; icon: "paneSingle" | "paneColumns" | "paneQuad" }[] = [
-  { layout: "single", label: "One view", icon: "paneSingle" },
-  { layout: "columns", label: "Two views", icon: "paneColumns" },
-  { layout: "quad", label: "Four views", icon: "paneQuad" },
+const layouts: {
+  layout: ViewLayout;
+  label: string;
+  icon: "paneSingle" | "paneColumns" | "paneRows" | "paneQuad";
+  shortcut: () => string;
+}[] = [
+  { layout: "single", label: "One view", icon: "paneSingle", shortcut: () => "" },
+  { layout: "columns", label: "Side by side", icon: "paneColumns", shortcut: () => splitShortcut("right") },
+  { layout: "rows", label: "Stacked", icon: "paneRows", shortcut: () => splitShortcut("down") },
+  { layout: "quad", label: "Four views", icon: "paneQuad", shortcut: () => ctrlAltShortcut("Q") },
 ];
 
 const displayModes: { mode: DisplayMode; label: string; icon: "lit" | "clay" | "wireframe" }[] = [
@@ -154,7 +160,7 @@ function LayoutMenu({ session }: { session: AssetSession }) {
                   </DropdownMenu.ItemIndicator>
                 </span>
                 <span className="mi-label">{option.label}</span>
-                <span className="mi-len">{option.layout === "quad" ? ctrlAltShortcut("Q") : ""}</span>
+                <span className="mi-len">{option.shortcut()}</span>
               </DropdownMenu.RadioItem>
             ))}
           </DropdownMenu.RadioGroup>

@@ -379,7 +379,7 @@ export const commands = {
   }),
   "view.setLayout": command({
     description:
-      "Split the view into panes with their own cameras: one, two side by side, or four, where the top, front and right views sit beside a free camera. The clip, frame, parts and comments stay shared. Camera commands and screenshots use the focused pane: focused, counted left to right and then top to bottom, or else the free one after a change.",
+      "Split the view into panes with their own cameras: one, two side by side, two stacked, or four, where the top, front and right views sit beside a free camera. The clip, frame, parts and comments stay shared. Camera commands and screenshots use the focused pane: focused, counted left to right and then top to bottom, or else the free one after a change.",
     runsIn: "view",
     input: z.object({ ...assetRef, layout: viewLayoutSchema, focused: indexSchema.optional() }),
     output: z.void(),

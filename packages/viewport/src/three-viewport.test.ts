@@ -740,6 +740,23 @@ describe("panes", () => {
     expect(moves).toHaveLength(4);
   });
 
+  it("stacks two panes, the second from the front, with a line between them to drag", () => {
+    view.setLayout("rows");
+    expect(views()).toEqual(["perspective", "front"]);
+    expect(divider("horizontal").hidden).toBe(false);
+    expect(divider("vertical").hidden).toBe(true);
+    expect(divider("corner").hidden).toBe(true);
+    dragDivider(divider("horizontal"), [100, 150], [100, 180]);
+    expect(view.getLayout().dividers).toEqual({ x: 0.5, y: 0.6 });
+    expect(view.paneSize()).toEqual({ width: 400, height: 180 });
+    runFrames();
+    expect(fake.renderer.viewports.slice(-3)).toEqual([
+      [0, 120, 400, 180],
+      [0, 0, 400, 120],
+      [0, 0, 400, 300],
+    ]);
+  });
+
   it("moves both lines of four panes from where they cross, and keeps given lines until the layout changes", () => {
     view.setLayout("quad");
     dragDivider(divider("corner"), [200, 150], [160, 180]);

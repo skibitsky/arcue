@@ -186,11 +186,11 @@ function overlayKey(overlay: HTMLElement): string {
  */
 function PaneGizmos({ session }: { session: AssetSession }) {
   const ready = useSelect(session.state, (state) => state.viewportReady);
-  useSelect(session.state, (state) => state.layout);
+  const layout = useSelect(session.state, (state) => state.layout);
   useSelect(session.camera, (camera) => camera.focuses);
   const overlays = ready ? (session.viewport?.paneOverlays() ?? []) : [];
   return overlays.map((overlay, pane) =>
-    createPortal(<ViewGizmo session={session} pane={pane} panes={overlays.length} />, overlay, overlayKey(overlay)),
+    createPortal(<ViewGizmo session={session} pane={pane} layout={layout} />, overlay, overlayKey(overlay)),
   );
 }
 

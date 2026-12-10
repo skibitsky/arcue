@@ -609,7 +609,12 @@ export class FakeViewport implements Viewport {
     layout: ViewLayout,
     options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
   ): void {
-    const sides = { single: [null], columns: [null, "front"], quad: ["top", null, "front", "right"] } as const;
+    const sides = {
+      single: [null],
+      columns: [null, "front"],
+      rows: [null, "front"],
+      quad: ["top", null, "front", "right"],
+    } as const;
     const free = sides[layout].indexOf(null);
     const cameras = sides[layout].map((side, index) =>
       structuredClone(

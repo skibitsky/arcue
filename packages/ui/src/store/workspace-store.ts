@@ -100,7 +100,7 @@ type ViewHandlers = {
 };
 
 const TOAST_MS = 3200;
-const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, quad: 4 };
+const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, rows: 2, quad: 4 };
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
@@ -522,7 +522,7 @@ export class WorkspaceStore {
       if (focused !== undefined && focused >= PANE_COUNTS[layout]) {
         throw new ArcueError("invalid-input", `The ${layout} layout has no pane ${focused}.`);
       }
-      session.setLayout(layout, focused);
+      session.setLayout(layout, focused === undefined ? {} : { focused });
     },
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),

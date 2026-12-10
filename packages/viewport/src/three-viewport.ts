@@ -59,6 +59,7 @@ const PLAYING_VISIBILITY_MS = 100;
 const LAYOUT_SIDES: Record<ViewLayout, (ViewSide | null)[]> = {
   single: [null],
   columns: [null, "front"],
+  rows: [null, "front"],
   quad: ["top", null, "front", "right"],
 };
 
@@ -303,7 +304,7 @@ export class ThreeViewport implements Viewport {
         kept.side = null;
         return kept;
       }
-      return this.createPane(layout === "columns" ? second : side);
+      return this.createPane(sides.length === 2 ? second : side);
     });
     for (const pane of this.panes.slice(0, free)) kept.element.before(pane.element);
     this.layout = layout;
@@ -928,7 +929,7 @@ export class ThreeViewport implements Viewport {
 
   private layoutPanes(): void {
     this.handles.place(this.layout, dividerLines(this.width, this.height, this.dividers));
-    const rects = paneRects(this.panes.length, this.width, this.height, this.dividers);
+    const rects = paneRects(this.layout, this.width, this.height, this.dividers);
     for (const [index, pane] of this.panes.entries()) {
       const rect = rects[index];
       if (!rect) continue;

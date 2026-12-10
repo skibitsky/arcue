@@ -1,7 +1,7 @@
 import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeScene, STONE_RESONATOR, STONE_RESONATOR_PATH } from "../../dev/sample-data";
 import type { FileHost } from "../store/view-files";
 import { flush, holdCommand, NOW, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
@@ -357,7 +357,7 @@ describe("Workspace", () => {
     const user = userEvent.setup();
     const free = viewport()?.camera;
     await user.click(screen.getByRole("button", { name: "Split view" }));
-    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Two views/ }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Side by side/ }));
     expect(viewport()?.panes.layout).toBe("columns");
     expect(viewport()?.getLayout().cameras[0]).toEqual(free);
     expect(session.viewState()?.split).toMatchObject({ layout: "columns", focused: 0 });
@@ -382,6 +382,45 @@ describe("Workspace", () => {
     fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true });
     expect(session.state.get().layout).toBe("single");
     expect(session.viewState()?.split).toBeUndefined();
+  });
+
+  it("splits right and down with Ghostty's keys, into two views and then four", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    fireEvent.keyDown(window, { key: "E", code: "KeyE", ctrlKey: true, shiftKey: true });
+    expect(session.state.get().layout).toBe("rows");
+    expect(viewport()?.getLayout().focused).toBe(0);
+    expect(screen.getAllByRole("group", { name: /^View orientation, (top|bottom)$/ })).toHaveLength(2);
+    const shown = viewport();
+    if (shown) shown.panes.dividers = { x: 0.5, y: 0.3 };
+    fireEvent.keyDown(window, { key: "E", code: "KeyE", ctrlKey: true, shiftKey: true });
+    expect(session.state.get().layout).toBe("rows");
+    fireEvent.keyDown(window, { key: "Щ", code: "KeyO", ctrlKey: true, shiftKey: true });
+    expect(session.state.get().layout).toBe("quad");
+    expect(viewport()?.getLayout().dividers).toEqual({ x: 0.5, y: 0.3 });
+    act(() => session.setLayout("single"));
+    fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true, repeat: true });
+    expect(session.state.get().layout).toBe("single");
+    fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
+    expect(session.state.get().layout).toBe("columns");
+
+    act(() => session.setLayout("single"));
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
+      expect(session.state.get().layout).toBe("single");
+      fireEvent.keyDown(window, { key: "d", code: "KeyD", metaKey: true, shiftKey: true });
+      expect(session.state.get().layout).toBe("rows");
+      act(() => session.setLayout("single"));
+      fireEvent.keyDown(window, { key: "d", code: "KeyD", metaKey: true });
+      expect(session.state.get().layout).toBe("columns");
+      await user.click(screen.getByRole("button", { name: "Split view" }));
+      const menu = within(screen.getByRole("menu"));
+      expect(menu.getByRole("menuitemradio", { name: /^Side by side/ }).textContent).toContain("⌘D");
+      expect(menu.getByRole("menuitemradio", { name: /^Stacked/ }).textContent).toContain("⌘⇧D");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("turns the focused pane with the numpad keys, and each pane's gizmo turns its own pane", async () => {
