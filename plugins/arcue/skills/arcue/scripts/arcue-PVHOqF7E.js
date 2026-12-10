@@ -6147,11 +6147,14 @@ var timeSelectionSchema = discriminatedUnion("kind", [
 		end: indexSchema
 	})
 ]).refine((time) => time.kind !== "range" || time.start <= time.end, "A range must not end before it starts.");
+/** Orthographic shows what the perspective camera shows at its target, without perspective. Absent is perspective. */
+var cameraProjectionSchema = _enum(["perspective", "orthographic"]);
 var cameraAnchorSchema = object({
 	position: vec3Schema,
 	target: vec3Schema,
 	up: vec3Schema,
-	fov: number().gt(0).lt(180)
+	fov: number().gt(0).lt(180),
+	projection: cameraProjectionSchema.optional()
 });
 var frameRangeSchema = object({
 	start: indexSchema,
@@ -8024,6 +8027,48 @@ var savedBoxSchema = object({
 	targetEdited: boolean(),
 	needsRepick: boolean()
 });
+/** The layout menu's arrangements: one pane, two side by side, two stacked, or four, two by two. */
+var viewLayoutSchema = _enum([
+	"single",
+	"columns",
+	"rows",
+	"quad"
+]);
+/** How a split lays out its two parts: side by side, or stacked. */
+var splitAxisSchema = _enum(["columns", "rows"]);
+function isPaneSplit(tree) {
+	return typeof tree === "object" && tree !== null && "split" in tree && "first" in tree && "second" in tree;
+}
+/** A tree's panes, in order. */
+function paneLeaves(tree) {
+	return isPaneSplit(tree) ? [...paneLeaves(tree.first), ...paneLeaves(tree.second)] : [tree];
+}
+var cameraSplitSchema = lazy(() => object({
+	split: splitAxisSchema,
+	share: number().min(0).max(1),
+	first: union([cameraSplitSchema, cameraAnchorSchema]),
+	second: union([cameraSplitSchema, cameraAnchorSchema])
+}));
+/** Whether a value nests splits deeper than a tree of `MAX_PANES` panes can, looked at before it is parsed. */
+function tooDeep(value, depth = 0) {
+	if (typeof value !== "object" || value === null || !("first" in value) || !("second" in value)) return false;
+	return depth >= 8 || tooDeep(value.first, depth + 1) || tooDeep(value.second, depth + 1);
+}
+/**
+* A view split into panes, each with its own camera. `focused` is the pane that camera commands act on; the view state's
+* `camera` is its camera.
+*/
+var splitViewSchema = object({
+	panes: preprocess((value, context) => {
+		if (tooDeep(value)) context.issues.push({
+			code: "custom",
+			message: "The panes nest too deep.",
+			input: value
+		});
+		return value;
+	}, cameraSplitSchema),
+	focused: indexSchema
+}).refine((split) => paneLeaves(split.panes).length <= 8, `A view has at most 8 panes.`).refine((split) => split.focused < paneLeaves(split.panes).length, "The focused pane must be one of the panes.");
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 var viewStateSchema = object({
 	camera: cameraAnchorSchema,
@@ -8048,7 +8093,9 @@ var viewStateSchema = object({
 	/** The comment box open in the tab. */
 	box: savedBoxSchema.optional(),
 	/** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
-	note: string().max(1e5).optional()
+	note: string().max(1e5).optional(),
+	/** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
+	split: splitViewSchema.optional().catch(void 0)
 });
 object({
 	tabs: array(object({
@@ -8768,7 +8815,7 @@ var commands = {
 		output: _void()
 	}),
 	"view.setCamera": command({
-		description: "Move the camera.",
+		description: "Move the camera, the focused pane's in a split view.",
 		runsIn: "view",
 		input: object({
 			...assetRef$1,
@@ -8777,8 +8824,37 @@ var commands = {
 		}),
 		output: _void()
 	}),
+	"view.setLayout": command({
+		description: "Arrange the view's panes, each with its own camera: one, two side by side, two stacked, or four, where the top, front and right views sit beside a free camera. The clip, frame, parts and comments stay shared. Camera commands and screenshots use the focused pane: focused, counted left to right and then down, or else the free one.",
+		runsIn: "view",
+		input: object({
+			...assetRef$1,
+			layout: viewLayoutSchema,
+			focused: indexSchema.optional()
+		}),
+		output: _void()
+	}),
+	"view.split": command({
+		description: `Split a pane in two, the focused one unless pane is given. The new pane, right of it or below it, looks from a side no other pane shows, orthographic, and takes the focus. A view has at most 8 panes.`,
+		runsIn: "view",
+		input: object({
+			...assetRef$1,
+			direction: _enum(["right", "down"]),
+			pane: indexSchema.optional()
+		}),
+		output: _void()
+	}),
+	"view.closePane": command({
+		description: "Close a pane of a split view, the focused one unless pane is given. The pane beside it takes its place and the focus.",
+		runsIn: "view",
+		input: object({
+			...assetRef$1,
+			pane: indexSchema.optional()
+		}),
+		output: _void()
+	}),
 	"view.frame": command({
-		description: "Fit the model in the view, or a comment's target when commentId is given.",
+		description: "Fit the model in the view, or a comment's target when commentId is given, in the focused pane of a split view.",
 		runsIn: "view",
 		input: object({
 			...assetRef$1,
@@ -8851,7 +8927,7 @@ var commands = {
 		output: _void()
 	}),
 	"view.selectComment": command({
-		description: "Select a comment, jump to its time and restore its camera and the parts it showed, always showing the part that holds its target. Null clears the selection.",
+		description: "Select a comment, jump to its time and restore its camera, in the focused pane of a split view, and the parts it showed, always showing the part that holds its target. Null clears the selection.",
 		runsIn: "view",
 		input: object({
 			...assetRef$1,
@@ -8860,7 +8936,7 @@ var commands = {
 		output: _void()
 	}),
 	"view.screenshot": command({
-		description: "Render a PNG of the asset at a time and camera, by default the ones on screen. A range renders its start frame.",
+		description: "Render a PNG of the asset at a time and camera, by default the time on screen and the focused pane's camera. A range renders its start frame.",
 		runsIn: "view",
 		input: object({
 			...assetRef$1,
@@ -9699,6 +9775,8 @@ var roundCommentSchema = object({
 		target: vec3Schema,
 		up: vec3Schema,
 		fov: number(),
+		/** Absent for a perspective camera. */
+		projection: cameraProjectionSchema.optional(),
 		label: string()
 	}),
 	/** File name inside the round's folder. */
