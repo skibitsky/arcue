@@ -3,7 +3,7 @@ import { sideAxes } from "@arcue/viewport";
 import { DropdownMenu } from "radix-ui";
 import type { KeyboardEvent, MouseEvent, RefObject } from "react";
 import { memo, useMemo, useRef, useState } from "react";
-import { altShortcut, ctrlShortcut } from "../format";
+import { altLettersOpenMenus, altShortcut } from "../format";
 import { SIDE_KEYS, UNREAL_FREE_KEY, UNREAL_SIDE_KEYS } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
@@ -33,11 +33,8 @@ const AXIS_LETTERS: Partial<Record<ViewSide, string>> = { right: "X", top: "Y", 
 
 /** Blender's numpad key and Unreal's Alt key for a side. */
 export function sideShortcuts(side: ViewSide): string[] {
-  const keys: string[] = [];
-  for (const [key, [first, second]] of Object.entries(SIDE_KEYS)) {
-    if (side === first) keys.push(key);
-    if (side === second) keys.push(ctrlShortcut(key));
-  }
+  const keys = Object.entries(SIDE_KEYS).flatMap(([key, keySide]) => (keySide === side ? [key] : []));
+  if (altLettersOpenMenus()) return keys;
   for (const [key, [first, second]] of Object.entries(UNREAL_SIDE_KEYS)) {
     if (side === first) keys.push(altShortcut(key));
     if (side === second) keys.push(altShortcut(key, { shift: true }));
@@ -256,7 +253,11 @@ const GizmoMenu = memo(function GizmoMenu({
               else session.viewFree();
             }}
           >
-            <MenuRadio value={FREE} label="Free" shortcuts={[altShortcut(UNREAL_FREE_KEY)]} />
+            <MenuRadio
+              value={FREE}
+              label="Free"
+              shortcuts={altLettersOpenMenus() ? [] : [altShortcut(UNREAL_FREE_KEY)]}
+            />
             {SIDES.map((option) => (
               <MenuRadio key={option} value={option} label={SIDE_NAMES[option]} shortcuts={shortcuts[option]} />
             ))}

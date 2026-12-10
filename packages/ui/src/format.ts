@@ -107,21 +107,26 @@ export function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }
 
-/** Shortcut text for tooltips: "⌘⇧C" on macOS, "Ctrl+Shift+C" elsewhere. */
-export function modShortcut(key: string, options: { shift?: boolean } = {}): string {
-  if (isMacPlatform()) return `⌘${options.shift ? "⇧" : ""}${key}`;
-  return `Ctrl+${options.shift ? "Shift+" : ""}${key}`;
+/**
+ * Whether the browser opens its menus with Alt and a letter even while a page has focus, as Firefox does on Windows and
+ * Linux, so that Arcue leaves those keys to it.
+ */
+export function altLettersOpenMenus(): boolean {
+  if (typeof navigator === "undefined" || isMacPlatform()) return false;
+  return /\bFirefox\//.test(navigator.userAgent);
+}
+
+const KEY_NAMES: Readonly<Record<string, string>> = { "↩": "Enter", "⌫": "Backspace" };
+
+/** Shortcut text for tooltips: "⌘↩" on macOS, "Ctrl+Enter" elsewhere. */
+export function modShortcut(key: string): string {
+  return isMacPlatform() ? `⌘${key}` : `Ctrl+${KEY_NAMES[key] ?? key}`;
 }
 
 /** Shortcut text for Alt, Option on macOS: "⌥⇧H" there, "Alt+Shift+H" elsewhere. */
 export function altShortcut(key: string, options: { shift?: boolean } = {}): string {
   if (isMacPlatform()) return `⌥${options.shift ? "⇧" : ""}${key}`;
   return `Alt+${options.shift ? "Shift+" : ""}${key}`;
-}
-
-/** Shortcut text for Ctrl, which stays Ctrl on macOS: "⌃1" there, "Ctrl+1" elsewhere. */
-export function ctrlShortcut(key: string): string {
-  return isMacPlatform() ? `⌃${key}` : `Ctrl+${key}`;
 }
 
 /** Shortcut text for Shift: "⇧D" on macOS, "Shift+D" elsewhere. */

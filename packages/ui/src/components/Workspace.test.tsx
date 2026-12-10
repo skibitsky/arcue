@@ -1,10 +1,11 @@
 import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeScene, STONE_RESONATOR, STONE_RESONATOR_PATH } from "../../dev/sample-data";
 import type { FileHost } from "../store/view-files";
 import { flush, holdCommand, NOW, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
+import { sideShortcuts } from "./ViewGizmo";
 import { Workspace } from "./Workspace";
 
 /** Ends a CSS animation. jsdom has no AnimationEvent, so React listens for the prefixed event there. */
@@ -169,7 +170,7 @@ describe("Workspace", () => {
     expect(session.state.get().tool).toBe("view");
   });
 
-  it("looks from the sides with Blender's numpad keys, on the numpad or the digit row", async () => {
+  it("looks from the sides with Blender's numpad keys, on the numpad or the digit row, and leaves Ctrl and a digit to the browser", async () => {
     const { viewport } = await renderStone();
     const direction = () => {
       const camera = viewport()?.camera;
@@ -181,10 +182,13 @@ describe("Workspace", () => {
     fireEvent.keyDown(window, { key: "3", code: "Numpad3" });
     expect(direction()).toEqual([1, 0, 0]);
     expect(viewport()?.camera.projection).toBeUndefined();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7", ctrlKey: true });
-    expect(direction()).toEqual([0, -1, 0]);
-    fireEvent.keyDown(window, { key: "9", code: "Numpad9" });
+    expect(fireEvent.keyDown(window, { key: "7", code: "Digit7", ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "1", code: "Numpad1", ctrlKey: true })).toBe(true);
+    expect(direction()).toEqual([1, 0, 0]);
+    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
     expect(direction()).toEqual([0, 1, 0]);
+    fireEvent.keyDown(window, { key: "9", code: "Numpad9" });
+    expect(direction()).toEqual([0, -1, 0]);
     fireEvent.keyDown(window, { key: "5", code: "Numpad5" });
     expect(viewport()?.camera.projection).toBe("orthographic");
     fireEvent.keyDown(window, { key: "1", code: "Digit1" });
@@ -279,6 +283,29 @@ describe("Workspace", () => {
     expect(other.defaultPrevented).toBe(false);
   });
 
+  it("leaves Alt and a letter to Firefox on Windows and Linux, which opens its menus with them", async () => {
+    expect(sideShortcuts("back")).toEqual(["Alt+Shift+H"]);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0",
+    );
+    try {
+      const { viewport } = await renderStone();
+      const before = viewport()?.camera;
+      for (const press of [
+        { key: "h", code: "KeyH", altKey: true },
+        { key: "H", code: "KeyH", altKey: true, shiftKey: true },
+        { key: "g", code: "KeyG", altKey: true },
+      ]) {
+        expect(fireEvent.keyDown(window, press)).toBe(true);
+      }
+      expect(viewport()?.camera).toEqual(before);
+      expect(sideShortcuts("front")).toEqual(["1"]);
+      expect(sideShortcuts("back")).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("looks from a side, keeping the projection, switches it and goes back to the free view from the axis gizmo", async () => {
     const { viewport } = await renderStone();
     const user = userEvent.setup();
@@ -322,7 +349,7 @@ describe("Workspace", () => {
     const menu = within(screen.getByRole("menu", { name: "View" }));
     expect(menu.getByRole("menuitemradio", { name: /^Front/ }).getAttribute("aria-checked")).toBe("true");
     expect(menu.getByRole("menuitemradio", { name: /^Right/ }).textContent).toMatch(/3.*(Alt\+Shift\+K|⌥⇧K)/);
-    expect(menu.getByRole("menuitemradio", { name: /^Back/ }).textContent).toMatch(/(Ctrl\+1|⌃1).*(Alt\+Shift\+H|⌥⇧H)/);
+    expect(menu.getByRole("menuitemradio", { name: /^Back/ }).textContent).toMatch(/^Back(Alt\+Shift\+H|⌥⇧H)$/);
     expect(menu.getByRole("menuitemradio", { name: /^Free/ }).textContent).toMatch(/Alt\+G|⌥G/);
     await user.click(menu.getByRole("menuitemradio", { name: /^Bottom/ }));
     const bottom = viewport()?.camera;
@@ -521,15 +548,21 @@ describe("Workspace", () => {
     expect(client.calls.some((call) => call.name === "review.undo")).toBe(true);
   });
 
-  it("ignores shortcuts while typing, except Copy prompt", async () => {
+  it("ignores shortcuts while typing, except Copy prompt with Ctrl+Enter, which leaves the text unsaved", async () => {
     const { session, client } = await renderStone();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("textbox", { name: "Comment without a pin" }));
+    const field = screen.getByRole("textbox", { name: "Comment without a pin" });
+    await user.click(field);
     await user.keyboard("c");
     expect(session.state.get().tool).toBe("view");
     await user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
     await act(() => flush());
-    expect(client.calls.some((call) => call.name === "round.copy")).toBe(true);
+    expect(client.calls.some((call) => call.name === "round.copy")).toBe(false);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "round.copy")).toHaveLength(1);
+    expect(client.calls.some((call) => call.name === "comment.create")).toBe(false);
+    expect(field).toHaveProperty("value", "c");
   });
 
   it("keeps a clip or range of one or two frames still: steps between frames, with play, loop and speed off", async () => {

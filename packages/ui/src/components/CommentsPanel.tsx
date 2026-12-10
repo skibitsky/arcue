@@ -2,6 +2,7 @@ import type { Comment } from "@arcue/protocol";
 import type { KeyboardEvent } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clipDisplayName, formatWhen, modShortcut, targetLabel, timeLabel } from "../format";
+import { isSubmitKey } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
 import type { HistoryItem } from "../store/history";
 import { currentMessage, historyRounds, pendingFollowUp, queuedComments, roundSummaryText } from "../store/history";
@@ -280,7 +281,7 @@ function NoteField({ session }: { session: AssetSession }) {
     if (added && session.state.get().note === text) session.setNoteText("");
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (isSubmitKey(event.nativeEvent)) {
       event.preventDefault();
       void submit();
     } else if (event.key === "Escape") {
@@ -317,7 +318,7 @@ function NoteField({ session }: { session: AssetSession }) {
 function CopyPromptButton({ session, count }: { session: AssetSession; count: number }) {
   const label = session.sendLabel ?? "Copy prompt";
   return (
-    <Tip label={label} shortcut={modShortcut("C", { shift: true })}>
+    <Tip label={label} shortcut={modShortcut("↩")}>
       <button type="button" className="primary" disabled={count === 0} onClick={() => void session.copyPrompt()}>
         <Icon name={session.sendLabel ? "sent" : "copy"} />
         <span>{label}</span>
