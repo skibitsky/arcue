@@ -36,6 +36,7 @@ Arcue is in early development. It opens FBX and Blender files.
 - **Live reload.** Every export shows up on its own, and reviews follow renamed files, even through Unity GUIDs.
 - **Warnings your agent can fix.** Copy missing textures and import problems as a prompt in one click.
 - **Inspection views.** Lit, clay and wireframe, a skeleton overlay, and triangle and bone counts.
+- **Split views.** Watch one model from several cameras at the same frame, with front, side and top views in perspective or orthographic.
 
 ## Ways to use it
 
