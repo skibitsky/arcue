@@ -318,7 +318,7 @@ function NoteField({ session }: { session: AssetSession }) {
 function CopyPromptButton({ session, count }: { session: AssetSession; count: number }) {
   const label = session.sendLabel ?? "Copy prompt";
   return (
-    <Tip label={label} shortcut={modShortcut("↩")}>
+    <Tip label={label} shortcut={modShortcut("↵")}>
       <button type="button" className="primary" disabled={count === 0} onClick={() => void session.copyPrompt()}>
         <Icon name={session.sendLabel ? "sent" : "copy"} />
         <span>{label}</span>

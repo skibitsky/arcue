@@ -116,9 +116,9 @@ export function altLettersOpenMenus(): boolean {
   return /\bFirefox\//.test(navigator.userAgent);
 }
 
-const KEY_NAMES: Readonly<Record<string, string>> = { "↩": "Enter", "⌫": "Backspace" };
+const KEY_NAMES: Readonly<Record<string, string>> = { "↵": "Enter", "⌫": "Backspace" };
 
-/** Shortcut text for tooltips: "⌘↩" on macOS, "Ctrl+Enter" elsewhere. */
+/** Shortcut text for tooltips: "⌘↵" on macOS, "Ctrl+Enter" elsewhere. */
 export function modShortcut(key: string): string {
   return isMacPlatform() ? `⌘${key}` : `Ctrl+${KEY_NAMES[key] ?? key}`;
 }

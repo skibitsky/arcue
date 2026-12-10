@@ -301,6 +301,8 @@ describe("Workspace", () => {
       expect(viewport()?.camera).toEqual(before);
       expect(sideShortcuts("front")).toEqual(["1"]);
       expect(sideShortcuts("back")).toEqual([]);
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      expect(sideShortcuts("back")).toEqual(["⌥⇧H"]);
     } finally {
       vi.restoreAllMocks();
     }
@@ -563,6 +565,26 @@ describe("Workspace", () => {
     expect(client.calls.filter((call) => call.name === "round.copy")).toHaveLength(1);
     expect(client.calls.some((call) => call.name === "comment.create")).toBe(false);
     expect(field).toHaveProperty("value", "c");
+  });
+
+  it("copies the prompt with Cmd+Enter on a button that opens a menu with Enter, and leaves it to a focused link", async () => {
+    const { client } = await renderStone();
+    const user = userEvent.setup();
+    const copies = () => client.calls.filter((call) => call.name === "round.copy").length;
+    screen.getByRole("button", { name: "Playback speed: 1×" }).focus();
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    await act(() => flush());
+    expect(copies()).toBe(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+    const link = document.createElement("a");
+    link.href = "https://example.com/";
+    link.textContent = "Docs";
+    screen.getByRole("region", { name: "Timeline" }).append(link);
+    link.focus();
+    expect(fireEvent.keyDown(link, { key: "Enter", code: "Enter", ctrlKey: true })).toBe(true);
+    await act(() => flush());
+    expect(copies()).toBe(1);
+    link.remove();
   });
 
   it("keeps a clip or range of one or two frames still: steps between frames, with play, loop and speed off", async () => {

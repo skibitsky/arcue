@@ -113,12 +113,16 @@ function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
 }
 
 /**
- * Cmd+Enter or Ctrl+Enter copies the prompt, also while typing. A focused link keeps it, since browsers open the link
- * in a new tab with it.
+ * Cmd+Enter or Ctrl+Enter copies the prompt from anywhere in the window, also while typing or on a button that opens a
+ * menu with Enter, so it runs before the window's other keys. A focused link keeps it, since browsers open the link in
+ * a new tab with it. Returns true when the key was used.
  */
-function isCopyKey(event: KeyboardEvent, target: Element | null): boolean {
+export function handleCopyKey(event: KeyboardEvent, session: AssetSession): boolean {
   if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return false;
-  return !event.isComposing && !target?.closest("a[href]");
+  const target = event.target instanceof Element ? event.target : null;
+  if (event.isComposing || target?.closest("a[href]")) return false;
+  if (!event.repeat) void session.copyPrompt();
+  return true;
 }
 
 /** Enter alone saves a comment: Shift+Enter starts a new line, and with Cmd or Ctrl it copies the prompt. */
@@ -145,12 +149,7 @@ export function handleShortcut(
   const target = event.target instanceof Element ? event.target : null;
   const mod = event.metaKey || event.ctrlKey;
   const key = event.key;
-  if (event.defaultPrevented) return false;
-  if (isCopyKey(event, target)) {
-    if (!event.repeat) void session.copyPrompt();
-    return true;
-  }
-  if (inTextField(target)) return false;
+  if (event.defaultPrevented || inTextField(target)) return false;
   const history = options.history ? historyKey(event) : null;
   if (history === "undo") void session.undo();
   if (history === "redo") void session.redo();
