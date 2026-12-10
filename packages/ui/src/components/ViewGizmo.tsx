@@ -1,4 +1,3 @@
-import type { ViewLayout } from "@arcue/protocol";
 import type { ViewSide } from "@arcue/viewport";
 import { sideAxes } from "@arcue/viewport";
 import { DropdownMenu } from "radix-ui";
@@ -10,6 +9,7 @@ import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import { Tip } from "./controls";
 import { Icon } from "./Icon";
+import { SplitItems } from "./Toolbar";
 
 const SIZE = 84;
 const REACH = 30;
@@ -31,13 +31,6 @@ const SIDES: readonly ViewSide[] = ["front", "back", "right", "left", "top", "bo
 /** The positive axes, which carry their letter and a line from the center. */
 const AXIS_LETTERS: Partial<Record<ViewSide, string>> = { right: "X", top: "Y", front: "Z" };
 
-const PANE_PLACES: Readonly<Record<ViewLayout, readonly string[]>> = {
-  single: [],
-  columns: ["left", "right"],
-  rows: ["top", "bottom"],
-  quad: ["top left", "top right", "bottom left", "bottom right"],
-};
-
 /** Blender's numpad key and Unreal's Alt key for a side. */
 export function sideShortcuts(side: ViewSide): string[] {
   const keys: string[] = [];
@@ -57,9 +50,8 @@ export function sideShortcuts(side: ViewSide): string[] {
  * orthographic, Shift and the center go back to the free view, and the context menu lists every view. Each acts on its
  * pane. In a split view the focused pane's name stands out.
  */
-export function ViewGizmo({ session, pane, layout }: { session: AssetSession; pane: number; layout: ViewLayout }) {
-  const split = layout !== "single";
-  const panePlace = PANE_PLACES[layout][pane];
+export function ViewGizmo({ session, pane, count }: { session: AssetSession; pane: number; count: number }) {
+  const split = count > 1;
   const ready = useSelect(session.state, (state) => state.viewportReady);
   const view = useSelect(session.camera, (camera) => camera.views[pane] ?? null);
   const side = useSelect(session.camera, () => session.viewSide(pane));
@@ -88,7 +80,7 @@ export function ViewGizmo({ session, pane, layout }: { session: AssetSession; pa
   return (
     <fieldset
       className="gizmo"
-      aria-label={panePlace ? `View orientation, ${panePlace}` : "View orientation"}
+      aria-label={split ? `View orientation, view ${pane + 1}` : "View orientation"}
       onContextMenu={(event) => openMenu(event, false)}
       onKeyDown={(event) => {
         if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) openMenu(event, true);
@@ -286,6 +278,8 @@ const GizmoMenu = memo(function GizmoMenu({
             <span className="mi-label">Orthographic</span>
             <span className="mi-len">5</span>
           </DropdownMenu.CheckboxItem>
+          <DropdownMenu.Separator className="menu-sep" />
+          <SplitItems session={session} pane={pane} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

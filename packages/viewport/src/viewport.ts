@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, PaneDividers, TimeSelection, ViewLayout } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
 import type {
   CameraAnchor,
   PartView,
@@ -71,10 +71,10 @@ export interface ViewportEvents {
    * The UI uses it with `screenPosition` to keep the comment box beside its pin.
    */
   cameraChange: { camera: CameraAnchor; pane: number };
-  /** Another pane took the focus, as when the pointer goes down in it, or the layout changed. */
+  /** Another pane took the focus, as when the pointer goes down in it, or the panes changed. */
   focusChange: { pane: number };
   /** A drag, key or double click moved the lines between panes, sent once it is done. */
-  dividersChange: { dividers: PaneDividers };
+  dividersChange: Record<string, never>;
   /**
    * The browser took the view's graphics context away, as after a GPU reset. The view draws nothing until the context
    * comes back, then rebuilds itself and sends `contextRestored`.
@@ -87,13 +87,12 @@ export type ViewportEventName = keyof ViewportEvents;
 
 /** The panes of a view. */
 export interface PaneLayout {
-  layout: ViewLayout;
-  /** Each pane's camera, or where it is animating to, left to right and then top to bottom. */
+  /** How the view is split, with each pane's camera, or where it is animating to. */
+  panes: PaneTree<CameraAnchor>;
+  /** The cameras in pane order: the first part of each split before the second. */
   cameras: CameraAnchor[];
   /** The pane that the camera, framing, `screenPosition`, `computeContext` and screenshots use. */
   focused: number;
-  /** Where the lines between panes sit; a layout change makes them even. */
-  dividers: PaneDividers;
 }
 
 /** Where an anchor's point is on screen, in CSS pixels from the container's top left. */
@@ -143,14 +142,23 @@ export interface Viewport {
   /** Brush radius in CSS pixels. */
   setBrushSize(radius: number): void;
   /**
-   * Splits the view into panes that share the scene, time, parts and comments, each with its own camera. Without
-   * cameras, the focused pane's camera moves to the free pane, the focused one, and the others look from the front, or
-   * in four panes from the top, front and right, orthographic and fitting the model.
+   * Arranges the view as the layout menu does, in panes that share the scene, time, parts and comments, each with its
+   * own camera. The focused pane's camera moves to the free pane, which takes the focus, and the others look from the
+   * front, or in four panes from the top, front and right, orthographic and fitting the model.
    */
-  setLayout(
-    layout: ViewLayout,
-    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
-  ): void;
+  setLayout(layout: ViewLayout): void;
+  /** Splits the view into panes with the given cameras, as a saved view state holds them. */
+  setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }): void;
+  /**
+   * Splits a pane, the focused one by default, in two, as Ghostty does: the new pane, right of it for columns or below
+   * it for rows, looks from a side no pane shows, orthographic, and takes the focus. Returns false when the view has
+   * `MAX_PANES` panes or the pane is too small to split.
+   */
+  splitPane(split: SplitAxis, pane?: number): boolean;
+  /** Closes a pane, the focused one by default; the pane beside it takes its room and the focus. */
+  closePane(pane?: number): boolean;
+  /** Gives every pane the same room along each line, as Ghostty's equalize does. */
+  evenPanes(): void;
   getLayout(): PaneLayout;
   /** Gives a pane the focus, as a pointer going down in it does. A pane keeps the focus while a gesture in it lasts. */
   focusPane(pane: number): void;

@@ -6,7 +6,6 @@ import type {
   CoreClient,
   DisplayMode,
   FrameRange,
-  PaneDividers,
   PartView,
   ReviewCandidate,
   ReviewFile,
@@ -16,7 +15,7 @@ import type {
   ViewState,
   WarningSubject,
 } from "@arcue/protocol";
-import { ArcueError } from "@arcue/protocol";
+import { ArcueError, isPaneSplit } from "@arcue/protocol";
 import type { CameraAnchor, Clip, SceneDescription, SpatialAnchor, TimeAnchor } from "@arcue/scene";
 import {
   defaultPartView,
@@ -29,8 +28,8 @@ import {
   subjectMeshes,
   withPartVisible,
 } from "@arcue/scene";
-import type { CommentOverlay, ScreenPosition, ToolId, Viewport, ViewSide } from "@arcue/viewport";
-import { angledCamera, cameraSide, oppositeCamera, sideCamera, toggleProjection } from "@arcue/viewport";
+import type { CommentOverlay, PaneLayout, ScreenPosition, ToolId, Viewport, ViewSide } from "@arcue/viewport";
+import { angledCamera, cameraSide, layoutOf, oppositeCamera, sideCamera, toggleProjection } from "@arcue/viewport";
 import { plural } from "../format";
 import type { ImageUrls } from "../image-urls";
 import { commentPartView } from "./comment-view";
@@ -49,15 +48,8 @@ const SCREENSHOT_WIDTH = 1280;
 const THUMBNAIL_RETRY_MS = 2000;
 const THUMBNAIL_ATTEMPTS = 3;
 
-/** Where Ghostty's split keys add a pane. */
+/** Where a split adds a pane: right of the focused one, or below it. */
 export type SplitDirection = "right" | "down";
-
-const SPLITS: Readonly<Record<ViewLayout, Partial<Record<SplitDirection, ViewLayout>>>> = {
-  single: { right: "columns", down: "rows" },
-  columns: { down: "quad" },
-  rows: { right: "quad" },
-  quad: {},
-};
 let nextBoxId = 1;
 
 export type ToastKind = "copied" | "info" | "alert";
@@ -147,8 +139,10 @@ export interface SessionState {
   parts: PartView;
   /** The outline drawer is open; it shows only when `hasOutline` holds for the scene. */
   outlineOpen: boolean;
-  /** How the 3D view is split into panes with their own cameras. */
-  layout: ViewLayout;
+  /** The layout menu arrangement the 3D view's panes have, or null for any other split. */
+  layout: ViewLayout | null;
+  /** How many panes, each with its own camera, the 3D view is split into. */
+  paneCount: number;
   brushSize: number;
   clip: string | null;
   loop: boolean;
@@ -200,6 +194,8 @@ export class AssetSession {
   #viewport: Viewport | null = null;
   /** Each pane's last camera between sides, whose direction the free view goes back to. */
   #freeCameras: (CameraAnchor | undefined)[] = [];
+  /** The panes of the last view, which a new view of the same tab takes. */
+  #keptPanes: PaneLayout | null = null;
   #unbindViewport: (() => void) | null = null;
   #sceneOnViewport: SceneDescription | null = null;
   #sceneShown: SceneDescription | null = null;
@@ -239,6 +235,7 @@ export class AssetSession {
       parts: defaultPartView(),
       outlineOpen: false,
       layout: "single",
+      paneCount: 1,
       brushSize: 22,
       clip: null,
       loop: true,
@@ -445,15 +442,20 @@ export class AssetSession {
         this.#scheduleReport();
       }),
     ];
-    const { layout } = this.state.get();
     this.camera.patch({ views: [] });
-    if (this.#initialViewApplied && layout !== "single") viewport.setLayout(layout);
+    const kept = this.#keptPanes;
+    this.#keptPanes = null;
+    if (this.#initialViewApplied && kept && isPaneSplit(kept.panes)) {
+      viewport.setPanes(kept.panes, { focused: kept.focused });
+      this.#syncPanes();
+    }
     this.#unbindViewport = () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
     void this.#applyScene();
     return () => {
       if (this.#viewport !== viewport) return;
+      this.#keptPanes = viewport.getLayout();
       this.#unbindViewport?.();
       this.#unbindViewport = null;
       this.#viewport = null;
@@ -494,10 +496,9 @@ export class AssetSession {
     this.#savedView = null;
     this.#pendingShow = null;
     if (saved?.split) {
-      const { layout, cameras, focused, dividers } = saved.split;
-      viewport.setLayout(layout, { cameras, focused, ...(dividers ? { dividers } : {}) });
-      this.state.patch({ layout });
+      viewport.setPanes(saved.split.panes, { focused: saved.split.focused });
       this.#freeCameras = [];
+      this.#syncPanes();
     }
     if (saved) {
       viewport.setCamera(saved.camera, { animate: false });
@@ -654,29 +655,20 @@ export class AssetSession {
   }
 
   /**
-   * Splits the 3D view into panes with their own cameras. The focused pane's camera moves to the free pane, and the
-   * others look from the sides. The free pane takes the focus, or the given one.
+   * Arranges the 3D view as the layout menu does. The focused pane's camera moves to the free pane, and the others look
+   * from the sides. The free pane takes the focus, or the given one.
    */
-  setLayout(layout: ViewLayout, options: { focused?: number; dividers?: PaneDividers } = {}): void {
+  setLayout(layout: ViewLayout, options: { focused?: number } = {}): void {
     const viewport = this.#viewport;
-    const { focused, dividers } = options;
     if (!viewport || !this.state.get().viewportReady) return;
-    if (this.state.get().layout === layout) {
-      if (focused !== undefined) viewport.focusPane(focused);
-      return;
+    if (this.state.get().layout !== layout) {
+      const free = this.#freeCameras[viewport.getLayout().focused];
+      viewport.setLayout(layout);
+      this.#freeCameras = [];
+      if (free) this.#freeCameras[viewport.getLayout().focused] = free;
     }
-    const before = viewport.getLayout().focused;
-    viewport.setLayout(layout, {
-      ...(focused === undefined ? {} : { focused }),
-      ...(dividers === undefined ? {} : { dividers }),
-    });
-    const after = viewport.getLayout();
-    const free = this.#freeCameras[before];
-    this.#freeCameras = [];
-    if (free && focused === undefined) this.#freeCameras[after.focused] = free;
-    this.state.patch({ layout });
-    this.camera.patch({ tick: this.camera.get().tick + 1, views: after.cameras });
-    this.#scheduleReport();
+    if (options.focused !== undefined) viewport.focusPane(options.focused);
+    this.#panesChanged();
   }
 
   /** Ctrl+Alt+Q, as in Blender: four panes, or one again. */
@@ -685,15 +677,65 @@ export class AssetSession {
   }
 
   /**
-   * Ghostty's split keys on the panes' grid: one view splits into two side by side or stacked, and two split the other
-   * way into four, keeping the line between them.
+   * Splits a pane, the focused one by default, as Ghostty does: the new pane, right of it or below it, looks from a side
+   * no pane shows and takes the focus. Returns false when the view has the most panes or the pane is too small.
    */
-  split(direction: SplitDirection): void {
-    const { layout } = this.state.get();
-    const next = SPLITS[layout][direction];
-    if (!next) return;
-    const dividers = layout === "single" ? undefined : this.#viewport?.getLayout().dividers;
-    this.setLayout(next, dividers ? { dividers } : {});
+  split(direction: SplitDirection, pane?: number): boolean {
+    const viewport = this.#viewport;
+    if (!viewport || !this.state.get().viewportReady) return false;
+    const index = pane ?? viewport.getLayout().focused;
+    const free = this.#freeCameras;
+    this.#freeCameras = [...free.slice(0, index + 1), undefined, ...free.slice(index + 1)];
+    if (!viewport.splitPane(direction === "right" ? "columns" : "rows", index)) {
+      this.#freeCameras = free;
+      return false;
+    }
+    this.#panesChanged();
+    return true;
+  }
+
+  /** Closes a pane, the focused one by default; the pane beside it takes its room and the focus. */
+  closePane(pane?: number): boolean {
+    const viewport = this.#viewport;
+    if (!viewport || !this.state.get().viewportReady) return false;
+    const index = pane ?? viewport.getLayout().focused;
+    const free = this.#freeCameras;
+    this.#freeCameras = free.filter((_, at) => at !== index);
+    if (!viewport.closePane(index)) {
+      this.#freeCameras = free;
+      return false;
+    }
+    this.#panesChanged();
+    return true;
+  }
+
+  /** Moves the focus to the next pane, or the one before, round from the last to the first. */
+  focusNextPane(step: 1 | -1): void {
+    const viewport = this.#viewport;
+    if (!viewport) return;
+    const { focused, cameras } = viewport.getLayout();
+    if (cameras.length > 1) viewport.focusPane((focused + step + cameras.length) % cameras.length);
+  }
+
+  /** Gives every pane the same room along each line between them. */
+  evenPanes(): void {
+    const viewport = this.#viewport;
+    if (!viewport || this.state.get().paneCount < 2) return;
+    viewport.evenPanes();
+    this.#scheduleReport();
+  }
+
+  #syncPanes(): void {
+    const viewport = this.#viewport;
+    if (!viewport) return;
+    const { panes, cameras } = viewport.getLayout();
+    this.state.patch({ layout: layoutOf(panes), paneCount: cameras.length });
+    this.camera.patch({ tick: this.camera.get().tick + 1, views: cameras });
+  }
+
+  #panesChanged(): void {
+    this.#syncPanes();
+    this.#scheduleReport();
   }
 
   /**
@@ -1618,16 +1660,7 @@ export class AssetSession {
       ...(this.#offerDismissed ? { relinkOfferDismissed: true } : {}),
       ...(box ? { box: savedBox(box) } : {}),
       ...(note !== "" ? { note } : {}),
-      ...(panes.layout !== "single"
-        ? {
-            split: {
-              layout: panes.layout,
-              cameras: panes.cameras,
-              focused: panes.focused,
-              ...(panes.dividers.x !== 0.5 || panes.dividers.y !== 0.5 ? { dividers: panes.dividers } : {}),
-            },
-          }
-        : {}),
+      ...(isPaneSplit(panes.panes) ? { split: { panes: panes.panes, focused: panes.focused } } : {}),
     };
   }
 

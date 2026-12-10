@@ -1,6 +1,6 @@
 import type { ViewSide } from "@arcue/viewport";
 import { isMacPlatform } from "./format";
-import type { AssetSession, SplitDirection } from "./store/asset-session";
+import type { AssetSession } from "./store/asset-session";
 
 const TEXT_FIELDS =
   "input:not([type='range'], [type='checkbox'], [type='radio'], [type='button'], [type='submit']), textarea, select, [contenteditable='true']";
@@ -82,18 +82,30 @@ function isQuadKey(event: KeyboardEvent): boolean {
 }
 
 /**
- * Ghostty's split keys: Cmd+D splits right and Cmd+Shift+D down on macOS, Ctrl+Shift+O and Ctrl+Shift+E elsewhere. The
- * letter is read from the key's place on layouts whose keys type other letters.
+ * Ghostty's split keys without their modifier, which Claude, Codex, the browsers and the systems leave alone: D splits
+ * right, Shift+D down, Shift+W closes the focused pane, Shift+[ and Shift+] move the focus to the pane before or after,
+ * and = evens the panes out. The bracket is read from the key's place, since Shift changes what it types.
  */
-function splitKey(event: KeyboardEvent): SplitDirection | null {
-  if (event.altKey) return null;
-  const letter = (/^[a-z]$/i.test(event.key) ? event.key : /^Key([A-Z])$/.exec(event.code)?.[1])?.toUpperCase();
-  if (isMacPlatform()) {
-    if (!event.metaKey || event.ctrlKey || letter !== "D") return null;
-    return event.shiftKey ? "down" : "right";
+function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
+  const letter = event.key.toLowerCase();
+  if (letter === "d") {
+    if (!event.repeat) session.split(event.shiftKey ? "down" : "right");
+    return true;
   }
-  if (!event.ctrlKey || !event.shiftKey || event.metaKey) return null;
-  return letter === "O" ? "right" : letter === "E" ? "down" : null;
+  if (letter === "w" && event.shiftKey) {
+    if (!event.repeat) session.closePane();
+    return true;
+  }
+  const bracket = event.shiftKey ? /^Bracket(Left|Right)$/.exec(event.code)?.[1] : undefined;
+  if (bracket) {
+    session.focusNextPane(bracket === "Left" ? -1 : 1);
+    return true;
+  }
+  if (event.key === "=") {
+    session.evenPanes();
+    return true;
+  }
+  return false;
 }
 
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
@@ -139,12 +151,8 @@ export function handleShortcut(
     if (!event.repeat) session.toggleQuad();
     return true;
   }
-  const split = splitKey(event);
-  if (split) {
-    if (!event.repeat) session.split(split);
-    return true;
-  }
   if (mod || event.altKey) return false;
+  if (paneKey(event, session)) return true;
   switch (key) {
     case " ":
       if (target?.closest(ACTIVATED_BY_SPACE)) return false;

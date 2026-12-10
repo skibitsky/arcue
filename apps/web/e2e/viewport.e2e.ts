@@ -176,7 +176,7 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Perspective");
   await expect(page.getByRole("group", { name: /^View orientation, / })).toHaveCount(4);
   await page
-    .getByRole("group", { name: "View orientation, bottom right" })
+    .getByRole("group", { name: "View orientation, view 4" })
     .getByRole("button", { name: "Back" })
     .click();
   await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Back"]);
@@ -214,31 +214,37 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   expect(camera && Math.abs(camera.position[0] - camera.target[0])).toBeLessThan(1e-6);
 });
 
-test("Ghostty's split keys split the view, and dragging the line between two views resizes them", async ({ page }) => {
+test("Ghostty's letters split and close views, and dragging a line between views resizes them", async ({ page }) => {
   await openWalk(page);
-  const mac = process.platform === "darwin";
-  await page.keyboard.press(mac ? "Meta+Shift+D" : "Control+Shift+E");
-  await expect(page.getByRole("group", { name: /^View orientation, (top|bottom)$/ })).toHaveCount(2);
-  await page.keyboard.press(mac ? "Meta+D" : "Control+Shift+O");
-  await expect(page.getByRole("group", { name: /^View orientation, / })).toHaveCount(4);
-  await page.getByRole("button", { name: "Split view" }).click();
-  await page.getByRole("menuitemradio", { name: /^Side by side/ }).click();
+  const groups = page.getByRole("group", { name: /^View orientation, view \d$/ });
+  await page.keyboard.press("d");
+  await page.keyboard.press("Shift+D");
+  await expect(groups).toHaveCount(3);
+  await expect(page.locator(".gizmo-name")).toHaveText(["Perspective", "Front", "Right"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Right");
   const panes = page.locator(".arcue-vp-pane");
   const line = page.getByRole("separator", { name: "Resize the left and right views" });
   const start = await box(line);
   const even = (await box(panes.nth(0))).width;
-  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  const above = start.y + start.height / 4;
+  await page.mouse.move(start.x + start.width / 2, above);
   await page.mouse.down();
-  await page.mouse.move(start.x + start.width / 2 + 120, start.y + start.height / 2, { steps: 6 });
+  await page.mouse.move(start.x + start.width / 2 + 120, above, { steps: 6 });
   await page.mouse.up();
   await expect.poll(async () => (await box(panes.nth(0))).width).toBeCloseTo(even + 120, -1);
-  for (const index of [0, 1]) {
+  for (const index of [0, 1, 2]) {
     await expect
       .poll(async () => (await pixelStats(page, await panes.nth(index).screenshot())).covered)
       .toBeGreaterThan(0.02);
   }
-  await line.dblclick();
+  await page.mouse.move(5, 5);
+  await settle(page);
+  await page.screenshot({ path: `${SHOTS}walk-split-views.png` });
+  await line.dblclick({ position: { x: start.width / 2, y: start.height / 4 } });
   await expect.poll(async () => (await box(panes.nth(0))).width).toBeCloseTo(even, -1);
+  await page.keyboard.press("Shift+W");
+  await expect(groups).toHaveCount(2);
+  await expect(page.locator(".gizmo-name")).toHaveText(["Perspective", "Front"]);
 });
 
 test("playing a clip advances the thin red playhead", async ({ page }) => {

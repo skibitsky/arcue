@@ -59,15 +59,11 @@ export const VIEWPORT_CSS = `
   outline: none;
 }
 .arcue-vp-divider.is-vertical {
-  top: 0;
-  bottom: 0;
   left: -3px;
   width: 7px;
   cursor: col-resize;
 }
 .arcue-vp-divider.is-horizontal {
-  left: 0;
-  right: 0;
   top: -3px;
   height: 7px;
   cursor: row-resize;

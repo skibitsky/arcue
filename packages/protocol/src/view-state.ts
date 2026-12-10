@@ -1,3 +1,4 @@
+import type { CameraAnchor } from "@arcue/scene";
 import { z } from "zod";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 
@@ -39,26 +40,52 @@ export const savedBoxSchema = z.object({
   needsRepick: z.boolean(),
 });
 
-/** How a view is split: one pane, two side by side, two stacked, or four, two by two. */
+/** The layout menu's arrangements: one pane, two side by side, two stacked, or four, two by two. */
 export const viewLayoutSchema = z.enum(["single", "columns", "rows", "quad"]);
 
-/** Where the lines between panes sit, as shares of the view's width and height from its top left. */
-export const paneDividersSchema = z.object({
-  x: z.number().min(0).max(1),
-  y: z.number().min(0).max(1),
-});
+/** How a split lays out its two parts: side by side, or stacked. */
+export const splitAxisSchema = z.enum(["columns", "rows"]);
+
+/** The most panes a view splits into. */
+export const MAX_PANES = 8;
 
 /**
- * A view split into panes, each with its own camera, given left to right and then top to bottom. `focused` is the pane
- * that camera commands act on; the view state's `camera` is its camera.
+ * A view split in two, as Ghostty splits a terminal: each part is a pane or another split. `share` is the first part's
+ * share of the width for columns, or of the height for rows.
  */
-export const splitViewSchema = z.object({
-  layout: z.enum(["columns", "rows", "quad"]),
-  cameras: z.array(cameraAnchorSchema).min(1).max(4),
-  focused: indexSchema,
-  /** Absent while the panes are even. */
-  dividers: paneDividersSchema.optional(),
-});
+export interface PaneSplit<Pane> {
+  split: SplitAxis;
+  share: number;
+  first: PaneTree<Pane>;
+  second: PaneTree<Pane>;
+}
+
+/** A pane, or a split into two parts. Panes are counted first part before second, which runs left to right and down. */
+export type PaneTree<Pane> = Pane | PaneSplit<Pane>;
+
+export function isPaneSplit<Pane>(tree: PaneTree<Pane>): tree is PaneSplit<Pane> {
+  return typeof tree === "object" && tree !== null && "split" in tree && "first" in tree && "second" in tree;
+}
+
+/** A tree's panes, in order. */
+export function paneLeaves<Pane>(tree: PaneTree<Pane>): Pane[] {
+  return isPaneSplit(tree) ? [...paneLeaves(tree.first), ...paneLeaves(tree.second)] : [tree];
+}
+
+const cameraSplitSchema: z.ZodType<PaneSplit<CameraAnchor>> = z.lazy(() =>
+  z.object({
+    split: splitAxisSchema,
+    share: z.number().min(0).max(1),
+    first: z.union([cameraSplitSchema, cameraAnchorSchema]),
+    second: z.union([cameraSplitSchema, cameraAnchorSchema]),
+  }),
+);
+
+/** A view split into panes, each with its own camera. `focused` is the pane that camera commands act on; the view state's `camera` is its camera. */
+export const splitViewSchema = z
+  .object({ panes: cameraSplitSchema, focused: indexSchema })
+  .refine((split) => paneLeaves(split.panes).length <= MAX_PANES, `A view has at most ${MAX_PANES} panes.`)
+  .refine((split) => split.focused < paneLeaves(split.panes).length, "The focused pane must be one of the panes.");
 
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 export const viewStateSchema = z.object({
@@ -100,8 +127,8 @@ export const windowTabsSchema = z.object({
 
 export type DisplayMode = z.output<typeof displayModeSchema>;
 export type ViewLayout = z.output<typeof viewLayoutSchema>;
+export type SplitAxis = z.output<typeof splitAxisSchema>;
 export type SplitView = z.output<typeof splitViewSchema>;
-export type PaneDividers = z.output<typeof paneDividersSchema>;
 export type SavedBox = z.output<typeof savedBoxSchema>;
 export type PartView = z.output<typeof partViewSchema>;
 export type ViewState = z.output<typeof viewStateSchema>;

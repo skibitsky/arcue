@@ -3,11 +3,13 @@ import type {
   CommandName,
   CommandOutput,
   ComputedContext,
-  PaneDividers,
+  PaneTree,
   QueryOutput,
+  SplitAxis,
   TimeSelection,
   ViewLayout,
 } from "@arcue/protocol";
+import { MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type {
   CameraAnchor,
   Material,
@@ -31,6 +33,16 @@ import type {
   ViewportEventName,
   ViewportEvents,
   ViewportOptions,
+} from "@arcue/viewport";
+import {
+  arrangePanes,
+  evenShare,
+  layoutTree,
+  MIN_PANE,
+  mapPanes,
+  paneSplits,
+  removePaneAt,
+  splitPaneAt,
 } from "@arcue/viewport";
 import { FakeCoreClient } from "../dev/fake-core";
 import {
@@ -65,13 +77,8 @@ export class TestViewport implements Viewport {
   skeleton = false;
   parts: PartView | null = null;
   camera: CameraAnchor = { position: [0, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
-  /** The other panes' cameras, by pane; the focused pane's is `camera`. */
-  panes: { layout: ViewLayout; cameras: CameraAnchor[]; focused: number; dividers: PaneDividers } = {
-    layout: "single",
-    cameras: [],
-    focused: 0,
-    dividers: { x: 0.5, y: 0.5 },
-  };
+  /** How the view is split, with the other panes' cameras; the focused pane's is `camera`. */
+  panes: { tree: PaneTree<CameraAnchor> | null; focused: number } = { tree: null, focused: 0 };
   overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] | null = null;
   screenshots: ScreenshotOptions[] = [];
@@ -123,10 +130,7 @@ export class TestViewport implements Viewport {
   setBrushSize(radius: number) {
     this.brush = radius;
   }
-  setLayout(
-    layout: ViewLayout,
-    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
-  ) {
+  setLayout(layout: ViewLayout) {
     const count = layout === "quad" ? 4 : layout === "single" ? 1 : 2;
     const free = layout === "quad" ? 1 : 0;
     const kept = this.#overlays[this.panes.focused];
@@ -135,26 +139,55 @@ export class TestViewport implements Viewport {
     this.#overlays[free] = kept;
     const cameras = Array.from(
       { length: count },
-      (_, index): CameraAnchor =>
-        structuredClone(options?.cameras?.[index] ?? { ...this.camera, position: [index, 1, 4] }),
+      (_, index): CameraAnchor => (index === free ? this.getCamera() : { ...this.camera, position: [index, 1, 4] }),
     );
-    const asked = options?.focused ?? free;
-    const focused = Number.isInteger(asked) && asked >= 0 && asked < count ? asked : free;
-    if (!options?.cameras) cameras[free] = structuredClone(this.camera);
-    this.camera = structuredClone(cameras[focused] ?? this.camera);
-    this.panes = { layout, cameras, focused, dividers: { ...(options?.dividers ?? { x: 0.5, y: 0.5 }) } };
+    this.#showPanes(layoutTree(layout, cameras), free);
+  }
+  setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }) {
+    const count = paneLeaves(panes).length;
+    for (const overlay of this.#overlays.splice(count)) overlay?.remove();
+    const asked = options?.focused ?? 0;
+    this.#showPanes(structuredClone(panes), Number.isInteger(asked) && asked >= 0 && asked < count ? asked : 0);
+  }
+  splitPane(split: SplitAxis, pane = this.panes.focused) {
+    const tree = this.#tree();
+    const cameras = paneLeaves(tree);
+    const rect = arrangePanes(tree, 400, 300).rects[pane];
+    if (!rect || cameras.length >= MAX_PANES) return false;
+    if ((split === "columns" ? rect.width : rect.height) < 2 * MIN_PANE) return false;
+    this.#overlays.splice(pane + 1, 0, undefined);
+    this.#showPanes(splitPaneAt(tree, pane, split, { ...this.camera, position: [cameras.length, 1, 4] }), pane + 1);
+    return true;
+  }
+  closePane(pane = this.panes.focused) {
+    const removed = removePaneAt(this.#tree(), pane);
+    if (!removed) return false;
+    for (const overlay of this.#overlays.splice(pane, 1)) overlay?.remove();
+    this.#showPanes(removed.tree, removed.beside);
+    return true;
+  }
+  evenPanes() {
+    for (const split of paneSplits(this.panes.tree ?? this.camera)) split.share = evenShare(split);
+  }
+  #tree(): PaneTree<CameraAnchor> {
+    const camera = this.getCamera();
+    return this.panes.tree
+      ? mapPanes(this.panes.tree, (pane, index) => (index === this.panes.focused ? camera : pane))
+      : camera;
+  }
+  #showPanes(tree: PaneTree<CameraAnchor>, focused: number) {
+    this.camera = structuredClone(paneLeaves(tree)[focused] ?? this.camera);
+    this.panes = { tree: paneLeaves(tree).length > 1 ? tree : null, focused };
     this.emit("focusChange", { pane: focused });
     this.emit("cameraChange", { camera: this.getCamera(), pane: focused });
   }
   getLayout(): PaneLayout {
-    const cameras = this.panes.cameras.length > 0 ? structuredClone(this.panes.cameras) : [this.getCamera()];
-    cameras[this.panes.focused] = this.getCamera();
-    const { layout, focused, dividers } = this.panes;
-    return { layout, cameras, focused, dividers: { ...dividers } };
+    const panes = structuredClone(this.#tree());
+    return { panes, cameras: paneLeaves(panes), focused: this.panes.focused };
   }
   /** An element per pane, for the controls the UI puts over each pane; a layout change keeps the focused pane's. */
   paneOverlays(): HTMLElement[] {
-    return Array.from({ length: Math.max(this.panes.cameras.length, 1) }, (_, index) => {
+    return Array.from({ length: paneLeaves(this.#tree()).length }, (_, index) => {
       const known = this.#overlays[index];
       if (known) return known;
       const overlay = document.createElement("div");
@@ -165,15 +198,16 @@ export class TestViewport implements Viewport {
   }
   /** Moves the focus as a pointer going down in another pane does. */
   focusPane(index: number) {
-    if (index === this.panes.focused || index < 0 || index >= Math.max(this.panes.cameras.length, 1)) return;
-    if (this.panes.cameras.length > 0) this.panes.cameras[this.panes.focused] = this.getCamera();
-    this.panes.focused = index;
-    this.camera = structuredClone(this.panes.cameras[index] ?? this.camera);
+    const tree = this.#tree();
+    const cameras = paneLeaves(tree);
+    if (index === this.panes.focused || index < 0 || index >= cameras.length) return;
+    this.panes = { tree, focused: index };
+    this.camera = structuredClone(cameras[index] ?? this.camera);
     this.emit("focusChange", { pane: index });
   }
   paneSize() {
-    const { layout } = this.panes;
-    return { width: layout === "single" ? 400 : 200, height: layout === "quad" ? 150 : 300 };
+    const rect = arrangePanes(this.#tree(), 400, 300).rects[this.panes.focused];
+    return { width: rect?.width ?? 400, height: rect?.height ?? 300 };
   }
   getCamera() {
     return structuredClone(this.camera);

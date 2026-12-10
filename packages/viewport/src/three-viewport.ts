@@ -1,5 +1,5 @@
-import type { ComputedContext, DisplayMode, PaneDividers, TimeSelection, ViewLayout } from "@arcue/protocol";
-import { ArcueError } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
+import { ArcueError, MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
 import { defaultPartView, visibleMeshes } from "@arcue/scene";
 import type { Vector3 } from "three";
@@ -23,9 +23,22 @@ import { clampToClip, poseAt, worldMatrices } from "./math/pose";
 import { jointMatrices, meshSkinMatrices, posedVertex } from "./math/skinning";
 import { viewLabel } from "./math/view-label";
 import { cameraSide, sideCamera, type ViewSide } from "./math/view-side";
-import { clampDivider, DividerHandles, EVEN_DIVIDERS } from "./overlay/dividers";
+import { DividerHandles, type LineMove } from "./overlay/dividers";
 import { installStyles } from "./overlay/styles";
-import { dividerLines, type OverlayEntry, Pane, type PinCandidate, paneRects } from "./pane";
+import { type OverlayEntry, Pane, type PinCandidate } from "./pane";
+import {
+  arrangePanes,
+  clampShare,
+  evenShare,
+  layoutOf,
+  layoutTree,
+  MIN_PANE,
+  mapPanes,
+  type PaneArrangement,
+  paneSplits,
+  removePaneAt,
+  splitPaneAt,
+} from "./pane-tree";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera, regionRadius, resolveAnchor, triangleCorners } from "./render/anchor-points";
 import type { IdSample } from "./render/id-pass";
@@ -62,6 +75,9 @@ const LAYOUT_SIDES: Record<ViewLayout, (ViewSide | null)[]> = {
   rows: [null, "front"],
   quad: ["top", null, "front", "right"],
 };
+
+/** The sides a new pane looks from, the first that no pane shows. */
+const SPLIT_SIDES: readonly ViewSide[] = ["front", "right", "top", "back", "left", "bottom"];
 
 type Rgba = [number, number, number, number];
 
@@ -106,9 +122,9 @@ export class ThreeViewport implements Viewport {
   private readonly tintStyles: TintStyles;
   private readonly stage: Stage;
   private panes: Pane[] = [];
-  private layout: ViewLayout = "single";
+  private tree: PaneTree<Pane>;
+  private arrangement: PaneArrangement<Pane> = { rects: [], lines: [], junctions: [] };
   private focused = 0;
-  private dividers: PaneDividers = { ...EVEN_DIVIDERS };
   private readonly handles: DividerHandles;
   private brushRadius = 22;
   private readonly resizeObserver: ResizeObserver;
@@ -186,15 +202,17 @@ export class ThreeViewport implements Viewport {
     this.tintStyles = tintStyles(this.palette);
     this.renderer = createRenderer(this.canvas);
     this.stage = new Stage(this.renderer, this.palette);
-    this.panes = [this.createPane(null)];
+    const first = this.createPane(null);
+    this.panes = [first];
+    this.tree = first;
     this.handles = new DividerHandles(this.root, {
-      bounds: () => {
+      origin: () => {
         const { left, top } = this.root.getBoundingClientRect();
-        return { left, top, width: this.width, height: this.height };
+        return { left, top };
       },
-      get: () => this.dividers,
-      move: (dividers) => this.moveDividers(dividers),
-      done: () => this.emitter.emit("dividersChange", { dividers: { ...this.dividers } }),
+      move: (moves) => this.moveLines(moves),
+      even: (lines) => this.evenLines(lines),
+      done: () => this.emitter.emit("dividersChange", {}),
     });
 
     this.listen(this.root, "pointerdown", (event) => this.onPointerDown(event), true);
@@ -282,42 +300,106 @@ export class ThreeViewport implements Viewport {
     }
   }
 
-  setLayout(
-    layout: ViewLayout,
-    options?: { cameras?: readonly CameraAnchor[]; focused?: number; dividers?: PaneDividers },
-  ): void {
-    if (this.disposed) return;
-    const cameras = options?.cameras;
-    if (layout === this.layout && !cameras) return;
-    const sides = LAYOUT_SIDES[layout];
-    const free = sides.indexOf(null);
+  setLayout(layout: ViewLayout): void {
+    if (this.disposed || layoutOf(this.tree) === layout) return;
     const kept = this.focusedPane;
     const base = kept.rig.destination();
+    const second: ViewSide = cameraSide(base) === "front" ? "right" : "front";
+    const sides = LAYOUT_SIDES[layout];
+    const fresh = new Set<Pane>();
+    const panes = sides.map((side) => {
+      if (side === null) return kept;
+      const pane = this.createPane(sides.length === 2 ? second : side);
+      fresh.add(pane);
+      return pane;
+    });
+    kept.side = null;
+    this.replaceTree(layoutTree(layout, panes), fresh);
+    for (const pane of fresh) if (pane.side) this.lookFromSide(pane, pane.side, base);
+    this.finishLayout(panes.indexOf(kept));
+  }
+
+  setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }): void {
+    if (this.disposed) return;
+    const cameras = paneLeaves(panes).slice(0, MAX_PANES);
+    if (cameras.length < paneLeaves(panes).length) return;
+    const fresh = new Set<Pane>();
+    const tree = mapPanes(panes, (_camera, index) => {
+      const existing = this.panes[index];
+      if (existing) return existing;
+      const pane = this.createPane(null);
+      fresh.add(pane);
+      return pane;
+    });
+    this.replaceTree(tree, fresh);
+    for (const [index, pane] of this.panes.entries()) {
+      const camera = cameras[index];
+      pane.side = null;
+      pane.unframed = false;
+      if (camera) pane.rig.setAnchor(camera, false);
+    }
+    this.finishLayout(options?.focused ?? 0);
+  }
+
+  splitPane(split: SplitAxis, index = this.focused): boolean {
+    const target = this.panes[index];
+    if (this.disposed || !target || this.panes.length >= MAX_PANES) return false;
+    const length = split === "columns" ? target.rect.width : target.rect.height;
+    if (this.sized && length < 2 * MIN_PANE) return false;
+    const base = target.rig.destination();
+    const shown = new Set(this.panes.map((pane) => cameraSide(pane.rig.destination())));
+    const side = SPLIT_SIDES.find((candidate) => !shown.has(candidate)) ?? null;
+    const added = this.createPane(side);
+    this.replaceTree(splitPaneAt(this.tree, index, split, added), new Set([added]));
+    if (side) this.lookFromSide(added, side, base);
+    else added.rig.setAnchor(base, false);
+    this.finishLayout(index + 1);
+    return true;
+  }
+
+  closePane(index = this.focused): boolean {
+    if (this.disposed) return false;
+    const removed = removePaneAt(this.tree, index);
+    if (!removed) return false;
+    this.replaceTree(removed.tree, new Set());
+    this.finishLayout(removed.beside);
+    return true;
+  }
+
+  evenPanes(): void {
+    if (this.disposed) return;
+    for (const split of paneSplits(this.tree)) split.share = evenShare(split);
+    this.layoutPanes();
+    this.requestRender();
+  }
+
+  /**
+   * Puts a new tree of panes in place, disposing the panes it leaves out and slotting the fresh ones in beside the
+   * panes they follow, so that a kept pane never moves in the page and keeps the keyboard focus.
+   */
+  private replaceTree(tree: PaneTree<Pane>, fresh: ReadonlySet<Pane>): void {
     this.cancelGesture();
     this.dropStroke();
+    this.handles.cancel();
     this.setHoveredOverlay(null);
     if (this.pointer.pane) this.onPointerLeave(this.pointer.pane);
-    for (const pane of this.panes) if (pane !== kept) pane.dispose();
-    const second: ViewSide = cameraSide(base) === "front" ? "right" : "front";
-    this.panes = sides.map((side, index) => {
-      if (index === free) {
-        kept.side = null;
-        return kept;
-      }
-      return this.createPane(sides.length === 2 ? second : side);
-    });
-    for (const pane of this.panes.slice(0, free)) kept.element.before(pane.element);
-    this.layout = layout;
-    this.focused = -1;
-    this.dividers = { ...(options?.dividers ?? EVEN_DIVIDERS) };
-    this.layoutPanes();
-    for (const [index, pane] of this.panes.entries()) {
-      const camera = cameras?.[index];
-      if (camera) pane.rig.setAnchor(camera, false);
-      else if (pane.side) this.lookFromSide(pane, pane.side, base);
+    const panes = paneLeaves(tree);
+    for (const pane of this.panes) if (!panes.includes(pane)) pane.dispose();
+    for (const [index, pane] of panes.entries()) {
+      if (!fresh.has(pane)) continue;
+      const previous = panes[index - 1];
+      if (previous) previous.element.after(pane.element);
+      else panes.find((other) => !fresh.has(other))?.element.before(pane.element);
     }
-    const focused = options?.focused ?? free;
-    this.focusPane(Number.isInteger(focused) && focused >= 0 && focused < this.panes.length ? focused : free);
+    this.tree = tree;
+    this.panes = panes;
+    this.focused = -1;
+    this.layoutPanes();
+  }
+
+  private finishLayout(focused: number): void {
+    const last = this.panes.length - 1;
+    this.focusPane(Number.isInteger(focused) ? Math.min(Math.max(focused, 0), last) : 0);
     this.readToken++;
     this.renderNow();
     this.scheduleHover();
@@ -350,12 +432,8 @@ export class ThreeViewport implements Viewport {
   }
 
   getLayout(): PaneLayout {
-    return {
-      layout: this.layout,
-      cameras: this.panes.map((pane) => pane.rig.destination()),
-      focused: this.focused,
-      dividers: { ...this.dividers },
-    };
+    const panes = mapPanes(this.tree, (pane) => pane.rig.destination());
+    return { panes, cameras: paneLeaves(panes), focused: this.focused };
   }
 
   paneSize(): { width: number; height: number } {
@@ -920,18 +998,32 @@ export class ThreeViewport implements Viewport {
     this.renderNow();
   }
 
-  private moveDividers(dividers: PaneDividers): void {
+  private moveLines(moves: readonly LineMove[]): void {
     if (this.disposed) return;
-    this.dividers = { x: clampDivider(dividers.x, this.width), y: clampDivider(dividers.y, this.height) };
+    for (const { line, at } of moves) {
+      const placed = this.arrangement.lines[line];
+      if (placed) placed.split.share = clampShare(placed.split, (at - placed.start) / placed.length, placed.length);
+    }
+    this.layoutPanes();
+    this.requestRender();
+  }
+
+  private evenLines(lines: readonly number[]): void {
+    if (this.disposed) return;
+    for (const line of lines) {
+      const split = this.arrangement.lines[line]?.split;
+      if (split) split.share = evenShare(split);
+    }
     this.layoutPanes();
     this.requestRender();
   }
 
   private layoutPanes(): void {
-    this.handles.place(this.layout, dividerLines(this.width, this.height, this.dividers));
-    const rects = paneRects(this.layout, this.width, this.height, this.dividers);
+    const arrangement = arrangePanes(this.tree, this.width, this.height);
+    this.arrangement = arrangement;
+    this.handles.place(arrangement.lines, arrangement.junctions);
     for (const [index, pane] of this.panes.entries()) {
-      const rect = rects[index];
+      const rect = arrangement.rects[index];
       if (!rect) continue;
       pane.place(rect, {
         right: rect.x + rect.width < this.width,

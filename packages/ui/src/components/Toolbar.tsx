@@ -4,7 +4,7 @@ import { fileNameOf, materialSlots, skeletonNodes } from "@arcue/scene";
 import { DropdownMenu, Popover } from "radix-ui";
 import type { DragEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { ctrlAltShortcut, formatCount, formatHeight, plural, sceneStats, splitShortcut } from "../format";
+import { ctrlAltShortcut, formatCount, formatHeight, plural, sceneStats, shiftShortcut } from "../format";
 import type { ImageUrls } from "../image-urls";
 import type { AssetSession } from "../store/asset-session";
 import { BRUSH_MAX, BRUSH_MIN } from "../store/asset-session";
@@ -23,8 +23,8 @@ const layouts: {
   shortcut: () => string;
 }[] = [
   { layout: "single", label: "One view", icon: "paneSingle", shortcut: () => "" },
-  { layout: "columns", label: "Side by side", icon: "paneColumns", shortcut: () => splitShortcut("right") },
-  { layout: "rows", label: "Stacked", icon: "paneRows", shortcut: () => splitShortcut("down") },
+  { layout: "columns", label: "Side by side", icon: "paneColumns", shortcut: () => "" },
+  { layout: "rows", label: "Stacked", icon: "paneRows", shortcut: () => "" },
   { layout: "quad", label: "Four views", icon: "paneQuad", shortcut: () => ctrlAltShortcut("Q") },
 ];
 
@@ -115,12 +115,17 @@ function OutlineButton({ session }: { session: AssetSession }) {
   );
 }
 
-/** Splits the 3D view into panes with their own cameras; the side views and framing act on the focused pane. */
+/**
+ * Splits the 3D view into panes with their own cameras, in an arrangement or one split at a time; the side views and
+ * framing act on the focused pane.
+ */
 function LayoutMenu({ session }: { session: AssetSession }) {
   const ready = useSelect(session.state, (state) => state.viewportReady);
   const layout = useSelect(session.state, (state) => state.layout);
+  const split = useSelect(session.state, (state) => state.paneCount > 1);
   const quietReturn = useQuietFocusReturn();
-  const current = layouts.find((option) => option.layout === layout) ?? layouts[0];
+  const icon =
+    layout === null ? "paneSplit" : (layouts.find((option) => option.layout === layout)?.icon ?? "paneSingle");
   return (
     <DropdownMenu.Root modal={false}>
       <Tip label="Split view" side="bottom">
@@ -132,7 +137,7 @@ function LayoutMenu({ session }: { session: AssetSession }) {
             disabled={!ready}
             onFocus={quietReturn.onFocus}
           >
-            <Icon name={current?.icon ?? "paneSingle"} />
+            <Icon name={icon} />
           </button>
         </DropdownMenu.Trigger>
       </Tip>
@@ -146,7 +151,7 @@ function LayoutMenu({ session }: { session: AssetSession }) {
           onCloseAutoFocus={quietReturn.onCloseAutoFocus}
         >
           <DropdownMenu.RadioGroup
-            value={layout}
+            value={layout ?? ""}
             onValueChange={(value) => {
               const picked = layouts.find((option) => option.layout === value);
               if (picked) session.setLayout(picked.layout);
@@ -164,10 +169,38 @@ function LayoutMenu({ session }: { session: AssetSession }) {
               </DropdownMenu.RadioItem>
             ))}
           </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator className="menu-sep" />
+          <SplitItems session={session} />
+          {split ? (
+            <DropdownMenu.Item className="menu-item" onSelect={() => session.evenPanes()}>
+              <span className="mi-check" />
+              <span className="mi-label">Even out views</span>
+              <span className="mi-len">=</span>
+            </DropdownMenu.Item>
+          ) : null}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
+}
+
+/** Split right, split down and close, for the focused pane or the given one. */
+export function SplitItems({ session, pane }: { session: AssetSession; pane?: number }) {
+  const split = useSelect(session.state, (state) => state.paneCount > 1);
+  const items: { label: string; shortcut: string; run: () => unknown; shown: boolean }[] = [
+    { label: "Split right", shortcut: "D", run: () => session.split("right", pane), shown: true },
+    { label: "Split down", shortcut: shiftShortcut("D"), run: () => session.split("down", pane), shown: true },
+    { label: "Close view", shortcut: shiftShortcut("W"), run: () => session.closePane(pane), shown: split },
+  ];
+  return items
+    .filter((item) => item.shown)
+    .map((item) => (
+      <DropdownMenu.Item key={item.label} className="menu-item" onSelect={() => item.run()}>
+        <span className="mi-check" />
+        <span className="mi-label">{item.label}</span>
+        <span className="mi-len">{item.shortcut}</span>
+      </DropdownMenu.Item>
+    ));
 }
 
 /** The skeleton toggle, dimmed for a model without bones or skin joints. */

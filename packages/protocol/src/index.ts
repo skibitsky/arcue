@@ -219,10 +219,12 @@ export type { RemoteClientOptions } from "./transport/remote-client";
 export { createRemoteClient } from "./transport/remote-client";
 export type {
   DisplayMode,
-  PaneDividers,
+  PaneSplit,
+  PaneTree,
   PartView,
   SavedBox,
   SavedTab,
+  SplitAxis,
   SplitView,
   ViewLayout,
   ViewState,
@@ -230,11 +232,14 @@ export type {
 } from "./view-state";
 export {
   displayModeSchema,
-  paneDividersSchema,
+  isPaneSplit,
+  MAX_PANES,
+  paneLeaves,
   partIdSchema,
   partViewSchema,
   savedBoxSchema,
   savedTabSchema,
+  splitAxisSchema,
   splitViewSchema,
   viewLayoutSchema,
   viewStateSchema,

@@ -29,7 +29,7 @@ import type { ReviewFile } from "./review";
 import { REVIEW_FORMAT, reviewFileSchema, reviewFormat } from "./review";
 import { roundDataSchema } from "./round";
 import { settingsSchema } from "./settings";
-import { viewStateSchema } from "./view-state";
+import { type PaneSplit, type PaneTree, paneLeaves, viewStateSchema } from "./view-state";
 
 const specRoundExample = {
   round: 4,
@@ -473,10 +473,24 @@ describe("viewStateSchema", () => {
   it("keeps a split view's panes, which a view state saved before split views lacks", () => {
     const saved = { camera, clip: null, frame: 0, range: null, display: { mode: "lit", skeleton: false } };
     expect(viewStateSchema.parse(saved).split).toBeUndefined();
-    const split = { layout: "quad", cameras: [camera, camera, camera, camera], focused: 2 };
+    const side = { ...camera, projection: "orthographic" as const };
+    const panes: PaneSplit<CameraAnchor> = {
+      split: "columns",
+      share: 0.3,
+      first: camera,
+      second: { split: "rows", share: 0.5, first: side, second: side },
+    };
+    const split = { panes, focused: 2 };
     expect(viewStateSchema.parse({ ...saved, split }).split).toEqual(split);
-    expect(viewStateSchema.safeParse({ ...saved, split: { ...split, layout: "single" } }).success).toBe(false);
-    expect(viewStateSchema.safeParse({ ...saved, split: { ...split, cameras: [] } }).success).toBe(false);
+    expect(paneLeaves(panes)).toEqual([camera, side, side]);
+    expect(viewStateSchema.safeParse({ ...saved, split: { ...split, focused: 3 } }).success).toBe(false);
+    expect(viewStateSchema.safeParse({ ...saved, split: { panes: camera, focused: 0 } }).success).toBe(false);
+    expect(viewStateSchema.safeParse({ ...saved, split: { panes: { ...panes, share: 2 }, focused: 0 } }).success).toBe(
+      false,
+    );
+    let many: PaneTree<CameraAnchor> = camera;
+    for (let count = 1; count < 9; count++) many = { split: "rows", share: 0.5, first: camera, second: many };
+    expect(viewStateSchema.safeParse({ ...saved, split: { panes: many, focused: 0 } }).success).toBe(false);
   });
 });
 

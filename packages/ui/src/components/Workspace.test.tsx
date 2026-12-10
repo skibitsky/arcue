@@ -1,7 +1,7 @@
 import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { fakeScene, STONE_RESONATOR, STONE_RESONATOR_PATH } from "../../dev/sample-data";
 import type { FileHost } from "../store/view-files";
 import { flush, holdCommand, NOW, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
@@ -335,7 +335,9 @@ describe("Workspace", () => {
     fireEvent.keyDown(center, { key: "F10", shiftKey: true });
     const reopened = within(screen.getByRole("menu", { name: "View" }));
     fireEvent.contextMenu(reopened.getByRole("menuitemcheckbox", { name: /Orthographic/ }));
-    await user.keyboard("{End}{Enter}");
+    expect(reopened.getByRole("menuitem", { name: /^Split right/ })).toBeTruthy();
+    expect(reopened.queryByRole("menuitem", { name: /^Close view/ })).toBeNull();
+    await user.keyboard("{End}{ArrowUp}{ArrowUp}{Enter}");
     expect(viewport()?.camera.projection).toBe("orthographic");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(center);
@@ -358,9 +360,9 @@ describe("Workspace", () => {
     const free = viewport()?.camera;
     await user.click(screen.getByRole("button", { name: "Split view" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Side by side/ }));
-    expect(viewport()?.panes.layout).toBe("columns");
+    expect(session.state.get().layout).toBe("columns");
     expect(viewport()?.getLayout().cameras[0]).toEqual(free);
-    expect(session.viewState()?.split).toMatchObject({ layout: "columns", focused: 0 });
+    expect(session.viewState()?.split).toMatchObject({ panes: { split: "columns" }, focused: 0 });
 
     fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true });
     expect(session.state.get().layout).toBe("quad");
@@ -384,43 +386,48 @@ describe("Workspace", () => {
     expect(session.viewState()?.split).toBeUndefined();
   });
 
-  it("splits right and down with Ghostty's keys, into two views and then four", async () => {
+  it("splits, moves between, evens out and closes views with Ghostty's letters", async () => {
     const { session, viewport } = await renderStone();
     const user = userEvent.setup();
-    fireEvent.keyDown(window, { key: "E", code: "KeyE", ctrlKey: true, shiftKey: true });
-    expect(session.state.get().layout).toBe("rows");
-    expect(viewport()?.getLayout().focused).toBe(0);
-    expect(screen.getAllByRole("group", { name: /^View orientation, (top|bottom)$/ })).toHaveLength(2);
-    const shown = viewport();
-    if (shown) shown.panes.dividers = { x: 0.5, y: 0.3 };
-    fireEvent.keyDown(window, { key: "E", code: "KeyE", ctrlKey: true, shiftKey: true });
-    expect(session.state.get().layout).toBe("rows");
-    fireEvent.keyDown(window, { key: "Щ", code: "KeyO", ctrlKey: true, shiftKey: true });
-    expect(session.state.get().layout).toBe("quad");
-    expect(viewport()?.getLayout().dividers).toEqual({ x: 0.5, y: 0.3 });
-    act(() => session.setLayout("single"));
-    fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true, repeat: true });
-    expect(session.state.get().layout).toBe("single");
-    fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
+    const panes = () => viewport()?.getLayout();
+    fireEvent.keyDown(window, { key: "d", code: "KeyD" });
     expect(session.state.get().layout).toBe("columns");
+    expect(panes()?.focused).toBe(1);
+    fireEvent.keyDown(window, { key: "D", code: "KeyD", shiftKey: true });
+    expect(session.state.get()).toMatchObject({ layout: null, paneCount: 3 });
+    expect(panes()?.focused).toBe(2);
+    fireEvent.keyDown(window, { key: "D", code: "KeyD", shiftKey: true, repeat: true });
+    expect(session.state.get().paneCount).toBe(3);
+    expect(screen.getAllByRole("group", { name: /^View orientation, view [123]$/ })).toHaveLength(3);
 
-    act(() => session.setLayout("single"));
-    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    try {
-      fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
-      expect(session.state.get().layout).toBe("single");
-      fireEvent.keyDown(window, { key: "d", code: "KeyD", metaKey: true, shiftKey: true });
-      expect(session.state.get().layout).toBe("rows");
-      act(() => session.setLayout("single"));
-      fireEvent.keyDown(window, { key: "d", code: "KeyD", metaKey: true });
-      expect(session.state.get().layout).toBe("columns");
-      await user.click(screen.getByRole("button", { name: "Split view" }));
-      const menu = within(screen.getByRole("menu"));
-      expect(menu.getByRole("menuitemradio", { name: /^Side by side/ }).textContent).toContain("⌘D");
-      expect(menu.getByRole("menuitemradio", { name: /^Stacked/ }).textContent).toContain("⌘⇧D");
-    } finally {
-      platform.mockRestore();
-    }
+    fireEvent.keyDown(window, { key: "}", code: "BracketRight", shiftKey: true });
+    expect(panes()?.focused).toBe(0);
+    fireEvent.keyDown(window, { key: "{", code: "BracketLeft", shiftKey: true });
+    expect(panes()?.focused).toBe(2);
+    expect(session.state.get().brushSize).toBe(22);
+
+    const split = panes()?.panes;
+    if (!split || !("split" in split)) throw new Error("No split.");
+    split.share = 0.3;
+    viewport()?.setPanes(split, { focused: 2 });
+    fireEvent.keyDown(window, { key: "=", code: "Equal" });
+    expect(panes()?.panes).toMatchObject({ share: 0.5 });
+
+    fireEvent.keyDown(window, { key: "w", code: "KeyW" });
+    expect(session.state.get().paneCount).toBe(3);
+    fireEvent.keyDown(window, { key: "W", code: "KeyW", shiftKey: true });
+    expect(session.state.get()).toMatchObject({ layout: "columns", paneCount: 2 });
+    expect(panes()?.focused).toBe(1);
+
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitem", { name: /^Split right/ }).textContent).toContain("D");
+    expect(menu.getByRole("menuitem", { name: /^Split down/ }).textContent).toMatch(/Shift\+D|⇧D/);
+    await user.click(menu.getByRole("menuitem", { name: /^Close view/ }));
+    expect(session.state.get()).toMatchObject({ layout: "single", paneCount: 1 });
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: /^Close view/ })).toBeNull();
+    await user.keyboard("{Escape}");
   });
 
   it("turns the focused pane with the numpad keys, and each pane's gizmo turns its own pane", async () => {
@@ -442,22 +449,22 @@ describe("Workspace", () => {
     expect(screen.getAllByRole("group", { name: /^View orientation, / })).toHaveLength(4);
     const name = (place: string) =>
       screen.getByRole("group", { name: `View orientation, ${place}` }).querySelector(".gizmo-name");
-    expect(name("top left")?.textContent).toBe("Top");
-    expect(name("bottom right")?.textContent).toBe("Perspective");
+    expect(name("view 1")?.textContent).toBe("Top");
+    expect(name("view 4")?.textContent).toBe("Perspective");
     expect(document.querySelectorAll(".gizmo-name.is-focused")).toHaveLength(1);
-    expect(name("top left")?.classList.contains("is-focused")).toBe(true);
+    expect(name("view 1")?.classList.contains("is-focused")).toBe(true);
     const center = (place: string) =>
       within(screen.getByRole("group", { name: `View orientation, ${place}` })).getByRole("button", {
         name: "Orthographic",
       });
-    const places = ["top left", "top right", "bottom left", "bottom right"];
+    const places = ["view 1", "view 2", "view 3", "view 4"];
     expect(places.map((place) => center(place).getAttribute("aria-pressed"))).toEqual([
       "false",
       "false",
       "false",
       "false",
     ]);
-    const third = within(screen.getByRole("group", { name: "View orientation, bottom left" }));
+    const third = within(screen.getByRole("group", { name: "View orientation, view 3" }));
     fireEvent.contextMenu(third.getByRole("button", { name: "Orthographic" }));
     expect(shown.getLayout().focused).toBe(2);
     const menu = within(screen.getByRole("menu"));
@@ -467,7 +474,7 @@ describe("Workspace", () => {
     expect(session.viewSide(0)).toBe("top");
 
     await user.click(
-      within(screen.getByRole("group", { name: "View orientation, top left" })).getByRole("button", {
+      within(screen.getByRole("group", { name: "View orientation, view 1" })).getByRole("button", {
         name: "Orthographic",
       }),
     );
@@ -475,7 +482,7 @@ describe("Workspace", () => {
     expect(session.orthographic(0)).toBe(true);
     expect(session.orthographic(2)).toBe(false);
 
-    act(() => center("bottom right").focus());
+    act(() => center("view 4").focus());
     expect(shown.getLayout().focused).toBe(0);
   });
 

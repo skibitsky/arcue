@@ -124,10 +124,9 @@ export function ctrlShortcut(key: string): string {
   return isMacPlatform() ? `⌃${key}` : `Ctrl+${key}`;
 }
 
-/** Ghostty's split keys: "⌘D" and "⌘⇧D" on macOS, "Ctrl+Shift+O" and "Ctrl+Shift+E" elsewhere. */
-export function splitShortcut(direction: "right" | "down"): string {
-  if (isMacPlatform()) return direction === "right" ? "⌘D" : "⌘⇧D";
-  return direction === "right" ? "Ctrl+Shift+O" : "Ctrl+Shift+E";
+/** Shortcut text for Shift: "⇧D" on macOS, "Shift+D" elsewhere. */
+export function shiftShortcut(key: string): string {
+  return isMacPlatform() ? `⇧${key}` : `Shift+${key}`;
 }
 
 /** Shortcut text for Ctrl and Alt: "⌃⌥Q" on macOS, "Ctrl+Alt+Q" elsewhere. */

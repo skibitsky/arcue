@@ -7,7 +7,14 @@ import type { CommandDefinition } from "./definitions";
 import { command } from "./definitions";
 import { warningIdSchema, warningSubjectSchema } from "./import-warning";
 import { settingsSchema } from "./settings";
-import { displayModeSchema, partIdSchema, partViewSchema, viewLayoutSchema, viewStateSchema } from "./view-state";
+import {
+  displayModeSchema,
+  MAX_PANES,
+  partIdSchema,
+  partViewSchema,
+  viewLayoutSchema,
+  viewStateSchema,
+} from "./view-state";
 import { viewNameSchema } from "./views";
 
 const assetRef = { assetId: assetIdSchema };
@@ -379,9 +386,22 @@ export const commands = {
   }),
   "view.setLayout": command({
     description:
-      "Split the view into panes with their own cameras: one, two side by side, two stacked, or four, where the top, front and right views sit beside a free camera. The clip, frame, parts and comments stay shared. Camera commands and screenshots use the focused pane: focused, counted left to right and then top to bottom, or else the free one after a change.",
+      "Arrange the view's panes, each with its own camera: one, two side by side, two stacked, or four, where the top, front and right views sit beside a free camera. The clip, frame, parts and comments stay shared. Camera commands and screenshots use the focused pane: focused, counted left to right and then down, or else the free one.",
     runsIn: "view",
     input: z.object({ ...assetRef, layout: viewLayoutSchema, focused: indexSchema.optional() }),
+    output: z.void(),
+  }),
+  "view.split": command({
+    description: `Split a pane in two, the focused one unless pane is given. The new pane, right of it or below it, looks from a side no other pane shows, orthographic, and takes the focus. A view has at most ${MAX_PANES} panes.`,
+    runsIn: "view",
+    input: z.object({ ...assetRef, direction: z.enum(["right", "down"]), pane: indexSchema.optional() }),
+    output: z.void(),
+  }),
+  "view.closePane": command({
+    description:
+      "Close a pane of a split view, the focused one unless pane is given. The pane beside it takes its place and the focus.",
+    runsIn: "view",
+    input: z.object({ ...assetRef, pane: indexSchema.optional() }),
     output: z.void(),
   }),
   "view.frame": command({

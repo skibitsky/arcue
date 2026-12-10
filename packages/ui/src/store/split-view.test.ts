@@ -23,18 +23,19 @@ describe("split view", () => {
   it("splits the view through its view command, reports the panes and restores them when the tab comes back", async () => {
     const { client, store, session, viewport, timers, assetId } = await openStone();
     await client.execute("view.setLayout", { assetId, layout: "quad" });
-    expect(session.state.get().layout).toBe("quad");
-    expect(viewport.panes.layout).toBe("quad");
+    expect(session.state.get()).toMatchObject({ layout: "quad", paneCount: 4 });
     viewport.focusPane(3);
     session.setCamera(FRONT, false);
     timers.advance(400);
     await flush();
     const reported = client.calls.filter((call) => call.name === "view.reportState").at(-1);
-    expect(reported?.input).toMatchObject({ state: { camera: FRONT, split: { layout: "quad", focused: 3 } } });
+    expect(reported?.input).toMatchObject({
+      state: { camera: FRONT, split: { panes: { split: "rows" }, focused: 3 } },
+    });
     const layout = viewport.getLayout();
 
     const saved = store.releaseAsset(assetId);
-    expect(saved?.split).toEqual({ layout: layout.layout, cameras: layout.cameras, focused: layout.focused });
+    expect(saved?.split).toEqual({ panes: layout.panes, focused: layout.focused });
     await client.execute("asset.open", { path: session.state.get().summary.path });
     const again = store.session(assetId);
     if (!again) throw new Error("The tab came back.");
@@ -68,7 +69,7 @@ describe("split view", () => {
     if (!saved?.split) throw new Error("The tab had a split view.");
     await client.execute("view.reportState", {
       assetId,
-      state: { ...saved, camera: FRONT, split: { ...saved.split, cameras: [saved.camera], focused: 1 } },
+      state: { ...saved, camera: FRONT, split: { ...saved.split, focused: 1 } },
     });
     await client.execute("asset.open", { path: session.state.get().summary.path });
     const again = store.session(assetId);
@@ -76,20 +77,23 @@ describe("split view", () => {
     const shown = new TestViewport();
     again.attachViewport(shown);
     await flush();
-    expect(shown.getLayout()).toMatchObject({ layout: "columns", focused: 1 });
+    expect(shown.getLayout()).toMatchObject({ panes: { split: "columns" }, focused: 1 });
+    expect(again.state.get().layout).toBe("columns");
     expect(shown.getCamera()).toEqual(FRONT);
   });
 
-  it("reports moved dividers and restores them, and leaves even ones out", async () => {
+  it("reports moved lines and restores them", async () => {
     const { client, store, session, viewport, timers, assetId } = await openStone();
     session.setLayout("quad");
-    expect(session.viewState()?.split?.dividers).toBeUndefined();
-    viewport.panes.dividers = { x: 0.4, y: 0.6 };
-    viewport.emit("dividersChange", { dividers: { x: 0.4, y: 0.6 } });
+    const split = viewport.getLayout().panes;
+    if (!("split" in split)) throw new Error("No split.");
+    split.share = 0.6;
+    viewport.setPanes(split, { focused: 1 });
+    viewport.emit("dividersChange", {});
     timers.advance(400);
     await flush();
     const reported = client.calls.filter((call) => call.name === "view.reportState").at(-1);
-    expect(reported?.input).toMatchObject({ state: { split: { dividers: { x: 0.4, y: 0.6 } } } });
+    expect(reported?.input).toMatchObject({ state: { split: { panes: { split: "rows", share: 0.6 } } } });
 
     store.releaseAsset(assetId);
     await client.execute("asset.open", { path: session.state.get().summary.path });
@@ -98,15 +102,55 @@ describe("split view", () => {
     const shown = new TestViewport();
     again.attachViewport(shown);
     await flush();
-    expect(shown.getLayout().dividers).toEqual({ x: 0.4, y: 0.6 });
+    expect(shown.getLayout().panes).toMatchObject({ split: "rows", share: 0.6 });
+  });
+
+  it("splits and closes panes through the view commands, and refuses what it cannot do", async () => {
+    const { client, session, viewport, assetId } = await openStone();
+    await client.execute("view.split", { assetId, direction: "right" });
+    await client.execute("view.split", { assetId, direction: "down", pane: 0 });
+    expect(viewport.getLayout()).toMatchObject({
+      panes: { split: "columns", first: { split: "rows" } },
+      focused: 1,
+    });
+    expect(session.state.get()).toMatchObject({ layout: null, paneCount: 3 });
+    await expect(client.execute("view.split", { assetId, direction: "down", pane: 3 })).rejects.toMatchObject({
+      code: "invalid-input",
+    });
+    await expect(client.execute("view.split", { assetId, direction: "down", pane: 1 })).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    await client.execute("view.closePane", { assetId, pane: 2 });
+    await client.execute("view.closePane", { assetId });
+    expect(session.state.get()).toMatchObject({ layout: "single", paneCount: 1 });
+    await expect(client.execute("view.closePane", { assetId })).rejects.toMatchObject({ code: "invalid-input" });
+  });
+
+  it("keeps each pane's free view in its place when panes come and go", async () => {
+    const { session, viewport } = await openStone();
+    session.setCamera(LEFT_ABOVE, false);
+    session.viewFrom("front");
+    session.split("right", 0);
+    viewport.focusPane(1);
+    session.setCamera(RIGHT_BELOW, false);
+    session.viewFrom("top");
+    session.split("down", 0);
+    session.closePane(1);
+    viewport.focusPane(1);
+    session.viewFree();
+    expect(direction(viewport.getCamera())).toEqual(direction(RIGHT_BELOW));
+    viewport.focusPane(0);
+    session.viewFree();
+    expect(direction(viewport.getCamera())).toEqual(direction(LEFT_ABOVE));
   });
 
   it("focuses the pane a command names, in a new layout or the one shown", async () => {
     const { client, session, viewport, assetId } = await openStone();
     await client.execute("view.setLayout", { assetId, layout: "quad", focused: 2 });
-    expect(viewport.getLayout()).toMatchObject({ layout: "quad", focused: 2 });
+    expect(viewport.getLayout().focused).toBe(2);
+    expect(session.state.get().layout).toBe("quad");
     await client.execute("view.setLayout", { assetId, layout: "quad", focused: 0 });
-    expect(viewport.getLayout()).toMatchObject({ layout: "quad", focused: 0 });
+    expect(viewport.getLayout().focused).toBe(0);
     await expect(client.execute("view.setLayout", { assetId, layout: "columns", focused: 2 })).rejects.toMatchObject({
       code: "invalid-input",
     });
