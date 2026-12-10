@@ -81,9 +81,24 @@ const cameraSplitSchema: z.ZodType<PaneSplit<CameraAnchor>> = z.lazy(() =>
   }),
 );
 
-/** A view split into panes, each with its own camera. `focused` is the pane that camera commands act on; the view state's `camera` is its camera. */
+/** Whether a value nests splits deeper than a tree of `MAX_PANES` panes can, looked at before it is parsed. */
+function tooDeep(value: unknown, depth = 0): boolean {
+  if (typeof value !== "object" || value === null || !("first" in value) || !("second" in value)) return false;
+  return depth >= MAX_PANES || tooDeep(value.first, depth + 1) || tooDeep(value.second, depth + 1);
+}
+
+/**
+ * A view split into panes, each with its own camera. `focused` is the pane that camera commands act on; the view state's
+ * `camera` is its camera.
+ */
 export const splitViewSchema = z
-  .object({ panes: cameraSplitSchema, focused: indexSchema })
+  .object({
+    panes: z.preprocess((value, context) => {
+      if (tooDeep(value)) context.issues.push({ code: "custom", message: "The panes nest too deep.", input: value });
+      return value;
+    }, cameraSplitSchema),
+    focused: indexSchema,
+  })
   .refine((split) => paneLeaves(split.panes).length <= MAX_PANES, `A view has at most ${MAX_PANES} panes.`)
   .refine((split) => split.focused < paneLeaves(split.panes).length, "The focused pane must be one of the panes.");
 
@@ -107,8 +122,8 @@ export const viewStateSchema = z.object({
   box: savedBoxSchema.optional(),
   /** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
   note: z.string().max(100_000).optional(),
-  /** The panes of a split view. Absent for a single pane. */
-  split: splitViewSchema.optional(),
+  /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
+  split: splitViewSchema.optional().catch(undefined),
 });
 
 const pathSchema = z.string().min(1).max(4096);

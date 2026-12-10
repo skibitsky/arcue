@@ -443,12 +443,6 @@ export class AssetSession {
       }),
     ];
     this.camera.patch({ views: [] });
-    const kept = this.#keptPanes;
-    this.#keptPanes = null;
-    if (this.#initialViewApplied && kept && isPaneSplit(kept.panes)) {
-      viewport.setPanes(kept.panes, { focused: kept.focused });
-      this.#syncPanes();
-    }
     this.#unbindViewport = () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
@@ -481,6 +475,10 @@ export class AssetSession {
       this.#initialViewApplied = true;
       this.#applyInitialView(viewport, scene);
     } else {
+      const kept = this.#keptPanes;
+      this.#keptPanes = null;
+      if (kept && isPaneSplit(kept.panes)) viewport.setPanes(kept.panes, { focused: kept.focused });
+      this.#syncPanes();
       this.#reconcileClip(scene, viewport);
       this.#reconcileParts(scene);
     }

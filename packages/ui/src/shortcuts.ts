@@ -7,6 +7,8 @@ const TEXT_FIELDS =
 const WIDGETS_WITH_KEYS = "[role='menu'], [role='dialog'], [role='slider'], input[type='range']";
 const ACTIVATED_BY_SPACE = "button, a[href], summary, [role='button'], [role='tab'], [role='menuitem']";
 const BRUSH_STEP = 4;
+const BRACES: Readonly<Record<string, -1 | 1>> = { "{": -1, "}": 1 };
+const BRACKET_CODES: Readonly<Record<string, -1 | 1>> = { BracketLeft: -1, BracketRight: 1 };
 
 /** Blender's numpad views: each key looks from a side, and with Ctrl from the opposite one. */
 export const SIDE_KEYS: Readonly<Record<string, readonly [ViewSide, ViewSide]>> = {
@@ -84,7 +86,8 @@ function isQuadKey(event: KeyboardEvent): boolean {
 /**
  * Ghostty's split keys without their modifier, which Claude, Codex, the browsers and the systems leave alone: D splits
  * right, Shift+D down, Shift+W closes the focused pane, Shift+[ and Shift+] move the focus to the pane before or after,
- * and = evens the panes out. The bracket is read from the key's place, since Shift changes what it types.
+ * and = evens the panes out. The brackets are read from the braces they type, or from the key's place on layouts where
+ * Shift types something else there.
  */
 function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
   const letter = event.key.toLowerCase();
@@ -96,9 +99,9 @@ function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
     if (!event.repeat) session.closePane();
     return true;
   }
-  const bracket = event.shiftKey ? /^Bracket(Left|Right)$/.exec(event.code)?.[1] : undefined;
+  const bracket = BRACES[event.key] ?? (event.shiftKey ? BRACKET_CODES[event.code] : undefined);
   if (bracket) {
-    session.focusNextPane(bracket === "Left" ? -1 : 1);
+    session.focusNextPane(bracket);
     return true;
   }
   if (event.key === "=") {

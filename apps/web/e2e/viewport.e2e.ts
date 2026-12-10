@@ -175,10 +175,7 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Right"]);
   await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Perspective");
   await expect(page.getByRole("group", { name: /^View orientation, / })).toHaveCount(4);
-  await page
-    .getByRole("group", { name: "View orientation, view 4" })
-    .getByRole("button", { name: "Back" })
-    .click();
+  await page.getByRole("group", { name: "View orientation, view 4" }).getByRole("button", { name: "Back" }).click();
   await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Back"]);
   await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Back");
   const panes = page.locator(".arcue-vp-pane");

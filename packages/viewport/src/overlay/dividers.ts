@@ -1,3 +1,4 @@
+import type { PaneSplit } from "@arcue/protocol";
 import type { PaneJunction, PaneLine } from "../pane-tree";
 
 /** How far an arrow key moves a focused line, as a share of its split. */
@@ -28,17 +29,23 @@ interface Drag {
   lines: number[];
 }
 
+interface Handle {
+  element: HTMLDivElement;
+  detach: () => void;
+}
+
 /**
  * The lines between panes, which a drag moves as in VS Code: one line, or every line that meets at a point where one
- * ends on another. A double click evens the panes on both sides, and the arrow keys move a focused line.
+ * ends on another. A double click evens the panes on both sides, and the arrow keys move a focused line. A line keeps
+ * its element while its split stays the same object, so a focused element never stands for another line.
  */
 export class DividerHandles {
   private readonly root: HTMLElement;
   private readonly callbacks: DividerCallbacks;
   private lines: readonly PaneLine<unknown>[] = [];
   private junctions: readonly PaneJunction[] = [];
-  private readonly lineElements: { element: HTMLDivElement; detach: () => void }[] = [];
-  private readonly junctionElements: { element: HTMLDivElement; detach: () => void }[] = [];
+  private readonly lineHandles = new Map<PaneSplit<unknown>, Handle>();
+  private readonly junctionHandles: Handle[] = [];
   private drag: Drag | null = null;
 
   constructor(root: HTMLElement, callbacks: DividerCallbacks) {
@@ -50,29 +57,31 @@ export class DividerHandles {
   place(lines: readonly PaneLine<unknown>[], junctions: readonly PaneJunction[]): void {
     this.lines = lines;
     this.junctions = junctions;
-    this.fit(this.lineElements, lines.length, (index) => this.createLine(index));
-    this.fit(this.junctionElements, junctions.length, (index) => this.createJunction(index));
-    for (const [index, line] of lines.entries()) {
-      const element = this.lineElements[index]?.element;
-      if (!element) continue;
-      const vertical = line.axis === "x";
-      element.className = `arcue-vp-divider is-${vertical ? "vertical" : "horizontal"}${this.dragging(element)}`;
-      element.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
-      element.setAttribute(
-        "aria-label",
-        vertical ? "Resize the left and right views" : "Resize the top and bottom views",
-      );
-      element.setAttribute("aria-valuenow", String(Math.round(line.split.share * 100)));
-      const style = element.style;
-      style.transform = vertical ? `translateX(${line.at}px)` : `translateY(${line.at}px)`;
-      style.top = vertical ? `${line.from}px` : "";
-      style.height = vertical ? `${line.to - line.from}px` : "";
-      style.left = vertical ? "" : `${line.from}px`;
-      style.width = vertical ? "" : `${line.to - line.from}px`;
+    const splits = new Set(lines.map((line) => line.split));
+    for (const [split, handle] of this.lineHandles) {
+      if (splits.has(split)) continue;
+      this.remove(handle);
+      this.lineHandles.delete(split);
     }
-    for (const [index, junction] of junctions.entries()) {
-      const element = this.junctionElements[index]?.element;
-      if (element) element.style.transform = `translate(${junction.x}px, ${junction.y}px)`;
+    for (const line of lines) {
+      let handle = this.lineHandles.get(line.split);
+      if (!handle) {
+        handle = this.createLine(line.split);
+        this.lineHandles.set(line.split, handle);
+      }
+      this.placeLine(handle.element, line);
+    }
+    while (this.junctionHandles.length < junctions.length) {
+      this.junctionHandles.push(this.createJunction(this.junctionHandles.length));
+    }
+    while (!this.drag && this.junctionHandles.length > junctions.length) {
+      const handle = this.junctionHandles.pop();
+      if (handle) this.remove(handle);
+    }
+    for (const [index, { element }] of this.junctionHandles.entries()) {
+      const at = element === this.drag?.element ? this.dragPoint() : junctions[index];
+      element.hidden = !at;
+      if (at) element.style.transform = `translate(${at.x}px, ${at.y}px)`;
     }
   }
 
@@ -87,48 +96,69 @@ export class DividerHandles {
 
   dispose(): void {
     this.cancel();
-    this.fit(this.lineElements, 0, () => this.createLine(0));
-    this.fit(this.junctionElements, 0, () => this.createJunction(0));
+    for (const handle of this.lineHandles.values()) this.remove(handle);
+    this.lineHandles.clear();
+    for (const handle of this.junctionHandles.splice(0)) this.remove(handle);
   }
 
-  private dragging(element: HTMLElement): string {
-    return this.drag?.element === element ? " is-dragging" : "";
+  private placeLine(element: HTMLDivElement, line: PaneLine<unknown>): void {
+    const vertical = line.axis === "x";
+    const dragging = this.drag?.element === element ? " is-dragging" : "";
+    element.className = `arcue-vp-divider is-${vertical ? "vertical" : "horizontal"}${dragging}`;
+    element.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+    element.setAttribute(
+      "aria-label",
+      vertical ? "Resize the left and right views" : "Resize the top and bottom views",
+    );
+    element.setAttribute("aria-valuenow", String(Math.round(line.split.share * 100)));
+    const style = element.style;
+    style.transform = vertical ? `translateX(${line.at}px)` : `translateY(${line.at}px)`;
+    style.top = vertical ? `${line.from}px` : "";
+    style.height = vertical ? `${line.to - line.from}px` : "";
+    style.left = vertical ? "" : `${line.from}px`;
+    style.width = vertical ? "" : `${line.to - line.from}px`;
   }
 
-  private fit(
-    pool: { element: HTMLDivElement; detach: () => void }[],
-    count: number,
-    create: (index: number) => { element: HTMLDivElement; detach: () => void },
-  ): void {
-    while (pool.length > count) {
-      const removed = pool.pop();
-      if (!removed) break;
-      if (this.drag?.element === removed.element) this.cancel();
-      removed.detach();
-      removed.element.remove();
-    }
-    while (pool.length < count) pool.push(create(pool.length));
+  /** Where the dragged lines cross, which the handle being dragged follows even after it meets another point. */
+  private dragPoint(): { x: number; y: number } | null {
+    const lines = (this.drag?.lines ?? []).map((index) => this.lines[index]);
+    const x = lines.find((line) => line?.axis === "x")?.at;
+    const y = lines.find((line) => line?.axis === "y")?.at;
+    return x === undefined || y === undefined ? null : { x, y };
   }
 
-  private createLine(index: number): { element: HTMLDivElement; detach: () => void } {
+  private remove(handle: Handle): void {
+    if (this.drag?.element === handle.element) this.cancel();
+    handle.detach();
+    handle.element.remove();
+  }
+
+  private createLine(split: PaneSplit<unknown>): Handle {
     const element = this.root.ownerDocument.createElement("div");
     element.tabIndex = 0;
     element.setAttribute("role", "separator");
     element.setAttribute("aria-valuemin", "0");
     element.setAttribute("aria-valuemax", "100");
     this.root.append(element);
-    const detach = this.listen(element, () => [index], {
-      dblclick: () => this.even([index]),
-      keydown: (event) => this.onKeyDown(index, event as KeyboardEvent),
+    const lines = () => {
+      const index = this.lines.findIndex((line) => line.split === split);
+      return index < 0 ? [] : [index];
+    };
+    const detach = this.listen(element, lines, {
+      dblclick: () => this.even(lines()),
+      keydown: (event) => {
+        const [index] = lines();
+        if (index !== undefined && event instanceof KeyboardEvent) this.onKeyDown(index, event);
+      },
     });
     return { element, detach };
   }
 
-  private createJunction(index: number): { element: HTMLDivElement; detach: () => void } {
+  private createJunction(index: number): Handle {
     const element = this.root.ownerDocument.createElement("div");
     element.className = "arcue-vp-divider is-corner";
     this.root.append(element);
-    const lines = () => this.junctions[index]?.lines ?? [];
+    const lines = () => [...(this.junctions[index]?.lines ?? [])];
     const detach = this.listen(element, lines, { dblclick: () => this.even(lines()) });
     return { element, detach };
   }
@@ -177,6 +207,7 @@ export class DividerHandles {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     this.cancel();
+    this.place(this.lines, this.junctions);
     this.callbacks.done();
   }
 

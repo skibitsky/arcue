@@ -795,7 +795,7 @@ describe("panes", () => {
     expect(view.splitPane("rows")).toBe(true);
     expect(views()).toEqual(["perspective", "top", "front", "right"]);
     expect(view.getLayout().focused).toBe(1);
-    expect(layoutOf(view.getLayout().panes)).toBe("quad");
+    expect(layoutOf(view.getLayout().panes)).toBeNull();
     expect(dividers("vertical")).toHaveLength(1);
     expect(dividers("horizontal")).toHaveLength(2);
     expect(dividers("corner")).toHaveLength(1);
@@ -814,6 +814,45 @@ describe("panes", () => {
     expect(view.getLayout()).toEqual({ panes: free, cameras: [free], focused: 0 });
     expect(view.closePane()).toBe(false);
     expect(dividers("vertical")).toHaveLength(0);
+  });
+
+  it("keeps dragging a point where lines meet after it reaches another such point", () => {
+    let moves = 0;
+    view.on("dividersChange", () => moves++);
+    view.setLayout("quad");
+    dragDivider(divider("vertical", 1), [200, 200], [120, 200]);
+    expect(dividers("corner")).toHaveLength(2);
+    const corner = divider("corner", 1);
+    const init = { bubbles: true, button: 0, buttons: 1, pointerId: 3, pointerType: "mouse" };
+    corner.dispatchEvent(new PointerEvent("pointerdown", { ...init, clientX: 120, clientY: 150 }));
+    corner.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: 200, clientY: 150 }));
+    expect(corner.isConnected).toBe(true);
+    corner.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: 240, clientY: 180 }));
+    corner.dispatchEvent(new PointerEvent("pointerup", { ...init, buttons: 0, clientX: 240, clientY: 180 }));
+    expect(shares()).toEqual([0.6, 0.5, 0.6]);
+    expect(moves).toBe(2);
+    expect(dividers("corner")).toHaveLength(2);
+  });
+
+  it("keeps the element of a line whose split stays when another pane splits", () => {
+    const big = document.createElement("div");
+    Object.defineProperty(big, "clientWidth", { get: () => 1600 });
+    Object.defineProperty(big, "clientHeight", { get: () => 1200 });
+    document.body.append(big);
+    const wide = new ThreeViewport({ container: big });
+    try {
+      wide.splitPane("columns");
+      wide.splitPane("rows");
+      const line = big.querySelector<HTMLElement>(".arcue-vp-divider.is-horizontal");
+      line?.focus();
+      wide.splitPane("rows", 0);
+      expect(big.querySelectorAll(".arcue-vp-divider.is-horizontal")).toHaveLength(2);
+      expect(line?.isConnected).toBe(true);
+      expect(document.activeElement).toBe(line);
+    } finally {
+      wide.dispose();
+      big.remove();
+    }
   });
 
   it("stops at eight panes", () => {

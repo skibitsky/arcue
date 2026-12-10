@@ -80,20 +80,23 @@ export function layoutOf<Pane>(tree: PaneTree<Pane>): ViewLayout | null {
   if (!isPaneSplit(tree)) return "single";
   const { first, second } = tree;
   if (!isPaneSplit(first) && !isPaneSplit(second)) return tree.split;
-  const halves =
-    isPaneSplit(first) && isPaneSplit(second) && first.split === second.split && first.split !== tree.split;
-  const leaves = halves && [first.first, first.second, second.first, second.second].every((node) => !isPaneSplit(node));
-  return leaves ? "quad" : null;
+  const rows = (node: PaneTree<Pane>) =>
+    isPaneSplit(node) && node.split === "columns" && !isPaneSplit(node.first) && !isPaneSplit(node.second);
+  return tree.split === "rows" && rows(first) && rows(second) ? "quad" : null;
 }
 
-/** Splits the pane at `index` in two, with `added` right of it for columns or below it for rows. */
+/**
+ * Splits the pane at `index` in two, with `added` right of it for columns or below it for rows. Splits off the way to
+ * that pane stay the same objects.
+ */
 export function splitPaneAt<Pane>(tree: PaneTree<Pane>, index: number, split: SplitAxis, added: Pane): PaneTree<Pane> {
-  let seen = 0;
-  const visit = (node: PaneTree<Pane>): PaneTree<Pane> => {
-    if (isPaneSplit(node)) return { ...node, first: visit(node.first), second: visit(node.second) };
-    return seen++ === index ? { split, share: 0.5, first: node, second: added } : node;
+  const visit = (node: PaneTree<Pane>, offset: number): PaneTree<Pane> => {
+    if (!isPaneSplit(node)) return offset === index ? { split, share: 0.5, first: node, second: added } : node;
+    const firstCount = countPanes(node.first);
+    if (index < offset + firstCount) return { ...node, first: visit(node.first, offset) };
+    return { ...node, second: visit(node.second, offset + firstCount) };
   };
-  return visit(tree);
+  return visit(tree, 0);
 }
 
 /**

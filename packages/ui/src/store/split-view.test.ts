@@ -105,6 +105,22 @@ describe("split view", () => {
     expect(shown.getLayout().panes).toMatchObject({ split: "rows", share: 0.6 });
   });
 
+  it("gives a new view of the tab the panes and cameras of the last one once it shows the model", async () => {
+    const { session } = await openStone();
+    const first = new TestViewport();
+    const detach = session.attachViewport(first);
+    await flush();
+    session.split("right");
+    session.setCamera(FRONT, false);
+    const panes = first.getLayout();
+    detach();
+    const next = new TestViewport();
+    session.attachViewport(next);
+    await flush();
+    expect(next.getLayout()).toEqual(panes);
+    expect(session.state.get()).toMatchObject({ layout: "columns", paneCount: 2 });
+  });
+
   it("splits and closes panes through the view commands, and refuses what it cannot do", async () => {
     const { client, session, viewport, assetId } = await openStone();
     await client.execute("view.split", { assetId, direction: "right" });

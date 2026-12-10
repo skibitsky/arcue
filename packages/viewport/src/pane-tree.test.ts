@@ -1,5 +1,5 @@
 import type { PaneSplit, PaneTree } from "@arcue/protocol";
-import { paneLeaves } from "@arcue/protocol";
+import { isPaneSplit, paneLeaves } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { arrangePanes, clampShare, evenShare, layoutOf, layoutTree, removePaneAt, splitPaneAt } from "./pane-tree";
 
@@ -17,10 +17,14 @@ const rows = (first: PaneTree<string>, second: PaneTree<string>, share = 0.5): P
 });
 
 describe("pane trees", () => {
-  it("splits a pane with the new one right of it or below it", () => {
+  it("splits a pane with the new one right of it or below it, and keeps the splits off its way", () => {
     const tree = splitPaneAt(splitPaneAt<string>("a", 0, "columns", "b"), 0, "rows", "c");
     expect(tree).toEqual(columns(rows("a", "c"), "b"));
     expect(paneLeaves(tree)).toEqual(["a", "c", "b"]);
+    const kept = rows("c", "d");
+    const split = splitPaneAt(columns("a", kept), 0, "columns", "b");
+    expect(split).toMatchObject({ first: columns("a", "b") });
+    expect(isPaneSplit(split) && split.second).toBe(kept);
   });
 
   it("closes a pane into the other part of its split and names the pane beside it", () => {
@@ -37,7 +41,7 @@ describe("pane trees", () => {
     expect(layoutOf(columns("a", "b", 0.2))).toBe("columns");
     expect(layoutOf(rows("a", "b"))).toBe("rows");
     expect(layoutOf(layoutTree("quad", ["a", "b", "c", "d"]))).toBe("quad");
-    expect(layoutOf(columns(rows("a", "b"), rows("c", "d")))).toBe("quad");
+    expect(layoutOf(columns(rows("a", "b"), rows("c", "d")))).toBeNull();
     expect(layoutOf(columns("a", rows("b", "c")))).toBeNull();
     expect(layoutOf(columns(columns("a", "b"), columns("c", "d")))).toBeNull();
   });

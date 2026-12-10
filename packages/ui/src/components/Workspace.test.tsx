@@ -402,7 +402,11 @@ describe("Workspace", () => {
 
     fireEvent.keyDown(window, { key: "}", code: "BracketRight", shiftKey: true });
     expect(panes()?.focused).toBe(0);
-    fireEvent.keyDown(window, { key: "{", code: "BracketLeft", shiftKey: true });
+    fireEvent.keyDown(window, { key: "{", code: "BracketRight", shiftKey: true });
+    expect(panes()?.focused).toBe(2);
+    fireEvent.keyDown(window, { key: "Ü", code: "BracketLeft", shiftKey: true });
+    expect(panes()?.focused).toBe(1);
+    fireEvent.keyDown(window, { key: "}", code: "Backslash", shiftKey: true });
     expect(panes()?.focused).toBe(2);
     expect(session.state.get().brushSize).toBe(22);
 
