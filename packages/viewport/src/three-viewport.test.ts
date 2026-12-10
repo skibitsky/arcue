@@ -4,6 +4,8 @@ import { defaultPartView } from "@arcue/scene";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
 import { stripScene } from "./math/test-fixture";
+import { cameraSide } from "./math/view-side";
+import { layoutOf, layoutTree, paneSplits } from "./pane-tree";
 import { Model } from "./render/model";
 import { ThreeViewport } from "./three-viewport";
 import type { CommentOverlay, ViewportEvents } from "./viewport";
@@ -38,6 +40,14 @@ const fake = vi.hoisted(() => {
       },
       getRenderTarget: () => null,
       setRenderTarget: () => {},
+      shadowMap: { autoUpdate: true },
+      /** The viewport of each draw, while the view is split. */
+      viewports: [] as [number, number, number, number][],
+      setViewport: (x: number, y: number, width: number, height: number) => {
+        state.renderer.viewports.push([x, y, width, height]);
+      },
+      setScissor: () => {},
+      setScissorTest: () => {},
       render: () => {
         if (!state.failNextRender) return;
         state.failNextRender = false;
@@ -100,6 +110,7 @@ beforeEach(() => {
   fake.deferReads = false;
   fake.pendingReads = [];
   fake.failNextRender = false;
+  fake.renderer.viewports = [];
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     const id = nextFrame++;
     frames.set(id, callback);
@@ -164,9 +175,9 @@ async function resolveReads(): Promise<void> {
   await settle();
 }
 
-function canvas(): HTMLCanvasElement {
-  const element = container.querySelector("canvas");
-  if (!element) throw new Error("The view has no canvas.");
+function paneSurface(index = 0): HTMLElement {
+  const element = container.querySelectorAll<HTMLElement>(".arcue-vp-surface")[index];
+  if (!element) throw new Error(`The view has no pane ${index}.`);
   return element;
 }
 
@@ -177,7 +188,17 @@ function pin(id: string): HTMLElement {
 }
 
 function send(type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number, init: PointerEventInit = {}) {
-  canvas().dispatchEvent(
+  sendTo(0, type, x, y, init);
+}
+
+function sendTo(
+  pane: number,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  x: number,
+  y: number,
+  init: PointerEventInit = {},
+) {
+  paneSurface(pane).dispatchEvent(
     new PointerEvent(type, {
       bubbles: true,
       clientX: x,
@@ -457,5 +478,424 @@ describe("dispose", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(view.screenPosition(surface(0))).toBeNull();
     await expect(view.screenshot({ width: 8, height: 8 })).rejects.toMatchObject({ code: "unavailable" });
+  });
+});
+
+describe("panes", () => {
+  let focuses: number[];
+
+  beforeEach(async () => {
+    await view.setScene(stripScene());
+    focuses = [];
+    view.on("focusChange", ({ pane }) => focuses.push(pane));
+  });
+
+  /** A camera rounded past the float noise of the camera's own math. */
+  function rounded(camera: CameraAnchor | undefined): unknown {
+    return JSON.parse(
+      JSON.stringify(camera ?? null, (_key, value) => (typeof value === "number" ? +value.toFixed(9) : value)),
+    );
+  }
+
+  /** The side each pane looks from, or its projection between sides. */
+  function views(): string[] {
+    return view.getLayout().cameras.map((camera) => cameraSide(camera) ?? camera.projection ?? "perspective");
+  }
+
+  it("splits into four panes that look from the top, the free camera, the front and the right", () => {
+    const free = view.getCamera();
+    view.setLayout("quad");
+    const layout = view.getLayout();
+    expect(layoutOf(layout.panes)).toBe("quad");
+    expect(layout.focused).toBe(1);
+    expect(focuses).toEqual([1]);
+    expect(layout.cameras[1]).toEqual(free);
+    expect(view.getCamera()).toEqual(free);
+    expect(layout.cameras.map((camera) => camera.projection ?? "perspective")).toEqual([
+      "orthographic",
+      "perspective",
+      "orthographic",
+      "orthographic",
+    ]);
+    expect(views()).toEqual(["top", "perspective", "front", "right"]);
+    expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(1);
+    expect(view.paneSize()).toEqual({ width: 200, height: 150 });
+    expect(fake.renderer.viewports.slice(-5)).toEqual([
+      [0, 150, 200, 150],
+      [200, 150, 200, 150],
+      [0, 0, 200, 150],
+      [200, 0, 200, 150],
+      [0, 0, 400, 300],
+    ]);
+    expect(fake.renderer.shadowMap.autoUpdate).toBe(true);
+  });
+
+  it("puts two panes side by side, the second from the front, or the right when the first looks from the front", () => {
+    view.setLayout("columns");
+    expect(views()).toEqual(["perspective", "front"]);
+    view.setLayout("single");
+    view.setCamera({ ...view.getCamera(), position: [0, 0.5, 6], target: [0, 0.5, 0], up: [0, 1, 0] });
+    view.setLayout("columns");
+    expect(views()).toEqual(["front", "right"]);
+  });
+
+  it("moves the focus to the pane the pointer goes down in, and keeps every other pane's camera", () => {
+    view.setLayout("quad");
+    const before = view.getLayout().cameras;
+    sendTo(2, "pointerdown", 50, 50);
+    sendTo(2, "pointerup", 50, 50);
+    expect(focuses).toEqual([1, 2]);
+    expect(view.getCamera()).toEqual(before[2]);
+    const front = before[2];
+    if (!front) throw new Error("No front pane.");
+    const moved: CameraAnchor = { ...front, position: [0, 0.5, 9] };
+    view.setCamera(moved);
+    const after = view.getLayout().cameras;
+    expect(rounded(after[2])).toEqual(rounded(moved));
+    expect([after[0], after[1], after[3]]).toEqual([before[0], before[1], before[3]]);
+    expect(container.querySelectorAll(".arcue-vp-pane")[2]?.classList.contains("is-focused")).toBe(true);
+  });
+
+  it("keeps an element over each pane that focuses it without moving a camera, and names the pane a camera moved in", () => {
+    const moves: number[] = [];
+    view.on("cameraChange", ({ pane }) => moves.push(pane));
+    view.setLayout("quad");
+    const overlays = view.paneOverlays();
+    expect(overlays).toHaveLength(4);
+    const before = view.getLayout().cameras;
+    const control = document.createElement("button");
+    overlays[3]?.append(control);
+    control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+    control.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1 }));
+    expect(view.getLayout()).toMatchObject({ focused: 3, cameras: before });
+
+    view.focusPane(0);
+    view.focusPane(7);
+    expect(focuses).toEqual([1, 3, 0]);
+    runFrames();
+    moves.length = 0;
+    const top = before[0];
+    if (!top) throw new Error("No top pane.");
+    view.setCamera({ ...top, position: [top.position[0], top.position[1] + 2, top.position[2]] });
+    runFrames();
+    expect(moves).toEqual([0]);
+    view.setLayout("single");
+    const single = view.paneOverlays();
+    expect(single).toHaveLength(1);
+    expect(single[0]).toBe(overlays[0]);
+    view.setLayout("columns");
+    const columns = view.paneOverlays();
+    expect(columns[0]).toBe(overlays[0]);
+    expect(overlays.includes(columns[1] as HTMLElement)).toBe(false);
+  });
+
+  it("places a pin from the pane it is clicked in", () => {
+    view.setLayout("columns");
+    view.setTool("comment");
+    sendTo(1, "pointerdown", 40, 40);
+    sendTo(1, "pointerup", 40, 40);
+    expect(view.getLayout().focused).toBe(1);
+    expect(pins).toHaveLength(1);
+  });
+
+  it("restores given cameras and focus, and goes back to one pane with the focused camera", () => {
+    view.setLayout("quad");
+    const saved = view.getLayout();
+    view.setLayout("single");
+    expect(view.getLayout()).toEqual({ panes: saved.cameras[1], cameras: [saved.cameras[1]], focused: 0 });
+    expect(container.querySelectorAll(".arcue-vp-pane.is-focused")).toHaveLength(0);
+    view.setPanes(saved.panes, { focused: 3 });
+    const restored = view.getLayout();
+    expect(restored.focused).toBe(3);
+    expect(restored.cameras.map(rounded)).toEqual(saved.cameras.map(rounded));
+    view.setLayout("single");
+    expect(rounded(view.getCamera())).toEqual(rounded(saved.cameras[3]));
+  });
+
+  it("fits the side panes of a view in a hidden tab once it has a size", async () => {
+    const hidden = document.createElement("div");
+    let size = 0;
+    Object.defineProperty(hidden, "clientWidth", { get: () => size * 4 });
+    Object.defineProperty(hidden, "clientHeight", { get: () => size * 3 });
+    document.body.append(hidden);
+    const late = new ThreeViewport({ container: hidden });
+    try {
+      await late.setScene(stripScene());
+      late.setLayout("quad");
+      const finite = () => late.getLayout().cameras.every((camera) => camera.position.every(Number.isFinite));
+      expect(finite()).toBe(true);
+      const unfitted = late.getLayout().cameras[3];
+      size = 100;
+      late.setActive(false);
+      late.setActive(true);
+      expect(finite()).toBe(true);
+      expect(late.getLayout().cameras[3]).not.toEqual(unfitted);
+      expect(late.getLayout().cameras[3]?.projection).toBe("orthographic");
+    } finally {
+      late.dispose();
+      hidden.remove();
+    }
+  });
+
+  it("forgets a hovered pin of a pane that goes away, and focuses a pane whose pin is pressed", () => {
+    view.setOverlays([{ id: "c1", number: 1, state: "draft", anchor: surface(0), selected: false }]);
+    view.setLayout("columns");
+    const pinIn = (pane: number) => {
+      const element = container
+        .querySelectorAll<HTMLElement>(".arcue-vp-pane")
+        [pane]?.querySelector("[data-overlay-id]");
+      if (!element) throw new Error(`No pin in pane ${pane}.`);
+      return element;
+    };
+    const clicked: string[] = [];
+    view.on("overlayClicked", ({ id }) => clicked.push(id));
+    pinIn(1).dispatchEvent(new PointerEvent("pointerenter"));
+    expect(pinIn(0).classList.contains("is-hovered")).toBe(true);
+    (pinIn(1) as HTMLButtonElement).click();
+    expect(view.getLayout().focused).toBe(1);
+    expect(clicked).toEqual(["c1"]);
+    view.setLayout("single");
+    expect(pin("c1").classList.contains("is-hovered")).toBe(false);
+  });
+
+  it("keeps only the focused pane's pins in the tab order", () => {
+    view.setOverlays([{ id: "c1", number: 1, state: "draft", anchor: surface(0), selected: false }]);
+    const tabIndexes = () =>
+      [...container.querySelectorAll<HTMLButtonElement>("[data-overlay-id]")].map((button) => button.tabIndex);
+    expect(tabIndexes()).toEqual([0]);
+    view.setLayout("quad");
+    expect(tabIndexes()).toEqual([-1, 0, -1, -1]);
+    view.focusPane(3);
+    expect(tabIndexes()).toEqual([-1, -1, -1, 0]);
+    view.setLayout("single");
+    expect(tabIndexes()).toEqual([0]);
+  });
+
+  it("keeps keyboard focus in the pane a layout change keeps", () => {
+    const control = document.createElement("button");
+    view.paneOverlays()[0]?.append(control);
+    control.focus();
+    view.setLayout("quad");
+    expect(document.activeElement).toBe(control);
+    expect([...container.querySelectorAll(".arcue-vp-pane-host")]).toEqual(view.paneOverlays());
+    view.setLayout("columns");
+    expect(document.activeElement).toBe(control);
+    expect(view.paneOverlays()[0]).toBe(control.parentElement);
+  });
+
+  it("takes a new press of the pointer whose release it missed", () => {
+    view.setLayout("columns");
+    sendTo(0, "pointerdown", 40, 40);
+    const control = document.createElement("button");
+    view.paneOverlays()[1]?.append(control);
+    control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+    expect(view.getLayout().focused).toBe(1);
+  });
+
+  function dividers(kind: "vertical" | "horizontal" | "corner"): HTMLElement[] {
+    return [...container.querySelectorAll<HTMLElement>(`.arcue-vp-divider.is-${kind}`)];
+  }
+
+  function divider(kind: "vertical" | "horizontal" | "corner", index = 0): HTMLElement {
+    const element = dividers(kind)[index];
+    if (!element) throw new Error(`No ${kind} divider ${index}.`);
+    return element;
+  }
+
+  function dragDivider(element: HTMLElement, from: [number, number], to: [number, number]): void {
+    const init = { bubbles: true, button: 0, buttons: 1, pointerId: 2, pointerType: "mouse" };
+    element.dispatchEvent(new PointerEvent("pointerdown", { ...init, clientX: from[0], clientY: from[1] }));
+    element.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: to[0], clientY: to[1] }));
+    element.dispatchEvent(new PointerEvent("pointerup", { ...init, buttons: 0, clientX: to[0], clientY: to[1] }));
+  }
+
+  /** Each split's share, splits before the splits inside them. */
+  function shares(): number[] {
+    return paneSplits(view.getLayout().panes).map((split) => +split.share.toFixed(6));
+  }
+
+  it("moves the line between two panes with a drag, keeps each pane wide enough, and evens them on a double click", () => {
+    let moves = 0;
+    view.on("dividersChange", () => moves++);
+    expect(dividers("vertical")).toHaveLength(0);
+    view.setLayout("columns");
+    expect(dividers("vertical")).toHaveLength(1);
+    expect(dividers("horizontal")).toHaveLength(0);
+    const before = view.getLayout().cameras;
+    dragDivider(divider("vertical"), [200, 100], [260, 100]);
+    expect(shares()).toEqual([0.65]);
+    expect(view.paneSize()).toEqual({ width: 260, height: 300 });
+    expect(moves).toBe(1);
+    expect(view.getLayout().focused).toBe(0);
+    expect(view.getLayout().cameras.map((camera) => camera.position)).toEqual(before.map((camera) => camera.position));
+    runFrames();
+    expect(fake.renderer.viewports.slice(-3)).toEqual([
+      [0, 0, 260, 300],
+      [260, 0, 140, 300],
+      [0, 0, 400, 300],
+    ]);
+
+    dragDivider(divider("vertical"), [260, 100], [390, 100]);
+    expect(shares()).toEqual([0.7]);
+    divider("vertical").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(shares()).toEqual([0.5]);
+    divider("vertical").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(shares()).toEqual([0.48]);
+    expect(divider("vertical").getAttribute("aria-valuenow")).toBe("48");
+    expect(moves).toBe(4);
+  });
+
+  it("stacks two panes, the second from the front, with a line between them to drag", () => {
+    view.setLayout("rows");
+    expect(views()).toEqual(["perspective", "front"]);
+    expect(dividers("horizontal")).toHaveLength(1);
+    expect(dividers("vertical")).toHaveLength(0);
+    expect(dividers("corner")).toHaveLength(0);
+    dragDivider(divider("horizontal"), [100, 150], [100, 180]);
+    expect(shares()).toEqual([0.6]);
+    expect(view.paneSize()).toEqual({ width: 400, height: 180 });
+    runFrames();
+    expect(fake.renderer.viewports.slice(-3)).toEqual([
+      [0, 120, 400, 180],
+      [0, 0, 400, 120],
+      [0, 0, 400, 300],
+    ]);
+  });
+
+  it("moves every line of four panes from where they cross, and one half's line on its own", () => {
+    view.setLayout("quad");
+    expect(dividers("corner")).toHaveLength(1);
+    dragDivider(divider("corner"), [200, 150], [160, 180]);
+    expect(shares()).toEqual([0.6, 0.4, 0.4]);
+    dragDivider(divider("horizontal"), [100, 180], [100, 120]);
+    expect(shares()).toEqual([0.4, 0.4, 0.4]);
+    dragDivider(divider("vertical", 1), [160, 200], [240, 200]);
+    expect(shares()).toEqual([0.4, 0.4, 0.6]);
+    expect(dividers("corner")).toHaveLength(2);
+    const saved = view.getLayout();
+    view.setLayout("single");
+    view.setPanes(saved.panes, { focused: saved.focused });
+    expect(shares()).toEqual([0.4, 0.4, 0.6]);
+    expect(view.paneSize()).toEqual({ width: 240, height: 120 });
+    view.evenPanes();
+    expect(shares()).toEqual([0.5, 0.5, 0.5]);
+  });
+
+  it("splits the focused pane right or down as Ghostty does, and the new pane takes the focus", () => {
+    expect(view.splitPane("columns")).toBe(true);
+    expect(views()).toEqual(["perspective", "front"]);
+    expect(focuses).toEqual([1]);
+    expect(view.splitPane("rows")).toBe(true);
+    expect(views()).toEqual(["perspective", "front", "right"]);
+    expect(view.getLayout().focused).toBe(2);
+    expect(layoutOf(view.getLayout().panes)).toBeNull();
+    expect(view.paneSize()).toEqual({ width: 200, height: 150 });
+    expect(view.splitPane("columns")).toBe(false);
+    view.focusPane(0);
+    expect(view.splitPane("rows")).toBe(true);
+    expect(views()).toEqual(["perspective", "top", "front", "right"]);
+    expect(view.getLayout().focused).toBe(1);
+    expect(layoutOf(view.getLayout().panes)).toBeNull();
+    expect(dividers("vertical")).toHaveLength(1);
+    expect(dividers("horizontal")).toHaveLength(2);
+    expect(dividers("corner")).toHaveLength(1);
+    expect([...container.querySelectorAll(".arcue-vp-pane-host")]).toEqual(view.paneOverlays());
+  });
+
+  it("closes a pane, and the pane beside it takes its room and the focus", () => {
+    view.splitPane("columns");
+    view.splitPane("rows");
+    const [free, , right] = view.getLayout().cameras;
+    expect(view.closePane(1)).toBe(true);
+    expect(view.getLayout().cameras).toEqual([free, right]);
+    expect(view.getLayout().focused).toBe(1);
+    expect(view.paneSize()).toEqual({ width: 200, height: 300 });
+    expect(view.closePane()).toBe(true);
+    expect(view.getLayout()).toEqual({ panes: free, cameras: [free], focused: 0 });
+    expect(view.closePane()).toBe(false);
+    expect(dividers("vertical")).toHaveLength(0);
+  });
+
+  it("keeps dragging a point where lines meet after it reaches another such point", () => {
+    let moves = 0;
+    view.on("dividersChange", () => moves++);
+    view.setLayout("quad");
+    dragDivider(divider("vertical", 1), [200, 200], [120, 200]);
+    expect(dividers("corner")).toHaveLength(2);
+    const corner = divider("corner", 1);
+    const init = { bubbles: true, button: 0, buttons: 1, pointerId: 3, pointerType: "mouse" };
+    corner.dispatchEvent(new PointerEvent("pointerdown", { ...init, clientX: 120, clientY: 150 }));
+    corner.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: 200, clientY: 150 }));
+    expect(corner.isConnected).toBe(true);
+    corner.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: 240, clientY: 180 }));
+    corner.dispatchEvent(new PointerEvent("pointerup", { ...init, buttons: 0, clientX: 240, clientY: 180 }));
+    expect(shares()).toEqual([0.6, 0.5, 0.6]);
+    expect(moves).toBe(2);
+    expect(dividers("corner")).toHaveLength(2);
+  });
+
+  it("keeps the element of a line whose split stays when another pane splits", () => {
+    const big = document.createElement("div");
+    Object.defineProperty(big, "clientWidth", { get: () => 1600 });
+    Object.defineProperty(big, "clientHeight", { get: () => 1200 });
+    document.body.append(big);
+    const wide = new ThreeViewport({ container: big });
+    try {
+      wide.splitPane("columns");
+      wide.splitPane("rows");
+      const line = big.querySelector<HTMLElement>(".arcue-vp-divider.is-horizontal");
+      line?.focus();
+      wide.splitPane("rows", 0);
+      expect(big.querySelectorAll(".arcue-vp-divider.is-horizontal")).toHaveLength(2);
+      expect(line?.isConnected).toBe(true);
+      expect(document.activeElement).toBe(line);
+    } finally {
+      wide.dispose();
+      big.remove();
+    }
+  });
+
+  it("stops at eight panes", () => {
+    const big = document.createElement("div");
+    Object.defineProperty(big, "clientWidth", { get: () => 4000 });
+    Object.defineProperty(big, "clientHeight", { get: () => 3000 });
+    document.body.append(big);
+    const wide = new ThreeViewport({ container: big });
+    try {
+      for (let count = 1; count < 8; count++) expect(wide.splitPane(count % 2 ? "columns" : "rows")).toBe(true);
+      expect(wide.getLayout().cameras).toHaveLength(8);
+      expect(wide.splitPane("columns")).toBe(false);
+    } finally {
+      wide.dispose();
+      big.remove();
+    }
+  });
+
+  it("keeps the focus on the pane of a gesture while the wheel turns over another", () => {
+    view.setLayout("columns");
+    sendTo(0, "pointerdown", 40, 40);
+    paneSurface(1).dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    expect(view.getLayout().focused).toBe(0);
+    sendTo(0, "pointerup", 40, 40);
+    paneSurface(1).dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    expect(view.getLayout().focused).toBe(1);
+  });
+
+  it("still gives its camera after it is disposed", () => {
+    view.setLayout("quad");
+    const camera = view.getCamera();
+    view.dispose();
+    expect(view.getCamera()).toEqual(camera);
+  });
+
+  it("gives screen positions in the focused pane, from the view's top left", () => {
+    const anchor = surface(0);
+    const single = view.screenPosition(anchor);
+    const camera = view.getCamera();
+    view.setPanes(layoutTree("quad", [camera, camera, camera, camera]), { focused: 3 });
+    const quad = view.screenPosition(anchor);
+    expect(single).not.toBeNull();
+    expect(quad?.x).toBeGreaterThanOrEqual(200);
+    expect(quad?.y).toBeGreaterThanOrEqual(150);
   });
 });

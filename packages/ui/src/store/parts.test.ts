@@ -129,7 +129,7 @@ describe("parts", () => {
     await client.execute("asset.open", { path: session.state.get().summary.path });
     const again = store.session(assetId);
     if (!again) throw new Error("The tab came back.");
-    again.attachViewport(new TestViewport(), document.createElement("div"));
+    again.attachViewport(new TestViewport());
     await flush();
     expect(again.state.get().outlineOpen).toBe(true);
   });
@@ -161,7 +161,7 @@ describe("parts", () => {
     await client.execute("asset.open", { path: session.state.get().summary.path });
     const again = store.session(assetId);
     if (!again) throw new Error("The tab came back.");
-    again.attachViewport(new TestViewport(), document.createElement("div"));
+    again.attachViewport(new TestViewport());
     await flush();
     expect(again.state.get().parts).toEqual({ ...defaultView, hidden: ["beetle-shells.fbx//ShellRound"] });
   });

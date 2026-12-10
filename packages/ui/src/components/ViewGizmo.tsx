@@ -9,6 +9,7 @@ import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import { Tip } from "./controls";
 import { Icon } from "./Icon";
+import { SplitItems } from "./Toolbar";
 
 const SIZE = 84;
 const REACH = 30;
@@ -45,14 +46,17 @@ export function sideShortcuts(side: ViewSide): string[] {
 }
 
 /**
- * The axis gizmo in the view's corner, as in Unity: an axis looks from its side, the center and the name below it
- * switch orthographic, Shift and the center go back to the free view, and the context menu lists every view.
+ * The axis gizmo in a pane's corner, as in Unity: an axis looks from its side, the center and the name below it switch
+ * orthographic, Shift and the center go back to the free view, and the context menu lists every view. Each acts on its
+ * pane. In a split view the focused pane's name stands out.
  */
-export function ViewGizmo({ session }: { session: AssetSession }) {
+export function ViewGizmo({ session, pane, count }: { session: AssetSession; pane: number; count: number }) {
+  const split = count > 1;
   const ready = useSelect(session.state, (state) => state.viewportReady);
-  const view = useSelect(session.camera, (camera) => camera.view);
-  const side = useSelect(session.camera, () => session.viewSide());
-  const orthographic = useSelect(session.camera, () => session.orthographic());
+  const view = useSelect(session.camera, (camera) => camera.views[pane] ?? null);
+  const side = useSelect(session.camera, () => session.viewSide(pane));
+  const orthographic = useSelect(session.camera, () => session.orthographic(pane));
+  const focused = useSelect(session.camera, () => session.viewport?.getLayout().focused === pane);
   const [menuOpen, setMenuOpen] = useState(false);
   const centerRef = useRef<HTMLButtonElement>(null);
   const focusBack = useRef(false);
@@ -60,7 +64,7 @@ export function ViewGizmo({ session }: { session: AssetSession }) {
     () => Object.fromEntries(SIDES.map((option) => [option, sideShortcuts(option)])) as Record<ViewSide, string[]>,
     [],
   );
-  const camera = view ?? session.viewport?.getCamera() ?? null;
+  const camera = view ?? session.viewport?.getLayout().cameras[pane] ?? null;
   if (!ready || !camera) return null;
 
   const axes = new Map(sideAxes(camera).map((axis) => [axis.side, axis]));
@@ -68,6 +72,7 @@ export function ViewGizmo({ session }: { session: AssetSession }) {
     if (menuOpen || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
     event.preventDefault();
     focusBack.current = fromKeyboard;
+    session.focusPane(pane);
     setMenuOpen(true);
   };
   const name = side ? SIDE_NAMES[side] : orthographic ? "Orthographic" : "Perspective";
@@ -75,7 +80,7 @@ export function ViewGizmo({ session }: { session: AssetSession }) {
   return (
     <fieldset
       className="gizmo"
-      aria-label="View orientation"
+      aria-label={split ? `View orientation, view ${pane + 1}` : "View orientation"}
       onContextMenu={(event) => openMenu(event, false)}
       onKeyDown={(event) => {
         if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) openMenu(event, true);
@@ -98,7 +103,11 @@ export function ViewGizmo({ session }: { session: AssetSession }) {
             className="gizmo-center"
             aria-label="Orthographic"
             aria-pressed={orthographic}
-            onClick={(event) => (event.shiftKey ? session.viewFree() : session.toggleOrthographic())}
+            onClick={(event) => {
+              session.focusPane(pane);
+              if (event.shiftKey) session.viewFree();
+              else session.toggleOrthographic();
+            }}
           />
         </Tip>
         {SIDES.map((option) => {
@@ -116,6 +125,7 @@ export function ViewGizmo({ session }: { session: AssetSession }) {
               hidden={length < HIDDEN_BELOW}
               shortcuts={shortcuts[option]}
               session={session}
+              pane={pane}
               center={centerRef}
             />
           );
@@ -123,15 +133,19 @@ export function ViewGizmo({ session }: { session: AssetSession }) {
       </div>
       <button
         type="button"
-        className="gizmo-name"
+        className={split && focused ? "gizmo-name is-focused" : "gizmo-name"}
         tabIndex={-1}
         aria-hidden="true"
-        onClick={() => session.toggleOrthographic()}
+        onClick={() => {
+          session.focusPane(pane);
+          session.toggleOrthographic();
+        }}
       >
         {name}
       </button>
       <GizmoMenu
         session={session}
+        pane={pane}
         open={menuOpen}
         onOpenChange={setMenuOpen}
         side={side}
@@ -157,6 +171,7 @@ const GizmoAxis = memo(function GizmoAxis({
   hidden,
   shortcuts,
   session,
+  pane,
   center,
 }: {
   side: ViewSide;
@@ -167,6 +182,7 @@ const GizmoAxis = memo(function GizmoAxis({
   hidden: boolean;
   shortcuts: readonly string[];
   session: AssetSession;
+  pane: number;
   center: RefObject<HTMLButtonElement | null>;
 }) {
   const letter = AXIS_LETTERS[side];
@@ -178,6 +194,7 @@ const GizmoAxis = memo(function GizmoAxis({
         style={{ left: x, top: y, opacity, zIndex: layer, visibility: hidden ? "hidden" : undefined }}
         aria-label={SIDE_NAMES[side]}
         onClick={(event) => {
+          session.focusPane(pane);
           session.viewFrom(side);
           if (event.detail === 0) center.current?.focus();
         }}
@@ -188,9 +205,10 @@ const GizmoAxis = memo(function GizmoAxis({
   );
 });
 
-/** The gizmo's context menu, which returns the focus to the center when the keyboard opened it. */
+/** The gizmo's context menu, for its pane, which returns the focus to the center when the keyboard opened it. */
 const GizmoMenu = memo(function GizmoMenu({
   session,
+  pane,
   open,
   onOpenChange,
   side,
@@ -200,6 +218,7 @@ const GizmoMenu = memo(function GizmoMenu({
   center,
 }: {
   session: AssetSession;
+  pane: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   side: ViewSide | null;
@@ -231,6 +250,7 @@ const GizmoMenu = memo(function GizmoMenu({
           <DropdownMenu.RadioGroup
             value={side ?? FREE}
             onValueChange={(value) => {
+              session.focusPane(pane);
               const picked = SIDES.find((option) => option === value);
               if (picked) session.viewFrom(picked);
               else session.viewFree();
@@ -245,7 +265,10 @@ const GizmoMenu = memo(function GizmoMenu({
           <DropdownMenu.CheckboxItem
             className="menu-item"
             checked={orthographic}
-            onCheckedChange={() => session.toggleOrthographic()}
+            onCheckedChange={() => {
+              session.focusPane(pane);
+              session.toggleOrthographic();
+            }}
           >
             <span className="mi-check">
               <DropdownMenu.ItemIndicator>
@@ -255,6 +278,8 @@ const GizmoMenu = memo(function GizmoMenu({
             <span className="mi-label">Orthographic</span>
             <span className="mi-len">5</span>
           </DropdownMenu.CheckboxItem>
+          <DropdownMenu.Separator className="menu-sep" />
+          <SplitItems session={session} pane={pane} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

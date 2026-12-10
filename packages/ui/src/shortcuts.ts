@@ -7,6 +7,8 @@ const TEXT_FIELDS =
 const WIDGETS_WITH_KEYS = "[role='menu'], [role='dialog'], [role='slider'], input[type='range']";
 const ACTIVATED_BY_SPACE = "button, a[href], summary, [role='button'], [role='tab'], [role='menuitem']";
 const BRUSH_STEP = 4;
+const BRACES: Readonly<Record<string, -1 | 1>> = { "{": -1, "}": 1 };
+const BRACKET_CODES: Readonly<Record<string, -1 | 1>> = { BracketLeft: -1, BracketRight: 1 };
 
 /** Blender's numpad views: each key looks from a side, and with Ctrl from the opposite one. */
 export const SIDE_KEYS: Readonly<Record<string, readonly [ViewSide, ViewSide]>> = {
@@ -70,6 +72,45 @@ function unrealViewKey(event: KeyboardEvent, session: AssetSession): boolean {
   return true;
 }
 
+/**
+ * Ctrl+Alt+Q, Blender's quad view toggle, by the letter the key types. Ctrl+Option+Q on macOS goes by the key's place,
+ * since Option changes the letter. Elsewhere a key that types another character, as AltGr with Q types @ on some
+ * layouts, is left alone.
+ */
+function isQuadKey(event: KeyboardEvent): boolean {
+  if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return false;
+  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase() === "q";
+  return isMacPlatform() && event.code === "KeyQ";
+}
+
+/**
+ * Ghostty's split keys without their modifier, which Claude, Codex, the browsers and the systems leave alone: D splits
+ * right, Shift+D down, Shift+W closes the focused pane, Shift+[ and Shift+] move the focus to the pane before or after,
+ * and = evens the panes out. The brackets are read from the braces they type, or from the key's place on layouts where
+ * Shift types something else there.
+ */
+function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
+  const letter = event.key.toLowerCase();
+  if (letter === "d") {
+    if (!event.repeat) session.split(event.shiftKey ? "down" : "right");
+    return true;
+  }
+  if (letter === "w" && event.shiftKey) {
+    if (!event.repeat) session.closePane();
+    return true;
+  }
+  const bracket = BRACES[event.key] ?? (event.shiftKey ? BRACKET_CODES[event.code] : undefined);
+  if (bracket) {
+    session.focusNextPane(bracket);
+    return true;
+  }
+  if (event.key === "=") {
+    session.evenPanes();
+    return true;
+  }
+  return false;
+}
+
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
 export function inTextField(element: Element | null): boolean {
   return element !== null && element.closest(TEXT_FIELDS) !== null;
@@ -109,7 +150,12 @@ export function handleShortcut(
     return true;
   }
   if (viewKey(event, session) || unrealViewKey(event, session)) return true;
+  if (isQuadKey(event)) {
+    if (!event.repeat) session.toggleQuad();
+    return true;
+  }
   if (mod || event.altKey) return false;
+  if (paneKey(event, session)) return true;
   switch (key) {
     case " ":
       if (target?.closest(ACTIVATED_BY_SPACE)) return false;

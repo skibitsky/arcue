@@ -998,6 +998,10 @@
   color: var(--text-muted);
 }
 
+.gizmo-name.is-focused {
+  color: var(--text);
+}
+
 .gizmo-anchor {
   position: absolute;
   right: 0;

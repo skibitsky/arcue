@@ -1,4 +1,5 @@
-import type { ComputedContext, DisplayMode, TimeSelection } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
+import { MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type {
   CameraAnchor,
   Clip,
@@ -11,6 +12,7 @@ import type {
 import { countInRanges } from "@arcue/scene";
 import type {
   CommentOverlay,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,
@@ -19,6 +21,17 @@ import type {
   ViewportEventName,
   ViewportEvents,
   ViewportOptions,
+} from "@arcue/viewport";
+import {
+  cameraSide,
+  evenShare,
+  layoutTree,
+  mapPanes,
+  paneSplits,
+  removePaneAt,
+  sideCamera,
+  splitPaneAt,
+  type ViewSide,
 } from "@arcue/viewport";
 import { SEEDED_POINTS } from "./sample-data";
 
@@ -465,6 +478,8 @@ export class FakeViewport implements Viewport {
   readonly #canvas: HTMLCanvasElement;
   readonly #layer: HTMLDivElement;
   readonly #brush: HTMLDivElement;
+  readonly #paneHost: HTMLDivElement;
+  readonly #hiddenHosts: HTMLDivElement[] = [];
   readonly #maxPixelRatio: number;
   readonly #listeners = new Map<ViewportEventName, Set<(payload: never) => void>>();
   readonly #pins = new Map<string, HTMLButtonElement>();
@@ -482,6 +497,7 @@ export class FakeViewport implements Viewport {
   #tool: ToolId = "view";
   #brushRadius = 22;
   #camera: CameraAnchor = DEFAULT_CAMERA;
+  #panes: { tree: PaneTree<CameraAnchor>; focused: number } = { tree: DEFAULT_CAMERA, focused: 0 };
   #overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] = [];
   #stroke: Vec3[] = [];
@@ -501,7 +517,9 @@ export class FakeViewport implements Viewport {
     this.#brush.className = "fv-brush";
     this.#brush.hidden = true;
     this.#layer.append(this.#brush);
-    this.#container.append(this.#canvas, this.#layer);
+    this.#paneHost = document.createElement("div");
+    this.#paneHost.style.cssText = "position: absolute; inset: 0; pointer-events: none;";
+    this.#container.append(this.#canvas, this.#layer, this.#paneHost);
     this.#canvas.addEventListener("pointerdown", this.#onPointerDown);
     this.#canvas.addEventListener("pointermove", this.#onHover);
     this.#canvas.addEventListener("pointerleave", () => {
@@ -514,7 +532,7 @@ export class FakeViewport implements Viewport {
         ? null
         : new ResizeObserver(() => {
             this.#resize();
-            this.#emit("cameraChange", { camera: this.getCamera() });
+            this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
           });
     this.#observer?.observe(this.#container);
     this.#resize();
@@ -597,6 +615,96 @@ export class FakeViewport implements Viewport {
     this.#brush.style.height = `${radius * 2}px`;
   }
 
+  /** Keeps every pane's camera, but draws only the focused pane's. */
+  setLayout(layout: ViewLayout): void {
+    const sides: Record<ViewLayout, (ViewSide | null)[]> = {
+      single: [null],
+      columns: [null, "front"],
+      rows: [null, "front"],
+      quad: ["top", null, "front", "right"],
+    };
+    const cameras = sides[layout].map((side) => this.#sideView(side));
+    this.#showPanes(layoutTree(layout, cameras), sides[layout].indexOf(null));
+  }
+
+  setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }): void {
+    const count = paneLeaves(panes).length;
+    const asked = options?.focused ?? 0;
+    this.#showPanes(structuredClone(panes), Number.isInteger(asked) && asked >= 0 && asked < count ? asked : 0);
+  }
+
+  splitPane(split: SplitAxis, pane = this.#panes.focused): boolean {
+    const tree = this.#tree();
+    const cameras = paneLeaves(tree);
+    if (cameras.length >= MAX_PANES || pane < 0 || pane >= cameras.length) return false;
+    const shown = new Set(cameras.map((camera) => cameraSide(camera)));
+    const side = (["front", "right", "top", "back", "left", "bottom"] as const).find((option) => !shown.has(option));
+    this.#showPanes(splitPaneAt(tree, pane, split, this.#sideView(side ?? null)), pane + 1);
+    return true;
+  }
+
+  closePane(pane = this.#panes.focused): boolean {
+    const removed = removePaneAt(this.#tree(), pane);
+    if (!removed) return false;
+    this.#showPanes(removed.tree, removed.beside);
+    return true;
+  }
+
+  evenPanes(): void {
+    for (const split of paneSplits(this.#panes.tree)) split.share = evenShare(split);
+  }
+
+  #sideView(side: ViewSide | null): CameraAnchor {
+    return structuredClone(
+      side ? { ...sideCamera(this.#camera, side), projection: "orthographic" as const } : this.#camera,
+    );
+  }
+
+  #tree(): PaneTree<CameraAnchor> {
+    const camera = this.getCamera();
+    return mapPanes(this.#panes.tree, (pane, index) => (index === this.#panes.focused ? camera : pane));
+  }
+
+  #showPanes(tree: PaneTree<CameraAnchor>, focused: number): void {
+    this.#panes = { tree, focused };
+    this.#cameraTween = null;
+    this.#camera = structuredClone(paneLeaves(tree)[focused] ?? this.#camera);
+    this.#emit("focusChange", { pane: focused });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane: focused });
+    this.#requestRender();
+  }
+
+  /** Draws only the focused pane, so the other panes' controls go to elements outside the document. */
+  paneOverlays(): HTMLElement[] {
+    return paneLeaves(this.#panes.tree).map((_, index) => {
+      if (index === this.#panes.focused) return this.#paneHost;
+      const hidden = this.#hiddenHosts[index] ?? document.createElement("div");
+      this.#hiddenHosts[index] = hidden;
+      return hidden;
+    });
+  }
+
+  focusPane(pane: number): void {
+    const tree = this.#tree();
+    const cameras = paneLeaves(tree);
+    if (pane === this.#panes.focused || pane < 0 || pane >= cameras.length) return;
+    this.#panes = { tree, focused: pane };
+    this.#cameraTween = null;
+    this.#camera = structuredClone(cameras[pane] ?? this.#camera);
+    this.#emit("focusChange", { pane });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane });
+    this.#requestRender();
+  }
+
+  getLayout(): PaneLayout {
+    const panes = structuredClone(this.#tree());
+    return { panes, cameras: paneLeaves(panes), focused: this.#panes.focused };
+  }
+
+  paneSize(): { width: number; height: number } {
+    return this.#size();
+  }
+
   getCamera(): CameraAnchor {
     return structuredClone(this.#camera);
   }
@@ -607,7 +715,7 @@ export class FakeViewport implements Viewport {
     } else {
       this.#cameraTween = null;
       this.#camera = structuredClone(camera);
-      this.#emit("cameraChange", { camera: this.getCamera() });
+      this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
     }
     this.#requestRender();
   }
@@ -741,7 +849,7 @@ export class FakeViewport implements Viewport {
         ...(to.projection ? { projection: to.projection } : {}),
       };
       if (t >= 1) this.#cameraTween = null;
-      this.#emit("cameraChange", { camera: this.getCamera() });
+      this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
       again = this.#cameraTween !== null;
     }
     if (this.#playing) {
@@ -761,7 +869,7 @@ export class FakeViewport implements Viewport {
         }
         this.#seconds = seconds;
         this.#emitTime();
-        this.#emit("cameraChange", { camera: this.getCamera() });
+        this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
         again ||= this.#playing;
       }
     }
@@ -852,7 +960,7 @@ export class FakeViewport implements Viewport {
     const offset = sub(this.#camera.position, this.#camera.target);
     const factor = Math.exp(event.deltaY * 0.001);
     this.#camera = { ...this.#camera, position: add(this.#camera.target, scale(offset, factor)) };
-    this.#emit("cameraChange", { camera: this.getCamera() });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
     this.#requestRender();
   };
 
@@ -914,7 +1022,7 @@ export class FakeViewport implements Viewport {
     yaw = ((yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
     const direction: Vec3 = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
     this.#camera = { ...this.#camera, position: add(this.#camera.target, scale(direction, distance)) };
-    this.#emit("cameraChange", { camera: this.getCamera() });
+    this.#emit("cameraChange", { camera: this.getCamera(), pane: this.#panes.focused });
     this.#requestRender();
   }
 

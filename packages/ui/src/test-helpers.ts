@@ -3,9 +3,13 @@ import type {
   CommandName,
   CommandOutput,
   ComputedContext,
+  PaneTree,
   QueryOutput,
+  SplitAxis,
   TimeSelection,
+  ViewLayout,
 } from "@arcue/protocol";
+import { MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type {
   CameraAnchor,
   Material,
@@ -20,6 +24,7 @@ import type {
 import { importWarning } from "@arcue/scene";
 import type {
   CommentOverlay,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,
@@ -27,6 +32,17 @@ import type {
   Viewport,
   ViewportEventName,
   ViewportEvents,
+  ViewportOptions,
+} from "@arcue/viewport";
+import {
+  arrangePanes,
+  evenShare,
+  layoutTree,
+  MIN_PANE,
+  mapPanes,
+  paneSplits,
+  removePaneAt,
+  splitPaneAt,
 } from "@arcue/viewport";
 import { FakeCoreClient } from "../dev/fake-core";
 import {
@@ -42,7 +58,10 @@ import { createWorkspaceStore } from "./store/workspace-store";
 
 export const NOW = new Date(2026, 9, 8, 15, 0, 0);
 
-/** A viewport that records what the UI asks of it and lets a test send its events. */
+/**
+ * A viewport that records what the UI asks of it and lets a test send its events. Given the container, it keeps the
+ * elements over its panes there, as the real view does.
+ */
 export class TestViewport implements Viewport {
   scene: SceneDescription | null = null;
   clip: string | null = null;
@@ -58,11 +77,19 @@ export class TestViewport implements Viewport {
   skeleton = false;
   parts: PartView | null = null;
   camera: CameraAnchor = { position: [0, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
+  /** How the view is split, with the other panes' cameras; the focused pane's is `camera`. */
+  panes: { tree: PaneTree<CameraAnchor> | null; focused: number } = { tree: null, focused: 0 };
   overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] | null = null;
   screenshots: ScreenshotOptions[] = [];
   framed: (SpatialAnchor | null)[] = [];
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
+  #overlays: (HTMLElement | undefined)[] = [];
+  readonly #container: HTMLElement;
+
+  constructor(options?: ViewportOptions) {
+    this.#container = options?.container ?? document.body;
+  }
 
   async setScene(scene: SceneDescription | null) {
     this.scene = scene;
@@ -102,6 +129,85 @@ export class TestViewport implements Viewport {
   }
   setBrushSize(radius: number) {
     this.brush = radius;
+  }
+  setLayout(layout: ViewLayout) {
+    const count = layout === "quad" ? 4 : layout === "single" ? 1 : 2;
+    const free = layout === "quad" ? 1 : 0;
+    const kept = this.#overlays[this.panes.focused];
+    for (const overlay of this.#overlays) if (overlay !== kept) overlay?.remove();
+    this.#overlays = [];
+    this.#overlays[free] = kept;
+    const cameras = Array.from(
+      { length: count },
+      (_, index): CameraAnchor => (index === free ? this.getCamera() : { ...this.camera, position: [index, 1, 4] }),
+    );
+    this.#showPanes(layoutTree(layout, cameras), free);
+  }
+  setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }) {
+    const count = paneLeaves(panes).length;
+    for (const overlay of this.#overlays.splice(count)) overlay?.remove();
+    const asked = options?.focused ?? 0;
+    this.#showPanes(structuredClone(panes), Number.isInteger(asked) && asked >= 0 && asked < count ? asked : 0);
+  }
+  splitPane(split: SplitAxis, pane = this.panes.focused) {
+    const tree = this.#tree();
+    const cameras = paneLeaves(tree);
+    const rect = arrangePanes(tree, 400, 300).rects[pane];
+    if (!rect || cameras.length >= MAX_PANES) return false;
+    if ((split === "columns" ? rect.width : rect.height) < 2 * MIN_PANE) return false;
+    this.#overlays.splice(pane + 1, 0, undefined);
+    this.#showPanes(splitPaneAt(tree, pane, split, { ...this.camera, position: [cameras.length, 1, 4] }), pane + 1);
+    return true;
+  }
+  closePane(pane = this.panes.focused) {
+    const removed = removePaneAt(this.#tree(), pane);
+    if (!removed) return false;
+    for (const overlay of this.#overlays.splice(pane, 1)) overlay?.remove();
+    this.#showPanes(removed.tree, removed.beside);
+    return true;
+  }
+  evenPanes() {
+    for (const split of paneSplits(this.panes.tree ?? this.camera)) split.share = evenShare(split);
+  }
+  #tree(): PaneTree<CameraAnchor> {
+    const camera = this.getCamera();
+    return this.panes.tree
+      ? mapPanes(this.panes.tree, (pane, index) => (index === this.panes.focused ? camera : pane))
+      : camera;
+  }
+  #showPanes(tree: PaneTree<CameraAnchor>, focused: number) {
+    this.camera = structuredClone(paneLeaves(tree)[focused] ?? this.camera);
+    this.panes = { tree: paneLeaves(tree).length > 1 ? tree : null, focused };
+    this.emit("focusChange", { pane: focused });
+    this.emit("cameraChange", { camera: this.getCamera(), pane: focused });
+  }
+  getLayout(): PaneLayout {
+    const panes = structuredClone(this.#tree());
+    return { panes, cameras: paneLeaves(panes), focused: this.panes.focused };
+  }
+  /** An element per pane, for the controls the UI puts over each pane; a layout change keeps the focused pane's. */
+  paneOverlays(): HTMLElement[] {
+    return Array.from({ length: paneLeaves(this.#tree()).length }, (_, index) => {
+      const known = this.#overlays[index];
+      if (known) return known;
+      const overlay = document.createElement("div");
+      this.#container.append(overlay);
+      this.#overlays[index] = overlay;
+      return overlay;
+    });
+  }
+  /** Moves the focus as a pointer going down in another pane does. */
+  focusPane(index: number) {
+    const tree = this.#tree();
+    const cameras = paneLeaves(tree);
+    if (index === this.panes.focused || index < 0 || index >= cameras.length) return;
+    this.panes = { tree, focused: index };
+    this.camera = structuredClone(cameras[index] ?? this.camera);
+    this.emit("focusChange", { pane: index });
+  }
+  paneSize() {
+    const rect = arrangePanes(this.#tree(), 400, 300).rects[this.panes.focused];
+    return { width: rect?.width ?? 400, height: rect?.height ?? 300 };
   }
   getCamera() {
     return structuredClone(this.camera);
@@ -147,7 +253,9 @@ export class TestViewport implements Viewport {
     this.screenshots.push(options);
     return new Uint8Array([137, 80, 78, 71]);
   }
-  dispose() {}
+  dispose() {
+    for (const overlay of this.#overlays.splice(0)) overlay?.remove();
+  }
 }
 
 export const POINT: SurfaceAnchor = {
@@ -382,7 +490,7 @@ export async function openStone(options: SetupOptions = {}) {
   const session = context.store.session(assetId);
   if (!session) throw new Error("The asset has no session.");
   const viewport = new TestViewport();
-  session.attachViewport(viewport, document.createElement("div"));
+  session.attachViewport(viewport);
   await flush();
   return { ...context, assetId, session, viewport };
 }

@@ -20,8 +20,8 @@ async function renderStone(options: Parameters<typeof setup>[0] = {}) {
   const view = render(
     <Workspace
       store={context.store}
-      createViewport={() => {
-        const viewport = new TestViewport();
+      createViewport={(viewportOptions) => {
+        const viewport = new TestViewport(viewportOptions);
         viewports.push(viewport);
         return viewport;
       }}
@@ -284,7 +284,7 @@ describe("Workspace", () => {
     const user = userEvent.setup();
     const show = () => {
       const shown = viewport();
-      if (shown) act(() => shown.emit("cameraChange", { camera: shown.camera }));
+      if (shown) act(() => shown.emit("cameraChange", { camera: shown.camera, pane: shown.getLayout().focused }));
     };
     const gizmo = () => within(screen.getByRole("group", { name: "View orientation" }));
     expect(gizmo().queryByRole("button", { name: "Front" })).toBeNull();
@@ -335,7 +335,9 @@ describe("Workspace", () => {
     fireEvent.keyDown(center, { key: "F10", shiftKey: true });
     const reopened = within(screen.getByRole("menu", { name: "View" }));
     fireEvent.contextMenu(reopened.getByRole("menuitemcheckbox", { name: /Orthographic/ }));
-    await user.keyboard("{End}{Enter}");
+    expect(reopened.getByRole("menuitem", { name: /^Split right/ })).toBeTruthy();
+    expect(reopened.queryByRole("menuitem", { name: /^Close view/ })).toBeNull();
+    await user.keyboard("{End}{ArrowUp}{ArrowUp}{Enter}");
     expect(viewport()?.camera.projection).toBe("orthographic");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(center);
@@ -350,6 +352,142 @@ describe("Workspace", () => {
     const top = viewport()?.camera;
     expect(top && top.position[1] - top.target[1]).toBeGreaterThan(0);
     expect(document.activeElement).toBe(gizmo.getByRole("button", { name: "Orthographic" }));
+  });
+
+  it("splits the view from the split view menu, and toggles four views with Ctrl+Alt+Q", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    const free = viewport()?.camera;
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Side by side/ }));
+    expect(session.state.get().layout).toBe("columns");
+    expect(viewport()?.getLayout().cameras[0]).toEqual(free);
+    expect(session.viewState()?.split).toMatchObject({ panes: { split: "columns" }, focused: 0 });
+
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true });
+    expect(session.state.get().layout).toBe("quad");
+    expect(viewport()?.panes.focused).toBe(1);
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true, repeat: true });
+    expect(session.state.get().layout).toBe("quad");
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitemradio", { name: /^Four views/ }).getAttribute("aria-checked")).toBe("true");
+    expect(menu.getByRole("menuitemradio", { name: /^Four views/ }).textContent).toMatch(/Ctrl\+Alt\+Q|⌃⌥Q/);
+    await user.keyboard("{Escape}");
+
+    const altGr = new KeyboardEvent("keydown", { key: "@", code: "KeyQ", ctrlKey: true, altKey: true, bubbles: true });
+    Object.defineProperty(altGr, "getModifierState", { value: (key: string) => key === "AltGraph" });
+    act(() => {
+      window.dispatchEvent(altGr);
+    });
+    expect(session.state.get().layout).toBe("quad");
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true, altKey: true });
+    expect(session.state.get().layout).toBe("single");
+    expect(session.viewState()?.split).toBeUndefined();
+  });
+
+  it("splits, moves between, evens out and closes views with Ghostty's letters", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    const panes = () => viewport()?.getLayout();
+    fireEvent.keyDown(window, { key: "d", code: "KeyD" });
+    expect(session.state.get().layout).toBe("columns");
+    expect(panes()?.focused).toBe(1);
+    fireEvent.keyDown(window, { key: "D", code: "KeyD", shiftKey: true });
+    expect(session.state.get()).toMatchObject({ layout: null, paneCount: 3 });
+    expect(panes()?.focused).toBe(2);
+    fireEvent.keyDown(window, { key: "D", code: "KeyD", shiftKey: true, repeat: true });
+    expect(session.state.get().paneCount).toBe(3);
+    expect(screen.getAllByRole("group", { name: /^View orientation, view [123]$/ })).toHaveLength(3);
+
+    fireEvent.keyDown(window, { key: "}", code: "BracketRight", shiftKey: true });
+    expect(panes()?.focused).toBe(0);
+    fireEvent.keyDown(window, { key: "{", code: "BracketRight", shiftKey: true });
+    expect(panes()?.focused).toBe(2);
+    fireEvent.keyDown(window, { key: "Ü", code: "BracketLeft", shiftKey: true });
+    expect(panes()?.focused).toBe(1);
+    fireEvent.keyDown(window, { key: "}", code: "Backslash", shiftKey: true });
+    expect(panes()?.focused).toBe(2);
+    expect(session.state.get().brushSize).toBe(22);
+
+    const split = panes()?.panes;
+    if (!split || !("split" in split)) throw new Error("No split.");
+    split.share = 0.3;
+    viewport()?.setPanes(split, { focused: 2 });
+    fireEvent.keyDown(window, { key: "=", code: "Equal" });
+    expect(panes()?.panes).toMatchObject({ share: 0.5 });
+
+    fireEvent.keyDown(window, { key: "w", code: "KeyW" });
+    expect(session.state.get().paneCount).toBe(3);
+    fireEvent.keyDown(window, { key: "W", code: "KeyW", shiftKey: true });
+    expect(session.state.get()).toMatchObject({ layout: "columns", paneCount: 2 });
+    expect(panes()?.focused).toBe(1);
+
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitem", { name: /^Split right/ }).textContent).toContain("D");
+    expect(menu.getByRole("menuitem", { name: /^Split down/ }).textContent).toMatch(/Shift\+D|⇧D/);
+    await user.click(menu.getByRole("menuitem", { name: /^Close view/ }));
+    expect(session.state.get()).toMatchObject({ layout: "single", paneCount: 1 });
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: /^Close view/ })).toBeNull();
+    await user.keyboard("{Escape}");
+  });
+
+  it("turns the focused pane with the numpad keys, and each pane's gizmo turns its own pane", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    act(() => session.setLayout("quad"));
+    const shown = viewport();
+    if (!shown) throw new Error("No view.");
+    act(() => shown.focusPane(0));
+    const before = shown.getLayout().cameras;
+    fireEvent.keyDown(window, { key: "7", code: "Numpad7" });
+    const after = shown.getLayout().cameras;
+    expect(session.viewState()?.split?.focused).toBe(0);
+    expect(session.viewSide()).toBe("top");
+    expect(after[0]?.projection).toBeUndefined();
+    expect(after.slice(1)).toEqual(before.slice(1));
+    act(() => shown.emit("cameraChange", { camera: shown.camera, pane: 0 }));
+
+    expect(screen.getAllByRole("group", { name: /^View orientation, / })).toHaveLength(4);
+    const name = (place: string) =>
+      screen.getByRole("group", { name: `View orientation, ${place}` }).querySelector(".gizmo-name");
+    expect(name("view 1")?.textContent).toBe("Top");
+    expect(name("view 4")?.textContent).toBe("Perspective");
+    expect(document.querySelectorAll(".gizmo-name.is-focused")).toHaveLength(1);
+    expect(name("view 1")?.classList.contains("is-focused")).toBe(true);
+    const center = (place: string) =>
+      within(screen.getByRole("group", { name: `View orientation, ${place}` })).getByRole("button", {
+        name: "Orthographic",
+      });
+    const places = ["view 1", "view 2", "view 3", "view 4"];
+    expect(places.map((place) => center(place).getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+      "false",
+    ]);
+    const third = within(screen.getByRole("group", { name: "View orientation, view 3" }));
+    fireEvent.contextMenu(third.getByRole("button", { name: "Orthographic" }));
+    expect(shown.getLayout().focused).toBe(2);
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitemradio", { name: /^Free/ }).getAttribute("aria-checked")).toBe("true");
+    await user.click(menu.getByRole("menuitemradio", { name: /^Left/ }));
+    expect(session.viewSide(2)).toBe("left");
+    expect(session.viewSide(0)).toBe("top");
+
+    await user.click(
+      within(screen.getByRole("group", { name: "View orientation, view 1" })).getByRole("button", {
+        name: "Orthographic",
+      }),
+    );
+    expect(shown.getLayout().focused).toBe(0);
+    expect(session.orthographic(0)).toBe(true);
+    expect(session.orthographic(2)).toBe(false);
+
+    act(() => center("view 4").focus());
+    expect(shown.getLayout().focused).toBe(0);
   });
 
   it("leaves the undo and redo keys to the host's menu when the host turns history keys off", async () => {

@@ -1,10 +1,10 @@
-import type { DisplayMode } from "@arcue/protocol";
+import type { DisplayMode, ViewLayout } from "@arcue/protocol";
 import type { MaterialSlot, MaterialSlots, SceneDescription, Texture } from "@arcue/scene";
 import { fileNameOf, materialSlots, skeletonNodes } from "@arcue/scene";
-import { Popover } from "radix-ui";
+import { DropdownMenu, Popover } from "radix-ui";
 import type { DragEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { formatCount, formatHeight, plural, sceneStats } from "../format";
+import { ctrlAltShortcut, formatCount, formatHeight, plural, sceneStats, shiftShortcut } from "../format";
 import type { ImageUrls } from "../image-urls";
 import type { AssetSession } from "../store/asset-session";
 import { BRUSH_MAX, BRUSH_MIN } from "../store/asset-session";
@@ -12,9 +12,21 @@ import { useSelect } from "../store/observable";
 import { hasOutline, lodOptions, lodShown, visibilityChanged } from "../store/outline";
 import { slotLabel } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
-import { IconButton, SegmentThumb, Tip } from "./controls";
+import { IconButton, SegmentThumb, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 import { outlineButtonDomId } from "./Outline";
+
+const layouts: {
+  layout: ViewLayout;
+  label: string;
+  icon: "paneSingle" | "paneColumns" | "paneRows" | "paneQuad";
+  shortcut: () => string;
+}[] = [
+  { layout: "single", label: "One view", icon: "paneSingle", shortcut: () => "" },
+  { layout: "columns", label: "Side by side", icon: "paneColumns", shortcut: () => "" },
+  { layout: "rows", label: "Stacked", icon: "paneRows", shortcut: () => "" },
+  { layout: "quad", label: "Four views", icon: "paneQuad", shortcut: () => ctrlAltShortcut("Q") },
+];
 
 const displayModes: { mode: DisplayMode; label: string; icon: "lit" | "clay" | "wireframe" }[] = [
   { mode: "lit", label: "Lit", icon: "lit" },
@@ -66,6 +78,7 @@ export function Toolbar({ store, session }: { store: WorkspaceStore; session: As
       <SkeletonButton session={session} />
       <LodSwitch session={session} />
       <span className="tb-sep" />
+      <LayoutMenu session={session} />
       <IconButton
         icon="frame"
         label="Frame selection"
@@ -100,6 +113,94 @@ function OutlineButton({ session }: { session: AssetSession }) {
       <span className="tb-sep" />
     </>
   );
+}
+
+/**
+ * Splits the 3D view into panes with their own cameras, in an arrangement or one split at a time; the side views and
+ * framing act on the focused pane.
+ */
+function LayoutMenu({ session }: { session: AssetSession }) {
+  const ready = useSelect(session.state, (state) => state.viewportReady);
+  const layout = useSelect(session.state, (state) => state.layout);
+  const split = useSelect(session.state, (state) => state.paneCount > 1);
+  const quietReturn = useQuietFocusReturn();
+  const icon =
+    layout === null ? "paneSplit" : (layouts.find((option) => option.layout === layout)?.icon ?? "paneSingle");
+  return (
+    <DropdownMenu.Root modal={false}>
+      <Tip label="Split view" side="bottom">
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            className="ibtn"
+            aria-label="Split view"
+            disabled={!ready}
+            onFocus={quietReturn.onFocus}
+          >
+            <Icon name={icon} />
+          </button>
+        </DropdownMenu.Trigger>
+      </Tip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="menu"
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          onCloseAutoFocus={quietReturn.onCloseAutoFocus}
+        >
+          <DropdownMenu.RadioGroup
+            value={layout ?? ""}
+            onValueChange={(value) => {
+              const picked = layouts.find((option) => option.layout === value);
+              if (picked) session.setLayout(picked.layout);
+            }}
+          >
+            {layouts.map((option) => (
+              <DropdownMenu.RadioItem key={option.layout} className="menu-item" value={option.layout}>
+                <span className="mi-check">
+                  <DropdownMenu.ItemIndicator>
+                    <Icon name="check" />
+                  </DropdownMenu.ItemIndicator>
+                </span>
+                <span className="mi-label">{option.label}</span>
+                <span className="mi-len">{option.shortcut()}</span>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator className="menu-sep" />
+          <SplitItems session={session} />
+          {split ? (
+            <DropdownMenu.Item className="menu-item" onSelect={() => session.evenPanes()}>
+              <span className="mi-check" />
+              <span className="mi-label">Even out views</span>
+              <span className="mi-len">=</span>
+            </DropdownMenu.Item>
+          ) : null}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+/** Split right, split down and close, for the focused pane or the given one. */
+export function SplitItems({ session, pane }: { session: AssetSession; pane?: number }) {
+  const split = useSelect(session.state, (state) => state.paneCount > 1);
+  const items: { label: string; shortcut: string; run: () => unknown; shown: boolean }[] = [
+    { label: "Split right", shortcut: "D", run: () => session.split("right", pane), shown: true },
+    { label: "Split down", shortcut: shiftShortcut("D"), run: () => session.split("down", pane), shown: true },
+    { label: "Close view", shortcut: shiftShortcut("W"), run: () => session.closePane(pane), shown: split },
+  ];
+  return items
+    .filter((item) => item.shown)
+    .map((item) => (
+      <DropdownMenu.Item key={item.label} className="menu-item" onSelect={() => item.run()}>
+        <span className="mi-check" />
+        <span className="mi-label">{item.label}</span>
+        <span className="mi-len">{item.shortcut}</span>
+      </DropdownMenu.Item>
+    ));
 }
 
 /** The skeleton toggle, dimmed for a model without bones or skin joints. */

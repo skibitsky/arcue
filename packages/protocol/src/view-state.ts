@@ -1,3 +1,4 @@
+import type { CameraAnchor } from "@arcue/scene";
 import { z } from "zod";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 
@@ -39,6 +40,68 @@ export const savedBoxSchema = z.object({
   needsRepick: z.boolean(),
 });
 
+/** The layout menu's arrangements: one pane, two side by side, two stacked, or four, two by two. */
+export const viewLayoutSchema = z.enum(["single", "columns", "rows", "quad"]);
+
+/** How a split lays out its two parts: side by side, or stacked. */
+export const splitAxisSchema = z.enum(["columns", "rows"]);
+
+/** The most panes a view splits into. */
+export const MAX_PANES = 8;
+
+/**
+ * A view split in two, as Ghostty splits a terminal: each part is a pane or another split. `share` is the first part's
+ * share of the width for columns, or of the height for rows.
+ */
+export interface PaneSplit<Pane> {
+  split: SplitAxis;
+  share: number;
+  first: PaneTree<Pane>;
+  second: PaneTree<Pane>;
+}
+
+/** A pane, or a split into two parts. Panes are counted first part before second, which runs left to right and down. */
+export type PaneTree<Pane> = Pane | PaneSplit<Pane>;
+
+export function isPaneSplit<Pane>(tree: PaneTree<Pane>): tree is PaneSplit<Pane> {
+  return typeof tree === "object" && tree !== null && "split" in tree && "first" in tree && "second" in tree;
+}
+
+/** A tree's panes, in order. */
+export function paneLeaves<Pane>(tree: PaneTree<Pane>): Pane[] {
+  return isPaneSplit(tree) ? [...paneLeaves(tree.first), ...paneLeaves(tree.second)] : [tree];
+}
+
+const cameraSplitSchema: z.ZodType<PaneSplit<CameraAnchor>> = z.lazy(() =>
+  z.object({
+    split: splitAxisSchema,
+    share: z.number().min(0).max(1),
+    first: z.union([cameraSplitSchema, cameraAnchorSchema]),
+    second: z.union([cameraSplitSchema, cameraAnchorSchema]),
+  }),
+);
+
+/** Whether a value nests splits deeper than a tree of `MAX_PANES` panes can, looked at before it is parsed. */
+function tooDeep(value: unknown, depth = 0): boolean {
+  if (typeof value !== "object" || value === null || !("first" in value) || !("second" in value)) return false;
+  return depth >= MAX_PANES || tooDeep(value.first, depth + 1) || tooDeep(value.second, depth + 1);
+}
+
+/**
+ * A view split into panes, each with its own camera. `focused` is the pane that camera commands act on; the view state's
+ * `camera` is its camera.
+ */
+export const splitViewSchema = z
+  .object({
+    panes: z.preprocess((value, context) => {
+      if (tooDeep(value)) context.issues.push({ code: "custom", message: "The panes nest too deep.", input: value });
+      return value;
+    }, cameraSplitSchema),
+    focused: indexSchema,
+  })
+  .refine((split) => paneLeaves(split.panes).length <= MAX_PANES, `A view has at most ${MAX_PANES} panes.`)
+  .refine((split) => split.focused < paneLeaves(split.panes).length, "The focused pane must be one of the panes.");
+
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 export const viewStateSchema = z.object({
   camera: cameraAnchorSchema,
@@ -59,6 +122,8 @@ export const viewStateSchema = z.object({
   box: savedBoxSchema.optional(),
   /** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
   note: z.string().max(100_000).optional(),
+  /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
+  split: splitViewSchema.optional().catch(undefined),
 });
 
 const pathSchema = z.string().min(1).max(4096);
@@ -76,6 +141,9 @@ export const windowTabsSchema = z.object({
 });
 
 export type DisplayMode = z.output<typeof displayModeSchema>;
+export type ViewLayout = z.output<typeof viewLayoutSchema>;
+export type SplitAxis = z.output<typeof splitAxisSchema>;
+export type SplitView = z.output<typeof splitViewSchema>;
 export type SavedBox = z.output<typeof savedBoxSchema>;
 export type PartView = z.output<typeof partViewSchema>;
 export type ViewState = z.output<typeof viewStateSchema>;

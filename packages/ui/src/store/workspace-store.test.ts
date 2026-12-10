@@ -72,7 +72,7 @@ describe("view commands", () => {
       await shown.promise;
       await setScene(scene);
     };
-    session.attachViewport(viewport, document.createElement("div"));
+    session.attachViewport(viewport);
     await flush();
 
     await expect(client.execute("view.screenshot", { assetId })).rejects.toMatchObject({
@@ -474,7 +474,7 @@ describe("view state and settings", () => {
     await client.execute("view.reportState", { assetId: session.assetId, state: released ?? fail() });
     store.showAsset({ assetId: session.assetId });
     const reopened = store.session(session.assetId) ?? fail();
-    reopened.attachViewport(new TestViewport(), document.createElement("div"));
+    reopened.attachViewport(new TestViewport());
     await flush();
     expect(reopened.state.get().box).toMatchObject({ mode: "new", text: "Raise the left arm", target: POINT });
     expect(reopened.hasUnsavedBox()).toBe(true);
@@ -492,7 +492,7 @@ describe("view state and settings", () => {
     await client.execute("view.reportState", { assetId: session.assetId, state: released ?? fail() });
     store.showAsset({ assetId: session.assetId });
     const reopened = store.session(session.assetId) ?? fail();
-    reopened.attachViewport(new TestViewport(), document.createElement("div"));
+    reopened.attachViewport(new TestViewport());
     await flush();
     expect(reopened.state.get().note).toBe("The whole walk feels slow");
     expect(reopened.viewState()).not.toHaveProperty("box");
@@ -515,7 +515,7 @@ describe("view state and settings", () => {
     await client.execute("comment.delete", { assetId: session.assetId, commentId: draftId });
     store.showAsset({ assetId: session.assetId });
     const reopened = store.session(session.assetId) ?? fail();
-    reopened.attachViewport(new TestViewport(), document.createElement("div"));
+    reopened.attachViewport(new TestViewport());
     await flush();
     expect(reopened.state.get().box).toBeNull();
   });
@@ -543,7 +543,7 @@ describe("view state and settings", () => {
       };
       store.showAsset({ assetId: session.assetId });
       const tab = store.session(session.assetId) ?? fail();
-      tab.attachViewport(new TestViewport(), document.createElement("div"));
+      tab.attachViewport(new TestViewport());
       await flush();
       expect(tab.state.get()).toMatchObject({ review: null, box: { mode: "reopen", commentId: "c4" } });
       await tab.refresh();

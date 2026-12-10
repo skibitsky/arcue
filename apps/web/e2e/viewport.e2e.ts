@@ -168,6 +168,82 @@ test("the axis gizmo looks from a side, its center switches orthographic, and Al
   await expect(gizmo.getByRole("button", { name: "Top" })).toBeVisible();
 });
 
+test("four views share the pose and comments, and a pin takes the camera of its pane", async ({ page }) => {
+  await openWalk(page);
+  await page.getByRole("button", { name: "Split view" }).click();
+  await page.getByRole("menuitemradio", { name: /^Four views/ }).click();
+  await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Right"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Perspective");
+  await expect(page.getByRole("group", { name: /^View orientation, / })).toHaveCount(4);
+  await page.getByRole("group", { name: "View orientation, view 4" }).getByRole("button", { name: "Back" }).click();
+  await expect(page.locator(".gizmo-name")).toHaveText(["Top", "Perspective", "Front", "Back"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Back");
+  const panes = page.locator(".arcue-vp-pane");
+  for (const index of [0, 1, 2, 3]) {
+    await expect
+      .poll(async () => (await pixelStats(page, await panes.nth(index).screenshot())).covered)
+      .toBeGreaterThan(0.02);
+  }
+
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  const front = await box(page.locator(".arcue-vp-surface").nth(2));
+  await page.mouse.click(front.x + front.width / 2, front.y + front.height * 0.48);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Front");
+  const commentBox = page.getByRole("form", { name: "Comment 1" });
+  await commentBox.getByRole("textbox", { name: "Comment text" }).fill("Widen the stance.");
+  await page.keyboard.press("Enter");
+  await expect(commentBox).toBeHidden();
+  await expect(page.locator(".arcue-vp-pin-dot", { hasText: /^1$/ })).toHaveCount(4);
+  await page.mouse.move(5, 5);
+  await settle(page);
+  await page.screenshot({ path: `${SHOTS}walk-four-views.png` });
+
+  const camera = await page.evaluate(async () => {
+    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { assets } = await client.query("asset.list", {});
+    const asset = assets[0];
+    if (!asset) throw new Error("No asset.");
+    const { comments } = await client.query("review.get", { assetId: asset.assetId });
+    return comments[0]?.camera ?? null;
+  });
+  expect(camera?.projection).toBe("orthographic");
+  expect(camera && camera.position[2] - camera.target[2]).toBeGreaterThan(0);
+  expect(camera && Math.abs(camera.position[0] - camera.target[0])).toBeLessThan(1e-6);
+});
+
+test("Ghostty's letters split and close views, and dragging a line between views resizes them", async ({ page }) => {
+  await openWalk(page);
+  const groups = page.getByRole("group", { name: /^View orientation, view \d$/ });
+  await page.keyboard.press("d");
+  await page.keyboard.press("Shift+D");
+  await expect(groups).toHaveCount(3);
+  await expect(page.locator(".gizmo-name")).toHaveText(["Perspective", "Front", "Right"]);
+  await expect(page.locator(".arcue-vp-pane.is-focused .gizmo-name")).toHaveText("Right");
+  const panes = page.locator(".arcue-vp-pane");
+  const line = page.getByRole("separator", { name: "Resize the left and right views" });
+  const start = await box(line);
+  const even = (await box(panes.nth(0))).width;
+  const above = start.y + start.height / 4;
+  await page.mouse.move(start.x + start.width / 2, above);
+  await page.mouse.down();
+  await page.mouse.move(start.x + start.width / 2 + 120, above, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await box(panes.nth(0))).width).toBeCloseTo(even + 120, -1);
+  for (const index of [0, 1, 2]) {
+    await expect
+      .poll(async () => (await pixelStats(page, await panes.nth(index).screenshot())).covered)
+      .toBeGreaterThan(0.02);
+  }
+  await page.mouse.move(5, 5);
+  await settle(page);
+  await page.screenshot({ path: `${SHOTS}walk-split-views.png` });
+  await line.dblclick({ position: { x: start.width / 2, y: start.height / 4 } });
+  await expect.poll(async () => (await box(panes.nth(0))).width).toBeCloseTo(even, -1);
+  await page.keyboard.press("Shift+W");
+  await expect(groups).toHaveCount(2);
+  await expect(page.locator(".gizmo-name")).toHaveText(["Perspective", "Front"]);
+});
+
 test("playing a clip advances the thin red playhead", async ({ page }) => {
   await openWalk(page);
   const head = page.locator(".tl-head");
@@ -264,7 +340,7 @@ test("a lane drag selects a range in the feedback color, and a resolved comment 
   await page.screenshot({ path: `${SHOTS}timeline-range.png` });
 
   await page.getByRole("button", { name: "Comment", exact: true }).click();
-  await page.locator(".arcue-vp-canvas").click({ position: { x: 560, y: 320 } });
+  await page.locator(".arcue-vp-surface").click({ position: { x: 560, y: 320 } });
   const commentBox = page.getByRole("form", { name: "Comment 1" });
   await commentBox.getByRole("textbox", { name: "Comment text" }).fill("Slow the step down.");
   await page.keyboard.press("Enter");

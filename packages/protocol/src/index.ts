@@ -217,13 +217,31 @@ export type { CoreChannel, ReconnectingClientOptions } from "./transport/reconne
 export { ReconnectingClient } from "./transport/reconnecting-client";
 export type { RemoteClientOptions } from "./transport/remote-client";
 export { createRemoteClient } from "./transport/remote-client";
-export type { DisplayMode, PartView, SavedBox, SavedTab, ViewState, WindowTabs } from "./view-state";
+export type {
+  DisplayMode,
+  PaneSplit,
+  PaneTree,
+  PartView,
+  SavedBox,
+  SavedTab,
+  SplitAxis,
+  SplitView,
+  ViewLayout,
+  ViewState,
+  WindowTabs,
+} from "./view-state";
 export {
   displayModeSchema,
+  isPaneSplit,
+  MAX_PANES,
+  paneLeaves,
   partIdSchema,
   partViewSchema,
   savedBoxSchema,
   savedTabSchema,
+  splitAxisSchema,
+  splitViewSchema,
+  viewLayoutSchema,
   viewStateSchema,
   windowTabsSchema,
 } from "./view-state";

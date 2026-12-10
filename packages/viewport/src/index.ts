@@ -3,10 +3,24 @@ import type { CreateViewport } from "./viewport";
 
 export type { SideAxis, ViewSide } from "./math/view-side";
 export { angledCamera, cameraSide, oppositeCamera, sideAxes, sideCamera, toggleProjection } from "./math/view-side";
+export type { PaneArrangement, PaneJunction, PaneLine, PaneRect } from "./pane-tree";
+export {
+  arrangePanes,
+  countPanes,
+  evenShare,
+  layoutOf,
+  layoutTree,
+  MIN_PANE,
+  mapPanes,
+  paneSplits,
+  removePaneAt,
+  splitPaneAt,
+} from "./pane-tree";
 export type {
   CommentOverlay,
   CreateViewport,
   OverlayState,
+  PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,

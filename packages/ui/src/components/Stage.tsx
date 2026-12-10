@@ -3,6 +3,7 @@ import type { CreateViewport } from "@arcue/viewport";
 import { DropdownMenu } from "radix-ui";
 import type { CSSProperties, DragEvent } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import { offersAnimation } from "../store/view-files";
@@ -60,7 +61,7 @@ export function Stage({
         >
           <ViewportHost session={session} active={active} createViewport={createViewport} />
           <ViewportStatus session={session} since={store.openedSince(session.assetId)} />
-          <ViewGizmo session={session} />
+          <PaneGizmos session={session} />
           <RelinkOffer session={session} />
           <CommentBoxLayer session={session} />
           {active ? <DropMenu store={store} assetId={session.assetId} /> : null}
@@ -155,7 +156,7 @@ export function ViewportHost({
     if (!container) return;
     const viewport = factoryRef.current({ container });
     viewport.setActive(activeRef.current);
-    const detach = session.attachViewport(viewport, container);
+    const detach = session.attachViewport(viewport);
     return () => {
       detach();
       viewport.dispose();
@@ -165,6 +166,32 @@ export function ViewportHost({
     session.viewport?.setActive(active);
   }, [active, session]);
   return <div className="viewport" ref={containerRef} data-testid="viewport" />;
+}
+
+const overlayKeys = new WeakMap<HTMLElement, string>();
+let overlayCount = 0;
+
+/** A key per element, so a pane that a layout change keeps keeps its gizmo. */
+function overlayKey(overlay: HTMLElement): string {
+  const known = overlayKeys.get(overlay);
+  if (known) return known;
+  const key = String(overlayCount++);
+  overlayKeys.set(overlay, key);
+  return key;
+}
+
+/**
+ * An axis gizmo in the corner of each pane, in the elements the view keeps over its panes. They are read again on each
+ * focus change, which every layout change makes.
+ */
+function PaneGizmos({ session }: { session: AssetSession }) {
+  const ready = useSelect(session.state, (state) => state.viewportReady);
+  const count = useSelect(session.state, (state) => state.paneCount);
+  useSelect(session.camera, (camera) => camera.focuses);
+  const overlays = ready ? (session.viewport?.paneOverlays() ?? []) : [];
+  return overlays.map((overlay, pane) =>
+    createPortal(<ViewGizmo session={session} pane={pane} count={count} />, overlay, overlayKey(overlay)),
+  );
 }
 
 function ViewportStatus({ session, since }: { session: AssetSession; since: number | null }) {

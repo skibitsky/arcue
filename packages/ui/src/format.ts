@@ -123,3 +123,13 @@ export function altShortcut(key: string, options: { shift?: boolean } = {}): str
 export function ctrlShortcut(key: string): string {
   return isMacPlatform() ? `⌃${key}` : `Ctrl+${key}`;
 }
+
+/** Shortcut text for Shift: "⇧D" on macOS, "Shift+D" elsewhere. */
+export function shiftShortcut(key: string): string {
+  return isMacPlatform() ? `⇧${key}` : `Shift+${key}`;
+}
+
+/** Shortcut text for Ctrl and Alt: "⌃⌥Q" on macOS, "Ctrl+Alt+Q" elsewhere. */
+export function ctrlAltShortcut(key: string): string {
+  return isMacPlatform() ? `⌃⌥${key}` : `Ctrl+Alt+${key}`;
+}

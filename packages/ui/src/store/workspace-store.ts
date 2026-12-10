@@ -9,9 +9,10 @@ import type {
   FileRole,
   IncomingRequest,
   Settings,
+  ViewLayout,
   ViewState,
 } from "@arcue/protocol";
-import { ArcueError, commands, isCommandName, withTransfer } from "@arcue/protocol";
+import { ArcueError, commands, isCommandName, MAX_PANES, withTransfer } from "@arcue/protocol";
 import type { TextureSlot } from "@arcue/scene";
 import { fileNameOf, materialSlots, missingSlots } from "@arcue/scene";
 import type { ImageUrls } from "../image-urls";
@@ -79,6 +80,9 @@ export const VIEW_COMMANDS = [
   "view.setLoop",
   "view.setRange",
   "view.setCamera",
+  "view.setLayout",
+  "view.split",
+  "view.closePane",
   "view.frame",
   "view.setDisplayMode",
   "view.setSkeleton",
@@ -98,6 +102,7 @@ type ViewHandlers = {
 };
 
 const TOAST_MS = 3200;
+const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, rows: 2, quad: 4 };
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
@@ -483,6 +488,19 @@ export class WorkspaceStore {
     return session;
   }
 
+  /** A session whose 3D view is ready, and that has the given pane. */
+  #requireView(assetId: string, pane?: number): AssetSession {
+    const session = this.#require(assetId);
+    const viewport = session.viewport;
+    if (!viewport || !session.state.get().viewportReady) {
+      throw new ArcueError("unavailable", `The 3D view of asset ${assetId} is not ready.`);
+    }
+    if (pane !== undefined && pane >= viewport.getLayout().cameras.length) {
+      throw new ArcueError("invalid-input", `The view has no pane ${pane}.`);
+    }
+    return session;
+  }
+
   #requireViewport(assetId: string) {
     const viewport = this.#require(assetId).viewport;
     if (!viewport) throw new ArcueError("unavailable", `The 3D view of asset ${assetId} is not ready.`);
@@ -511,6 +529,26 @@ export class WorkspaceStore {
     "view.setLoop": ({ assetId, loop }) => this.#require(assetId).setLoop(loop),
     "view.setRange": ({ assetId, range }) => this.#require(assetId).setRange(range),
     "view.setCamera": ({ assetId, camera, animate }) => this.#require(assetId).setCamera(camera, animate),
+    "view.setLayout": ({ assetId, layout, focused }) => {
+      const session = this.#require(assetId);
+      if (!session.state.get().viewportReady) {
+        throw new ArcueError("unavailable", `The 3D view of asset ${assetId} is not ready.`);
+      }
+      if (focused !== undefined && focused >= PANE_COUNTS[layout]) {
+        throw new ArcueError("invalid-input", `The ${layout} layout has no pane ${focused}.`);
+      }
+      session.setLayout(layout, focused === undefined ? {} : { focused });
+    },
+    "view.split": ({ assetId, direction, pane }) => {
+      const session = this.#requireView(assetId, pane);
+      if (!session.split(direction, pane)) {
+        throw new ArcueError("unavailable", `The view has ${MAX_PANES} panes, or the pane is too small to split.`);
+      }
+    },
+    "view.closePane": ({ assetId, pane }) => {
+      const session = this.#requireView(assetId, pane);
+      if (!session.closePane(pane)) throw new ArcueError("invalid-input", "The view has one pane.");
+    },
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),
     "view.setSkeleton": ({ assetId, visible }) => this.#require(assetId).setSkeleton(visible),

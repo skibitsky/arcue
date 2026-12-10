@@ -15,14 +15,94 @@ export const VIEWPORT_CSS = `
   width: 100%;
   height: 100%;
   display: block;
-  touch-action: none;
+  pointer-events: none;
   outline: none;
+}
+.arcue-vp-pane {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.arcue-vp-pane.has-right-edge {
+  box-shadow: inset -1px 0 0 ${cssVar("surfaceDesk")};
+}
+.arcue-vp-pane.has-bottom-edge {
+  box-shadow: inset 0 -1px 0 ${cssVar("surfaceDesk")};
+}
+.arcue-vp-pane.has-right-edge.has-bottom-edge {
+  box-shadow: inset -1px -1px 0 ${cssVar("surfaceDesk")};
+}
+.arcue-vp-surface {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
 }
 .arcue-vp-overlay {
   position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
+}
+.arcue-vp-pane-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+.arcue-vp-divider {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+  outline: none;
+}
+.arcue-vp-divider.is-vertical {
+  left: -3px;
+  width: 7px;
+  cursor: col-resize;
+}
+.arcue-vp-divider.is-horizontal {
+  top: -3px;
+  height: 7px;
+  cursor: row-resize;
+}
+.arcue-vp-divider.is-corner {
+  left: -6px;
+  top: -6px;
+  width: 13px;
+  height: 13px;
+  z-index: 6;
+  cursor: move;
+}
+.arcue-vp-divider.is-vertical::before,
+.arcue-vp-divider.is-horizontal::before {
+  content: "";
+  position: absolute;
+  background: transparent;
+  transition: background-color ${cssToken("--duration-fast")} ${cssToken("--ease-standard")};
+}
+.arcue-vp-divider.is-vertical::before {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 3px;
+}
+.arcue-vp-divider.is-horizontal::before {
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 3px;
+}
+.arcue-vp-divider:hover::before {
+  background: ${cssVar("textFaint")};
+  transition-delay: 0.2s;
+}
+.arcue-vp-divider.is-dragging::before,
+.arcue-vp-divider:focus-visible::before {
+  background: ${cssVar("textMuted")};
+  transition-delay: 0s;
 }
 .arcue-vp-pin {
   position: absolute;
@@ -135,7 +215,8 @@ export const VIEWPORT_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .arcue-vp-pin-dot,
-  .arcue-vp-brush {
+  .arcue-vp-brush,
+  .arcue-vp-divider::before {
     transition: none;
   }
   .arcue-vp-pin-dot,

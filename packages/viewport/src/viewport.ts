@@ -1,4 +1,4 @@
-import type { ComputedContext, DisplayMode, TimeSelection } from "@arcue/protocol";
+import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
 import type {
   CameraAnchor,
   PartView,
@@ -42,7 +42,7 @@ export interface PlaybackRange {
 export interface ScreenshotOptions {
   width: number;
   height: number;
-  /** Defaults to the camera on screen. */
+  /** Defaults to the focused pane's camera. */
   camera?: CameraAnchor;
   /** Defaults to the clip and time on screen. A range renders its start frame. */
   time?: TimeSelection;
@@ -67,10 +67,14 @@ export interface ViewportEvents {
   /** The time on screen, sent while playing and after every change. */
   time: { seconds: number; playing: boolean };
   /**
-   * The camera moved, by the user or by an animation, sent on every rendered frame while it moves.
+   * A pane's camera moved, by the user or by an animation, sent on every rendered frame while it moves.
    * The UI uses it with `screenPosition` to keep the comment box beside its pin.
    */
-  cameraChange: { camera: CameraAnchor };
+  cameraChange: { camera: CameraAnchor; pane: number };
+  /** Another pane took the focus, as when the pointer goes down in it, or the panes changed. */
+  focusChange: { pane: number };
+  /** A drag, key or double click moved the lines between panes, sent once it is done. */
+  dividersChange: Record<string, never>;
   /**
    * The browser took the view's graphics context away, as after a GPU reset. The view draws nothing until the context
    * comes back, then rebuilds itself and sends `contextRestored`.
@@ -80,6 +84,16 @@ export interface ViewportEvents {
 }
 
 export type ViewportEventName = keyof ViewportEvents;
+
+/** The panes of a view. */
+export interface PaneLayout {
+  /** How the view is split, with each pane's camera, or where it is animating to. */
+  panes: PaneTree<CameraAnchor>;
+  /** The cameras in pane order: the first part of each split before the second. */
+  cameras: CameraAnchor[];
+  /** The pane that the camera, framing, `screenPosition`, `computeContext` and screenshots use. */
+  focused: number;
+}
 
 /** Where an anchor's point is on screen, in CSS pixels from the container's top left. */
 export interface ScreenPosition {
@@ -127,10 +141,38 @@ export interface Viewport {
   setTool(tool: ToolId): void;
   /** Brush radius in CSS pixels. */
   setBrushSize(radius: number): void;
-  /** The camera, or where it is animating to. */
+  /**
+   * Arranges the view as the layout menu does, in panes that share the scene, time, parts and comments, each with its
+   * own camera. The focused pane's camera moves to the free pane, which takes the focus, and the others look from the
+   * front, or in four panes from the top, front and right, orthographic and fitting the model.
+   */
+  setLayout(layout: ViewLayout): void;
+  /** Splits the view into panes with the given cameras, as a saved view state holds them. */
+  setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }): void;
+  /**
+   * Splits a pane, the focused one by default, in two, as Ghostty does: the new pane, right of it for columns or below
+   * it for rows, looks from a side no pane shows, orthographic, and takes the focus. Returns false when the view has
+   * `MAX_PANES` panes or the pane is too small to split.
+   */
+  splitPane(split: SplitAxis, pane?: number): boolean;
+  /** Closes a pane, the focused one by default; the pane beside it takes its room and the focus. */
+  closePane(pane?: number): boolean;
+  /** Gives every pane the same room along each line, as Ghostty's equalize does. */
+  evenPanes(): void;
+  getLayout(): PaneLayout;
+  /** Gives a pane the focus, as a pointer going down in it does. A pane keeps the focus while a gesture in it lasts. */
+  focusPane(pane: number): void;
+  /**
+   * An element over each pane, in pane order, for the host's own controls. A pointer going down on them focuses the pane
+   * but does not reach its camera controls. Read them again after the layout changes.
+   */
+  paneOverlays(): readonly HTMLElement[];
+  /** The focused pane's size in CSS pixels. */
+  paneSize(): { width: number; height: number };
+  /** The focused pane's camera, or where it is animating to. */
   getCamera(): CameraAnchor;
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void;
-  /** Fits the posed model, or the given target, keeping the view direction. */
+  /** Fits the posed model, or the given target, in the focused pane, keeping the view direction. */
   frame(target?: SpatialAnchor | null, options?: { animate?: boolean }): void;
   /** Replaces every drawn comment. */
   setOverlays(overlays: readonly CommentOverlay[]): void;
@@ -140,7 +182,8 @@ export interface Viewport {
    */
   setHighlight(meshes: readonly string[] | null): void;
   /**
-   * Where the anchor's point is on screen in the current pose, or null when it is off screen or not in the scene.
+   * Where the anchor's point is in the focused pane in the current pose, or null when it is outside the pane or not in
+   * the scene.
    * A region's point is its posed centroid, the same point as `context.centroid.posed`.
    */
   screenPosition(anchor: SpatialAnchor): ScreenPosition | null;

@@ -36,6 +36,31 @@ const paths = {
       <path d="M12 7v6.5M12 13.5L8.5 20M12 13.5l3.5 6.5M6 10.2h12" />
     </>
   ),
+  paneSingle: <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />,
+  paneColumns: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M12 4.5v15" />
+    </>
+  ),
+  paneRows: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M3.5 12h17" />
+    </>
+  ),
+  paneQuad: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M12 4.5v15M3.5 12h17" />
+    </>
+  ),
+  paneSplit: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M12 4.5v15M12 12h8.5" />
+    </>
+  ),
   frame: (
     <>
       <path d="M4 8.5v-3A1.5 1.5 0 0 1 5.5 4h3M15.5 4h3A1.5 1.5 0 0 1 20 5.5v3M20 15.5v3a1.5 1.5 0 0 1-1.5 1.5h-3M8.5 20h-3A1.5 1.5 0 0 1 4 18.5v-3" />
