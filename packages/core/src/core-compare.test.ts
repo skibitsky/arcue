@@ -52,6 +52,12 @@ describe("earlier versions", () => {
     const second = await exportVersion(test, assetId, raised(0.1));
     await expect(exportVersion(test, assetId, heroSpec)).resolves.toBe(first);
     expect(await earlierVersions(test)).toEqual([second]);
+
+    const versions = [first, second];
+    for (let step = 2; step <= HELD_VERSIONS; step++)
+      versions.push(await exportVersion(test, assetId, raised(step / 10)));
+    await expect(exportVersion(test, assetId, raised(0.1))).resolves.toBe(second);
+    expect(await earlierVersions(test)).toEqual([...versions.filter((version) => version !== second)].reverse());
   });
 
   it("tells what moved between an earlier version and the one on screen", async () => {

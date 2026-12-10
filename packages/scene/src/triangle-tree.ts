@@ -1,5 +1,8 @@
 const LEAF_SIZE = 4;
 
+/** A triangle whose corners lie this close to a line, relative to its edges, is measured as its edges. */
+const FLAT = 1e-12;
+
 /**
  * A bounding volume hierarchy over a mesh's triangles that finds the exact distance from a point to the nearest point
  * of the surface.
@@ -169,6 +172,20 @@ export class TriangleTree {
     const apx = px - ax;
     const apy = py - ay;
     const apz = pz - az;
+    const bcx = cx - bx;
+    const bcy = cy - by;
+    const bcz = cz - bz;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const area = nx * nx + ny * ny + nz * nz;
+    if (area <= FLAT * (abx * abx + aby * aby + abz * abz) * (acx * acx + acy * acy + acz * acz)) {
+      return Math.min(
+        segmentDistance(apx, apy, apz, abx, aby, abz),
+        segmentDistance(apx, apy, apz, acx, acy, acz),
+        segmentDistance(px - bx, py - by, pz - bz, bcx, bcy, bcz),
+      );
+    }
     const d1 = abx * apx + aby * apy + abz * apz;
     const d2 = acx * apx + acy * apy + acz * apz;
     if (d1 <= 0 && d2 <= 0) return squared(apx, apy, apz);
@@ -179,10 +196,7 @@ export class TriangleTree {
     const d4 = acx * bpx + acy * bpy + acz * bpz;
     if (d3 >= 0 && d4 <= d3) return squared(bpx, bpy, bpz);
     const vc = d1 * d4 - d3 * d2;
-    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-      const v = d1 / (d1 - d3);
-      return squared(apx - v * abx, apy - v * aby, apz - v * abz);
-    }
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return segmentDistance(apx, apy, apz, abx, aby, abz);
     const cpx = px - cx;
     const cpy = py - cy;
     const cpz = pz - cz;
@@ -190,17 +204,10 @@ export class TriangleTree {
     const d6 = acx * cpx + acy * cpy + acz * cpz;
     if (d6 >= 0 && d5 <= d6) return squared(cpx, cpy, cpz);
     const vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-      const w = d2 / (d2 - d6);
-      return squared(apx - w * acx, apy - w * acy, apz - w * acz);
-    }
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return segmentDistance(apx, apy, apz, acx, acy, acz);
     const va = d3 * d6 - d5 * d4;
-    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-      const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
-      return squared(bpx - w * (cx - bx), bpy - w * (cy - by), bpz - w * (cz - bz));
-    }
+    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return segmentDistance(bpx, bpy, bpz, bcx, bcy, bcz);
     const denominator = va + vb + vc;
-    if (denominator === 0) return squared(apx, apy, apz);
     const v = vb / denominator;
     const w = vc / denominator;
     return squared(apx - abx * v - acx * w, apy - aby * v - acy * w, apz - abz * v - acz * w);
@@ -209,6 +216,13 @@ export class TriangleTree {
 
 function squared(x: number, y: number, z: number): number {
   return x * x + y * y + z * z;
+}
+
+/** The squared distance from a point to a segment, both from the segment's start; a segment of no length is a point. */
+function segmentDistance(px: number, py: number, pz: number, ex: number, ey: number, ez: number): number {
+  const length = ex * ex + ey * ey + ez * ez;
+  const t = length > 0 ? Math.min(1, Math.max(0, (px * ex + py * ey + pz * ez) / length)) : 0;
+  return squared(px - t * ex, py - t * ey, pz - t * ez);
 }
 
 /** Moves the triangles whose centers lie below `cut` on `axis` to the front of `order[start..end)`; returns where the rest begin. */

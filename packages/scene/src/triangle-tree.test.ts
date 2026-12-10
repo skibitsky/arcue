@@ -42,6 +42,14 @@ describe("TriangleTree", () => {
     }
   });
 
+  it("measures to a triangle whose corners meet as to its edges", () => {
+    const line = new TriangleTree(new Float32Array([0, 0, 0, 0, 0, 0, 0, 1, 0]), new Uint32Array([0, 1, 2]));
+    expect(line.distance(1, 0.5, 0)).toBeCloseTo(1, 6);
+    expect(line.distance(0, 2, 0)).toBeCloseTo(1, 6);
+    const point = new TriangleTree(new Float32Array([1, 1, 1, 1, 1, 1, 1, 1, 1]), new Uint32Array([0, 1, 2]));
+    expect(point.distance(1, 1, 3)).toBeCloseTo(2, 6);
+  });
+
   it("is infinitely far from a point when it has no triangles", () => {
     expect(new TriangleTree(new Float32Array(9), new Uint32Array()).distance(0, 0, 0)).toBe(Number.POSITIVE_INFINITY);
   });

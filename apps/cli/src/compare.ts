@@ -63,7 +63,7 @@ export function describeDiff(diff: QueryOutput<"scene.diff">): string {
     if (mesh.change === "moved") return [`  ${mesh.mesh}: ${moved} moved, up to ${distance}`];
     if (mesh.change === "remeshed") {
       return [
-        `  ${mesh.mesh}: remeshed${mesh.moved > 0 ? `, ${moved} off the earlier surface, up to ${distance}` : ""}`,
+        `  ${mesh.mesh}: remeshed${mesh.moved > 0 ? `, ${mesh.moved.toLocaleString("en-US")} vertices of either version off the other's surface, up to ${distance}` : ""}`,
       ];
     }
     return [];

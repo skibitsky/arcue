@@ -177,6 +177,7 @@ export class OpenAsset {
   show(version: string, scene: SceneDescription): void {
     if (this.version !== null && this.scene !== null && this.version !== version) {
       shareTextures(scene, [this.scene, ...this.held.values()]);
+      this.held.delete(version);
       this.held.delete(this.version);
       this.held.set(this.version, this.scene);
       for (const id of this.held.keys()) {
