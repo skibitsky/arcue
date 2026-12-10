@@ -317,6 +317,7 @@ describe("arcue mcp", () => {
       const diff = {
         from: "v1",
         to: "v2",
+        threshold: 0.0001,
         meshes: [{ mesh: "Body", change: "moved", vertices: 400, moved: 12, maxDistance: 0.004 }],
       };
       const answers = {
@@ -329,7 +330,7 @@ describe("arcue mcp", () => {
       const core = await serve(answers);
       const client = await connect();
       const changed = [
-        "Beside it, version v1, with a heatmap of what moved at rest. Changed:",
+        "Beside it, the earlier version v1. Changed at rest:",
         "  Body: 12 of 400 vertices moved, up to 4 mm",
       ];
 
@@ -350,14 +351,19 @@ describe("arcue mcp", () => {
       expect(requestsNamed(core, "view.compare")).toHaveLength(1);
     });
 
-    it("says when Arcue holds no earlier version to compare with", async () => {
-      await serve({ "asset.list": () => ({ assets: [] }) });
+    it("shows the model and says when Arcue holds no earlier version to compare with", async () => {
+      await serve({
+        "asset.list": () => ({ assets: [] }),
+        "asset.openInView": () => ({ assetId: "a1", shown: "view" }),
+      });
       const client = await connect();
 
       const result = await call(client, "open_model", { path: model, compare: true });
 
-      expect(result.isError).toBe(true);
-      expect(texts(result)[0]).toMatch(/^Arcue holds no earlier version of Hero\.fbx\./);
+      expect(result.isError).toBeFalsy();
+      const [shown, why] = texts(result)[0]?.split("\n") ?? [];
+      expect(shown).toBe("Arcue shows Hero.fbx in this session's page as a1.");
+      expect(why).toMatch(/^Arcue holds no earlier version of Hero\.fbx\. .* open the model before changing it/);
     });
 
     it("refuses a clip or frame the model does not have, naming its clips", async () => {
@@ -1287,7 +1293,7 @@ describe("arcue mcp", () => {
 
       expect(starts).toBe(1);
       expect(open.content).toEqual([]);
-      expect(channelOf(open)).toEqual({ channel: expect.stringMatching(/^[\w-]{22}$/), latest: true });
+      expect(channelOf(open)).toEqual({ channel: expect.stringMatching(/^[\w-]{22}$/), latest: true, fresh: true });
       expect(opened.map(({ url, token, view }) => ({ url, token, view }))).toEqual([
         { url: SERVE_URL, token: expect.any(String), view: VIEW },
       ]);

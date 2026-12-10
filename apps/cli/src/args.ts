@@ -24,9 +24,9 @@ export const USAGE = `Usage:
       --view names the session, in place of ARCUE_VIEW, CLAUDE_CODE_SESSION_ID, CODEX_SESSION_ID or CODEX_THREAD_ID,
       the first of which that is set names it otherwise.
       --move takes the model into this session's view when another view shows it. Unsaved comment text keeps it there.
-      --compare reads the file again, then shows the version before it beside it, with one camera and a heatmap of
-      what moved, and prints what changed. Arcue holds the last versions it loaded while the model was open, until
-      it stops. Exits with 1 when it holds none.
+      --compare reads the file again, then shows the version before it beside it, with one camera, and prints what
+      moved at rest. Arcue holds the last versions it loaded while the model was open, until it stops, so open the
+      model before changing it. Exits with 1 when it holds none.
   arcue inspect <file> [--json]
       Imports a model without the app and summarizes its meshes, parts, bones, materials, clips and warnings,
       composed with the files its composition lists, as opening it would.

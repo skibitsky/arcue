@@ -245,7 +245,14 @@ async function open(
     const opened = await connection.client.execute("asset.openInView", { ...at, view, move: command.move ?? false });
     const { text, shown } = openedInView(path, opened, url ? viewAddress(url, view) : null, url);
     output.out(`${text}\n`);
-    if (shown && command.compare) output.out(`${await compareLatest(connection.client, opened.assetId)}\n`);
+    if (shown && command.compare) {
+      const showing = opened.shown === "view" || opened.shown === "window";
+      output.out(
+        showing
+          ? `${await compareLatest(connection.client, opened.assetId)}\n`
+          : "Run arcue open --compare again once the page shows it.\n",
+      );
+    }
     return shown ? 0 : 1;
   } catch (error) {
     if (!(error instanceof ArcueError)) throw error;
@@ -267,10 +274,17 @@ async function open(
   }
 }
 
-/** Reads the model's file again and shows the version before it beside it, for `arcue open --compare`. */
+/**
+ * Reads the model's file again and shows the version before it beside it, for `arcue open --compare`. Its errors skip
+ * the advice `open` gives for its own.
+ */
 async function compareLatest(client: CoreClient, assetId: string): Promise<string> {
-  const { asset, version } = await versionBefore(client, assetId);
-  return compareInView(client, asset, version);
+  try {
+    const { asset, version } = await versionBefore(client, assetId);
+    return await compareInView(client, asset, version);
+  } catch (error) {
+    throw error instanceof ArcueError ? new Error(error.message) : error;
+  }
 }
 
 /** What `arcue open` says when the running core predates agent sessions' views. */

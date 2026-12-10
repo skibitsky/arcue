@@ -54,6 +54,21 @@ export class RegionTint {
     this.empty = this.triangleCount === 0;
   }
 
+  /** A copy of the tints for `restore`, or null when nothing is tinted. */
+  snapshot(): Uint8Array | null {
+    return this.empty ? null : this.data.slice();
+  }
+
+  /** Puts back the tints of a `snapshot`. */
+  restore(snapshot: Uint8Array | null): void {
+    if (!snapshot || snapshot.length !== this.data.length) {
+      this.clear();
+      return;
+    }
+    this.data.set(snapshot);
+    this.empty = false;
+  }
+
   upload(): void {
     this.uniforms.regionTint.value.needsUpdate = true;
   }

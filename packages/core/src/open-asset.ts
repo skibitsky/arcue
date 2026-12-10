@@ -1,6 +1,7 @@
 import type { AssetStatus, AssetSummary, Comment, ReviewCandidate, ReviewFile, ViewState } from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
-import type { SceneDescription } from "@arcue/scene";
+import type { SceneDescription, SceneDiff } from "@arcue/scene";
+import { diffScenes } from "@arcue/scene";
 import type { FileStats } from "./composition-load";
 import type { ImportFiles } from "./import-files";
 import { basename, dirname } from "./paths";
@@ -70,6 +71,7 @@ export class OpenAsset {
   scene: SceneDescription | null = null;
   /** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
   readonly held = new Map<string, SceneDescription>();
+  readonly #diffs = new Map<string, { from: string; to: string; diff: SceneDiff }>();
   error: string | null = null;
   viewState: ViewState | null = null;
   /** The connection of the window that shows the asset. */
@@ -168,9 +170,13 @@ export class OpenAsset {
     return summary;
   }
 
-  /** Puts a new version on screen, holding the one it replaces for `view.compare`. */
+  /**
+   * Puts a new version on screen, holding the one it replaces for `view.compare`. Images that did not change keep one
+   * copy of their bytes.
+   */
   show(version: string, scene: SceneDescription): void {
     if (this.version !== null && this.scene !== null && this.version !== version) {
+      shareTextures(scene, [this.scene, ...this.held.values()]);
       this.held.delete(this.version);
       this.held.set(this.version, this.scene);
       for (const id of this.held.keys()) {
@@ -181,6 +187,25 @@ export class OpenAsset {
     this.held.delete(version);
     this.version = version;
     this.scene = scene;
+    for (const [key, entry] of this.#diffs) {
+      if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
+    }
+  }
+
+  /** What changed from one version on screen or held to another, measured once per pair. */
+  diffOf(from: string, to: string | undefined): { from: string; to: string; diff: SceneDiff } {
+    const older = this.sceneOf(from);
+    const newer = this.sceneOf(to);
+    const key = `${older.version} ${newer.version}`;
+    const known = this.#diffs.get(key);
+    if (known) return known;
+    const entry = { from: older.version, to: newer.version, diff: diffScenes(older.scene, newer.scene) };
+    this.#diffs.set(key, entry);
+    return entry;
+  }
+
+  #holds(version: string): boolean {
+    return version === this.version || this.held.has(version);
   }
 
   /** The scene of the version on screen or of a held one. */
@@ -224,4 +249,25 @@ export function findComment(review: ReviewFile, commentId: string): Comment {
   const comment = review.comments.find((entry) => entry.id === commentId);
   if (!comment) throw new ArcueError("not-found", `There is no comment ${commentId}.`);
   return comment;
+}
+
+/** Points each image of the scene whose bytes another scene has at those bytes, so that the versions share them. */
+export function shareTextures(scene: SceneDescription, others: readonly SceneDescription[]): void {
+  for (const texture of scene.textures) {
+    for (const other of others) {
+      const same = other.textures.find(
+        (candidate) => candidate.mimeType === texture.mimeType && sameBytes(candidate.bytes, texture.bytes),
+      );
+      if (!same) continue;
+      texture.bytes = same.bytes;
+      break;
+    }
+  }
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+  return true;
 }

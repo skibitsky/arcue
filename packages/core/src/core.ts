@@ -34,7 +34,7 @@ import {
   withTransfer,
 } from "@arcue/protocol";
 import type { SceneDescription, SceneNode } from "@arcue/scene";
-import { diffScenes, findNode, materialSlots, splitMemberPath } from "@arcue/scene";
+import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { CommentIds } from "./comment-ids";
 import {
   hasExtension,
@@ -362,19 +362,18 @@ export class ArcueCore {
       registry.handleQuery("viewState.get", (args) => this.#asset(args.assetId).viewState),
       registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).sceneOf(args.version)),
       registry.handleQuery("scene.diff", (args) => {
-        const asset = this.#asset(args.assetId);
-        const from = asset.sceneOf(args.from);
-        const to = asset.sceneOf(args.to);
-        const { meshes } = diffScenes(from.scene, to.scene);
+        const { from, to, diff } = this.#asset(args.assetId).diffOf(args.from, args.to);
         return {
-          from: from.version,
-          to: to.version,
-          meshes: meshes.map(({ mesh, change, vertices, moved, maxDistance }) => ({
+          from,
+          to,
+          threshold: diff.threshold,
+          meshes: diff.meshes.map(({ mesh, change, vertices, moved, maxDistance, older, newer }) => ({
             mesh,
             change,
             vertices,
             moved,
             maxDistance,
+            ...(args.distances ? { older, newer } : {}),
           })),
         };
       }),

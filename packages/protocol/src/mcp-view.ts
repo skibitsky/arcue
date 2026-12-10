@@ -88,13 +88,14 @@ export const windowChannelInputSchema = z.object({
 export type WindowChannelInput = z.output<typeof windowChannelInputSchema>;
 
 /**
- * The answer of a `window_channel` call: for `open`, the channel and whether no later `open_model` superseded the
- * view's model; for `send`, the number of the next piece; for `receive`, the pieces from `from` on and whether the
- * channel closed after them.
+ * The answer of a `window_channel` call: for `open`, the channel, whether no later `open_model` superseded the view's
+ * model and whether no view opened for its `shownAt` before, as one does when an app shows the view again; for `send`,
+ * the number of the next piece; for `receive`, the pieces from `from` on and whether the channel closed after them.
  */
 export const windowChannelOutputSchema = z.object({
   channel: channelIdSchema.optional(),
   latest: z.boolean().optional(),
+  fresh: z.boolean().optional(),
   next: z.int().min(0).optional(),
   from: z.int().min(0).optional(),
   pieces: z.array(channelPieceSchema).optional(),

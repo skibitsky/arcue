@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { HELD_VERSIONS } from "./open-asset";
+import { HELD_VERSIONS, shareTextures } from "./open-asset";
 import type { FakeAssetSpec, TestCore } from "./test-support";
-import { fakeAsset, HERO, heroFiles, heroSpec, openAsset, startTestCore } from "./test-support";
+import { fakeAsset, fakeScene, HERO, heroFiles, heroSpec, openAsset, startTestCore } from "./test-support";
 
 async function exportVersion(test: TestCore, assetId: string, spec: FakeAssetSpec): Promise<string> {
   await test.platform.writeFile(HERO, fakeAsset(spec));
@@ -70,11 +70,15 @@ describe("earlier versions", () => {
     expect(diff).toEqual({
       from: first,
       to: second,
+      threshold: expect.any(Number),
       meshes: [
         { mesh: "Hero/Body", change: "moved", vertices: 9, moved: 9, maxDistance: 0.25 },
         { mesh: "Hero/Cape", change: "added", vertices: 4, moved: 4, maxDistance: 0 },
       ],
     });
+    const drawn = await test.core.client.query("scene.diff", { assetId, from: first, to: second, distances: true });
+    expect(drawn.meshes[0]?.newer).toEqual(new Float32Array(9).fill(0.25));
+    expect(drawn.meshes[1]).toMatchObject({ older: null, newer: null });
     await expect(test.core.client.query("scene.diff", { assetId, from: second, to: first })).resolves.toMatchObject({
       meshes: [
         { mesh: "Hero/Body", change: "moved" },
@@ -94,5 +98,20 @@ describe("earlier versions", () => {
     const reopened = await openAsset(test);
     expect(await earlierVersions(test)).toBeUndefined();
     await expect(test.core.client.query("scene.get", { assetId: reopened })).resolves.toBeDefined();
+  });
+
+  it("keeps one copy of an image that did not change between versions", () => {
+    const image = (bytes: number[]) => ({
+      name: "skin.png",
+      mimeType: "image/png",
+      bytes: Uint8Array.from(bytes),
+      storedPath: "skin.png",
+      foundPath: "skin.png",
+    });
+    const older = { ...fakeScene(heroSpec), textures: [image([1, 2, 3])] };
+    const newer = { ...fakeScene(heroSpec), textures: [image([1, 2, 3]), image([4, 5])] };
+    shareTextures(newer, [older]);
+    expect(newer.textures[0]?.bytes).toBe(older.textures[0]?.bytes);
+    expect(newer.textures[1]?.bytes).toEqual(Uint8Array.of(4, 5));
   });
 });

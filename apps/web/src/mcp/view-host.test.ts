@@ -95,6 +95,7 @@ class FakeArcue {
   #test: TestCore | null = null;
   readonly #channels = new Map<string, Channel>();
   readonly #shownAt = new Map<string, number>();
+  readonly #opened = new Set<number>();
   #lastShown = 0;
   #connections = 0;
 
@@ -147,7 +148,9 @@ class FakeArcue {
       this.#channels.set(id, new Channel(this.#running(), `browser-${this.#connections}`));
       const latest = path === undefined || shownAt === undefined || shownAt >= (this.#shownAt.get(path) ?? 0);
       if (path !== undefined && shownAt !== undefined && latest) this.#shownAt.set(path, shownAt);
-      return { channel: id, latest };
+      const fresh = shownAt === undefined || !this.#opened.has(shownAt);
+      if (shownAt !== undefined) this.#opened.add(shownAt);
+      return { channel: id, latest, fresh };
     }
     const open = this.#channels.get(channel ?? "");
     if (!open) throw new Error("This window's channel is closed.");
@@ -343,7 +346,8 @@ describe("McpView", () => {
     await arcue.platform.writeFile(HERO, fakeAsset({ meshes: [{ name: "Body", grid: 1, offset: [0, 0.1, 0] }] }));
     await arcue.bridge().execute("asset.reload", { assetId });
 
-    const view = startView(new FakeApp(arcue), await arcue.openModel(HERO, { compare: earlier }));
+    const result = await arcue.openModel(HERO, { compare: earlier });
+    const view = startView(new FakeApp(arcue), result);
     await vi.waitFor(() => expect(view.phase.get().kind).toBe("shown"));
     const session = hostOf(view).store.session(assetId);
     await vi.waitFor(() => expect(session?.state.get().compare).toEqual({ version: earlier, heatmap: true }));
@@ -352,6 +356,12 @@ describe("McpView", () => {
     await view.take();
     expect(compare).toHaveBeenCalledTimes(1);
     expect(session?.state.get().compare).toBeNull();
+
+    view.dispose();
+    const again = startView(new FakeApp(arcue), result);
+    await vi.waitFor(() => expect(again.phase.get().kind).toBe("shown"));
+    await arcue.idle();
+    expect(hostOf(again).store.session(assetId)?.state.get().compare).toBeNull();
   });
 
   it("gives the model up to a later view, and takes it back when asked", async () => {

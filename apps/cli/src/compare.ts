@@ -30,14 +30,27 @@ function earlierVersion(asset: AssetSummary): string {
 
 export function noEarlierVersion(name: string): Error {
   return new Error(
-    `Arcue holds no earlier version of ${name}. It keeps the last versions it loaded while the model was open, until it stops: export the model again while Arcue has it open, then compare.`,
+    `Arcue holds no earlier version of ${name}. It keeps the versions it loads while the model is open, until it stops: open the model before changing it, then export again and compare.`,
   );
 }
 
-/** Shows the version beside the one on screen with the heatmap, and says what changed. */
+/** Shows the version beside the one on screen, and says what changed at rest. */
 export async function compareInView(client: CoreClient, asset: AssetSummary, version: string): Promise<string> {
   await client.execute("view.compare", { assetId: asset.assetId, version });
-  return describeDiff(await client.query("scene.diff", { assetId: asset.assetId, from: version }));
+  return describeChange(client, asset, version);
+}
+
+/** What changed at rest from the version to the one `asset` has on screen. */
+export async function describeChange(client: CoreClient, asset: AssetSummary, version: string): Promise<string> {
+  const shown = asset.version ?? undefined;
+  return describeDiff(
+    await client.query("scene.diff", { assetId: asset.assetId, from: version, ...(shown ? { to: shown } : {}) }),
+  );
+}
+
+/** Why a comparison failed, for a result that still shows the model. */
+export function compareFailure(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** What changed at rest from one version to the other, a line per mesh that changed. */
@@ -55,8 +68,8 @@ export function describeDiff(diff: QueryOutput<"scene.diff">): string {
     }
     return [];
   });
-  const head = `Beside it, version ${diff.from}, with a heatmap of what moved at rest.`;
-  return lines.length === 0 ? `${head} Nothing moved.` : [`${head} Changed:`, ...lines].join("\n");
+  const head = `Beside it, the earlier version ${diff.from}.`;
+  return lines.length === 0 ? `${head} Nothing moved at rest.` : [`${head} Changed at rest:`, ...lines].join("\n");
 }
 
 function formatDistance(meters: number): string {

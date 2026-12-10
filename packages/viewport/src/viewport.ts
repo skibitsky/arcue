@@ -97,6 +97,27 @@ export interface PaneLayout {
   compared: number | null;
 }
 
+/** How each mesh changed from one version to another, as `scene.diff` measures it with its distances. */
+export interface VersionDiff {
+  /** Distances up to this many meters count as unmoved. */
+  threshold: number;
+  meshes: readonly {
+    mesh: string;
+    change: "same" | "moved" | "remeshed" | "added" | "removed";
+    maxDistance: number;
+    /** How far each source vertex of the older mesh is from the newer mesh, and each of the newer from the older. */
+    older?: Float32Array | null;
+    newer?: Float32Array | null;
+  }[];
+}
+
+/** A diff of the compared version, `older`, and the shown one, `newer`, for `setHeatmap`. */
+export interface Heatmap {
+  diff: VersionDiff;
+  older: SceneDescription;
+  newer: SceneDescription;
+}
+
 /** Where an anchor's point is on screen, in CSS pixels from the container's top left. */
 export interface ScreenPosition {
   x: number;
@@ -169,10 +190,10 @@ export interface Viewport {
    */
   setCompare(scene: SceneDescription | null): Promise<void>;
   /**
-   * While comparing, tints both versions where they differ at rest, as `diffScenes` measures: deeper the farther a
-   * vertex moved, and whole meshes only one version has.
+   * While comparing, tints both versions where they differ at rest: deeper the farther a vertex moved, and whole meshes
+   * only one version has. It tints only while the view shows `older` beside `newer`; null takes the tint away.
    */
-  setHeatmap(on: boolean): void;
+  setHeatmap(heatmap: Heatmap | null): void;
   getLayout(): PaneLayout;
   /** Gives a pane the focus, as a pointer going down in it does. A pane keeps the focus while a gesture in it lasts. */
   focusPane(pane: number): void;

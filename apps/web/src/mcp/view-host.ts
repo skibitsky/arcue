@@ -71,7 +71,10 @@ export class McpView {
   #stops: (() => void)[] = [];
   #taking: Promise<void> | null = null;
   #cancelLeave: (() => void) | null = null;
-  /** The result asked to compare with an earlier version, which the view does once, when it first shows the model. */
+  /**
+   * The result asked to compare with an earlier version, which the view does once, when it first shows the model, and
+   * not when an app shows the view again.
+   */
   #compared = false;
 
   constructor(app: ViewApp, options: McpViewOptions = {}) {
@@ -219,10 +222,12 @@ export class McpView {
         const compare = shown.model.compare;
         if (compare !== undefined && !this.#compared) {
           this.#compared = true;
-          void host.store
-            .session(assetId)
-            ?.compare(compare)
-            .catch(() => undefined);
+          if (this.#socket?.fresh !== false) {
+            void host.store
+              .session(assetId)
+              ?.compare(compare)
+              .catch(() => undefined);
+          }
         }
         return;
       } catch (error) {

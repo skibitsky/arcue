@@ -431,10 +431,11 @@ describe("Workspace", () => {
     expect(screen.getByText("After")).toBeTruthy();
     expect(screen.getByText("Nothing moved")).toBeTruthy();
     expect(screen.getAllByRole("group", { name: /View orientation/ })).toHaveLength(1);
+    expect(viewport()?.heatmap).not.toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Compare versions" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Show what moved" }));
-    expect(viewport()?.heatmap).toBe(false);
+    expect(viewport()?.heatmap).toBeNull();
     expect(screen.queryByText("Nothing moved")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Compare versions" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Stop comparing" }));

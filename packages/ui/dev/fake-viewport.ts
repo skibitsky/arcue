@@ -12,6 +12,7 @@ import type {
 import { countInRanges } from "@arcue/scene";
 import type {
   CommentOverlay,
+  Heatmap,
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
@@ -500,7 +501,7 @@ export class FakeViewport implements Viewport {
   #panes: { tree: PaneTree<CameraAnchor>; focused: number } = { tree: DEFAULT_CAMERA, focused: 0 };
   /** The earlier version shown in the left pane while comparing. */
   compared: SceneDescription | null = null;
-  heatmap = false;
+  heatmap: Heatmap | null = null;
   #overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] = [];
   #stroke: Vec3[] = [];
@@ -676,8 +677,8 @@ export class FakeViewport implements Viewport {
     }
   }
 
-  setHeatmap(on: boolean): void {
-    this.heatmap = on;
+  setHeatmap(heatmap: Heatmap | null): void {
+    this.heatmap = heatmap;
   }
 
   #sideView(side: ViewSide | null): CameraAnchor {

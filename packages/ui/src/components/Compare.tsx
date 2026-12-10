@@ -31,9 +31,8 @@ export function CompareMenu({ session }: { session: AssetSession }) {
         <DropdownMenu.Trigger asChild>
           <button
             type="button"
-            className="ibtn"
+            className={compare === null ? "ibtn" : "ibtn is-on"}
             aria-label="Compare versions"
-            aria-pressed={compare !== null}
             disabled={!ready}
             onFocus={quietReturn.onFocus}
           >

@@ -298,11 +298,11 @@ describe("arcue open with Arcue in the browser", () => {
     await serve({ answers: { "asset.openInView": () => ({ assetId: "a3", shown: "held" }) } });
     const terminal = { CLAUDE_CODE_SESSION_ID: "c3a1d6f0-8e2b-4b1c-9d7e-2f5a6b8c0e14" };
 
-    const { code, out } = await arcue(["open", "Hero.fbx"], {}, terminal);
+    const { code, out } = await arcue(["open", "Hero.fbx", "--compare"], {}, terminal);
 
     expect(code).toBe(0);
     expect(out).toBe(
-      `Arcue holds ${join(userData, "Hero.fbx")} as a3 until this session's page opens. Open ${viewAddress(SERVE_URL, sessionView(terminal) ?? "")} in the built-in browser and keep it open.\n`,
+      `Arcue holds ${join(userData, "Hero.fbx")} as a3 until this session's page opens. Open ${viewAddress(SERVE_URL, sessionView(terminal) ?? "")} in the built-in browser and keep it open.\nRun arcue open --compare again once the page shows it.\n`,
     );
   });
 });
@@ -325,6 +325,7 @@ describe("arcue open --compare", () => {
         "scene.diff": answered("scene.diff", {
           from: "v1",
           to: "v2",
+          threshold: 0.0001,
           meshes: [
             { mesh: "Body", change: "moved", vertices: 5402, moved: 120, maxDistance: 0.0312 },
             { mesh: "Head", change: "same", vertices: 800, moved: 0, maxDistance: 0 },
@@ -340,7 +341,7 @@ describe("arcue open --compare", () => {
     expect(out).toBe(
       [
         `Opened ${join(userData, "Hero.fbx")} in Arcue as a1.`,
-        "Beside it, version v1, with a heatmap of what moved at rest. Changed:",
+        "Beside it, the earlier version v1. Changed at rest:",
         "  Body: 120 of 5,402 vertices moved, up to 3.12 cm",
         "  Cape: added",
         "",
@@ -349,7 +350,7 @@ describe("arcue open --compare", () => {
     expect(calls.slice(1)).toEqual([
       'asset.reload {"assetId":"a1"}',
       'view.compare {"assetId":"a1","version":"v1"}',
-      'scene.diff {"assetId":"a1","from":"v1"}',
+      'scene.diff {"assetId":"a1","from":"v1","to":"v2"}',
     ]);
   });
 

@@ -147,7 +147,10 @@ export interface SessionState {
   paneCount: number;
   /** The earlier version shown beside this one, or null. */
   compare: CompareView | null;
-  /** What changed from the compared version to the one on screen, as `scene.diff` tells it, once known. */
+  /**
+   * What changed from the compared version to the one on screen, as `scene.diff` tells it with its distances, once
+   * known.
+   */
   diff: QueryOutput<"scene.diff"> | null;
   brushSize: number;
   clip: string | null;
@@ -413,7 +416,10 @@ export class AssetSession {
       this.state.patch({ scene: result.scene, version: result.version, sceneError: null });
       void this.refreshWarnings();
       if (this.state.get().compare?.version === result.version) this.#leaveCompare();
-      else if (this.state.get().compare) void this.#refreshDiff();
+      else if (this.state.get().compare) {
+        this.#applyHeat();
+        void this.#refreshDiff();
+      }
       await this.#applyScene();
     } catch (error) {
       if (sequence === this.#loadSequence) this.state.patch({ sceneError: messageOf(error) });
@@ -718,6 +724,7 @@ export class AssetSession {
     this.#freeCameras = [...free.slice(0, index + 1), undefined, ...free.slice(index + 1)];
     if (!viewport.splitPane(direction === "right" ? "columns" : "rows", index)) {
       this.#freeCameras = free;
+      if (comparing) this.#panesChanged();
       return false;
     }
     this.#panesChanged();
@@ -763,12 +770,16 @@ export class AssetSession {
   /**
    * Shows an earlier version, one the summary lists in `earlierVersions`, beside the one on screen: two panes side by
    * side with one camera, the earlier on the left. The heatmap starts on, or as it was. Null goes back to one view.
-   * Rejects when the core no longer holds the version.
+   * Rejects the version on screen, and a version the core no longer holds.
    */
   async compare(version: string | null, options: { heatmap?: boolean } = {}): Promise<void> {
     if (version === null) {
       if (this.#leaveCompare()) this.#panesChanged();
       return;
+    }
+    const { summary, version: shown } = this.state.get();
+    if (version === shown || version === summary.version) {
+      throw new ArcueError("invalid-input", `Version ${version} is the one on screen.`);
     }
     const sequence = ++this.#compareSequence;
     const heatmap = options.heatmap ?? this.state.get().compare?.heatmap ?? true;
@@ -777,6 +788,7 @@ export class AssetSession {
     this.#comparedScene = scene;
     const previous = this.state.get().compare;
     this.state.patch({ compare: { version, heatmap }, ...(previous?.version === version ? {} : { diff: null }) });
+    this.#applyHeat();
     void this.#refreshDiff();
     await this.#applyCompare();
     this.#scheduleReport();
@@ -792,7 +804,7 @@ export class AssetSession {
     const compare = this.state.get().compare;
     if (!compare || compare.heatmap === on) return;
     this.state.patch({ compare: { ...compare, heatmap: on } });
-    this.#viewport?.setHeatmap(on);
+    this.#applyHeat();
     this.#scheduleReport();
   }
 
@@ -802,7 +814,7 @@ export class AssetSession {
     const compare = this.state.get().compare;
     const scene = this.#comparedScene;
     if (!viewport || !compare || !scene || !this.state.get().viewportReady) return;
-    viewport.setHeatmap(compare.heatmap);
+    this.#applyHeat();
     if (this.#comparedOnViewport === scene) return;
     this.#comparedOnViewport = scene;
     this.#freeCameras = [];
@@ -819,6 +831,7 @@ export class AssetSession {
     this.#comparedOnViewport = null;
     if (comparing) {
       this.state.patch({ compare: null, diff: null });
+      this.#viewport?.setHeatmap(null);
       void this.#viewport?.setCompare(null);
       this.#freeCameras = [];
     }
@@ -826,15 +839,27 @@ export class AssetSession {
   }
 
   async #refreshDiff(): Promise<void> {
-    const compare = this.state.get().compare;
-    if (!compare) return;
+    const { compare, version } = this.state.get();
+    if (!compare || !version) return;
     const sequence = ++this.#diffSequence;
     const diff = await this.#client
-      .query("scene.diff", { assetId: this.assetId, from: compare.version })
+      .query("scene.diff", { assetId: this.assetId, from: compare.version, to: version, distances: true })
       .catch(() => null);
-    if (this.#disposed || sequence !== this.#diffSequence || this.state.get().compare?.version !== compare.version)
-      return;
+    const now = this.state.get();
+    if (this.#disposed || sequence !== this.#diffSequence || now.compare?.version !== compare.version) return;
+    if (now.version !== version) return;
     this.state.patch({ diff });
+    this.#applyHeat();
+  }
+
+  /** Tints the 3D view where the compared versions differ while the heatmap is on and the diff measures them. */
+  #applyHeat(): void {
+    const viewport = this.#viewport;
+    if (!viewport) return;
+    const { compare, diff, scene, version } = this.state.get();
+    const older = this.#comparedScene;
+    const measured = diff && compare && diff.from === compare.version && diff.to === version;
+    viewport.setHeatmap(compare?.heatmap && measured && older && scene ? { diff, older, newer: scene } : null);
   }
 
   #syncPanes(): void {

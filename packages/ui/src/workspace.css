@@ -235,6 +235,7 @@
 }
 
 .ibtn[aria-pressed="true"],
+.ibtn.is-on,
 .ibtn[aria-expanded="true"] {
   background: var(--surface-raised-strong);
   color: var(--text);

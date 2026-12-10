@@ -29,7 +29,8 @@ describe("comparing versions", () => {
     await client.execute("view.compare", { assetId, version: first });
     await flush();
     expect(viewport.compared).not.toBeNull();
-    expect(viewport.heatmap).toBe(true);
+    expect(viewport.heatmap).toMatchObject({ diff: { from: first, to: shown }, newer: session.state.get().scene });
+    expect(viewport.heatmap?.older).toBe(viewport.compared);
     expect(viewport.getLayout()).toMatchObject({ compared: 0, focused: 1, panes: { split: "columns" } });
     expect(session.state.get()).toMatchObject({
       compare: { version: first, heatmap: true },
@@ -39,7 +40,7 @@ describe("comparing versions", () => {
     });
 
     await client.execute("view.compare", { assetId, version: first, heatmap: false });
-    expect(viewport.heatmap).toBe(false);
+    expect(viewport.heatmap).toBeNull();
     await client.execute("view.compare", { assetId, version: null });
     expect(viewport.compared).toBeNull();
     expect(session.state.get()).toMatchObject({ compare: null, diff: null, layout: "single", paneCount: 1 });
@@ -107,7 +108,9 @@ describe("comparing versions", () => {
     await flush();
     expect(again.state.get().compare).toEqual({ version: first, heatmap: false });
     expect(shown.compared).not.toBeNull();
-    expect(shown.heatmap).toBe(false);
+    expect(shown.heatmap).toBeNull();
+    again.setHeatmap(true);
+    expect(shown.heatmap?.older).toBe(shown.compared);
   });
 });
 

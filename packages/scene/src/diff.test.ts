@@ -88,9 +88,55 @@ describe("diffScenes", () => {
     );
     const [body] = diff.meshes;
     expect(body?.change).toBe("remeshed");
-    expect(body?.moved).toBe(1);
+    expect(body?.moved).toBe(2);
     expect(body?.newer?.[4]).toBeGreaterThan(0.05);
     expect(body?.older?.[4]).toBeGreaterThan(0.05);
+  });
+
+  it("measures to the exact nearest point, however the surface is cut into triangles", () => {
+    const disc = (center: boolean): Mesh => {
+      const sides = 12;
+      const positions: number[] = center ? [0.5, 0.5, 0] : [];
+      for (let side = 0; side < sides; side++) {
+        const angle = (side / sides) * Math.PI * 2;
+        positions.push(0.5 + 0.5 * Math.cos(angle), 0.5 + 0.5 * Math.sin(angle), 0);
+      }
+      const indices: number[] = [];
+      for (let side = 0; side < sides; side++) {
+        if (center) indices.push(0, 1 + side, 1 + ((side + 1) % sides));
+        else if (side > 0 && side < sides - 1) indices.push(0, side, side + 1);
+      }
+      const count = positions.length / 3;
+      const sourceVertex = Uint32Array.from({ length: count }, (_, vertex) => vertex);
+      const index = Uint32Array.from(indices);
+      return {
+        restPositions: Float32Array.from(positions),
+        indices: index,
+        sourceVertex,
+        sourceVertexCount: count,
+        topology: topologyFingerprint({ indices: index, sourceVertex, sourceVertexCount: count }),
+      } as Mesh;
+    };
+    const diff = diffScenes(scene({ Cap: disc(true) }), scene({ Cap: disc(false) }));
+    expect(diff.meshes[0]).toMatchObject({ change: "remeshed", moved: 0 });
+    expect(diff.maxDistance).toBeLessThan(1e-6);
+  });
+
+  it("counts geometry the newer version took away as moved", () => {
+    const diff = diffScenes(scene({ Body: grid(2, (vertex) => (vertex === 4 ? 0.2 : 0)) }), scene({ Body: grid(4) }));
+    const [body] = diff.meshes;
+    expect(body?.change).toBe("remeshed");
+    expect(body?.moved).toBeGreaterThan(0);
+    expect(body?.maxDistance).toBeCloseTo(0.2, 6);
+    expect(body?.older?.[4]).toBeCloseTo(0.2, 6);
+  });
+
+  it("counts a mesh without vertices in one version as added or removed", () => {
+    const empty = { ...grid(1), restPositions: new Float32Array(), sourceVertexCount: 0 } as Mesh;
+    const added = diffScenes(scene({ Body: empty }), scene({ Body: grid(1) }));
+    const removed = diffScenes(scene({ Body: grid(1) }), scene({ Body: empty }));
+    expect(added.meshes[0]).toMatchObject({ change: "added", moved: 4 });
+    expect(removed.meshes[0]).toMatchObject({ change: "removed", moved: 4 });
   });
 
   it("lists added meshes in the newer order and removed ones after them", () => {

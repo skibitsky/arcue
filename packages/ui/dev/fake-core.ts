@@ -803,20 +803,15 @@ export class FakeCoreClient implements CoreClient {
       return asset.screenshots.get(commentId) ?? null;
     },
     "scene.get": ({ assetId, version }) => this.#sceneOf(assetId, version),
-    "scene.diff": ({ assetId, from, to }) => {
+    "scene.diff": ({ assetId, from, to, distances }) => {
       const older = this.#sceneOf(assetId, from);
       const newer = this.#sceneOf(assetId, to);
-      const { meshes } = diffScenes(older.scene, newer.scene);
+      const { meshes, threshold } = diffScenes(older.scene, newer.scene);
       return {
         from: older.version,
         to: newer.version,
-        meshes: meshes.map(({ mesh, change, vertices, moved, maxDistance }) => ({
-          mesh,
-          change,
-          vertices,
-          moved,
-          maxDistance,
-        })),
+        threshold,
+        meshes: meshes.map(({ older, newer, ...mesh }) => (distances ? { ...mesh, older, newer } : mesh)),
       };
     },
     "scene.parts": ({ assetId }) => {

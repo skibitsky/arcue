@@ -24,6 +24,7 @@ import type {
 import { importWarning } from "@arcue/scene";
 import type {
   CommentOverlay,
+  Heatmap,
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
@@ -85,7 +86,7 @@ export class TestViewport implements Viewport {
   framed: (SpatialAnchor | null)[] = [];
   /** The earlier version shown in the left pane while comparing. */
   compared: SceneDescription | null = null;
-  heatmap = false;
+  heatmap: Heatmap | null = null;
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
   #overlays: (HTMLElement | undefined)[] = [];
   readonly #container: HTMLElement;
@@ -189,8 +190,8 @@ export class TestViewport implements Viewport {
     this.#overlays = [undefined, this.#overlays[this.panes.focused]];
     this.#showPanes({ split: "columns", share: 0.5, first: structuredClone(camera), second: camera }, 1);
   }
-  setHeatmap(on: boolean) {
-    this.heatmap = on;
+  setHeatmap(heatmap: Heatmap | null) {
+    this.heatmap = heatmap;
   }
   #endCompare() {
     if (!this.compared) return;

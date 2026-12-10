@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import type { PaneTree } from "@arcue/protocol";
 import type { CameraAnchor, RegionAnchor, SceneDescription, SurfaceAnchor } from "@arcue/scene";
-import { defaultPartView } from "@arcue/scene";
+import { defaultPartView, diffScenes } from "@arcue/scene";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
 import { stripScene } from "./math/test-fixture";
@@ -936,8 +937,11 @@ describe("comparing versions", () => {
     return model?.meshes[0]?.tint.uniforms.regionTint.value.image.data?.[triangle * 4 + 3] ?? -1;
   }
 
+  let shownScene: SceneDescription;
+
   beforeEach(async () => {
-    await view.setScene(raised(0.2));
+    shownScene = raised(0.2);
+    await view.setScene(shownScene);
   });
 
   it("shows the earlier version on the left with the same camera, and keeps the focus on the right", async () => {
@@ -1012,22 +1016,55 @@ describe("comparing versions", () => {
   });
 
   it("tints both versions where they differ while the heatmap is on", async () => {
-    await view.setCompare(stripScene());
+    const older = stripScene();
+    await view.setCompare(older);
     runFrames();
     const [shown, earlier] = models;
     expect(heatAlpha(shown, 2)).toBe(0);
 
-    view.setHeatmap(true);
+    const diff = diffScenes(older, shownScene);
+    view.setHeatmap({ diff, older: stripScene(), newer: shownScene });
+    runFrames();
+    expect(heatAlpha(shown, 3)).toBe(0);
+
+    view.setHeatmap({ diff, older, newer: shownScene });
     runFrames();
     expect(heatAlpha(shown, 2)).toBeGreaterThan(0);
     expect(heatAlpha(shown, 3)).toBeGreaterThan(0);
     expect(heatAlpha(shown, 0)).toBe(0);
     expect(heatAlpha(earlier, 3)).toBeGreaterThan(0);
 
-    view.setHeatmap(false);
+    view.setHighlight(["Strip"]);
+    runFrames();
+    view.setHighlight(null);
+    runFrames();
+    expect(heatAlpha(shown, 3)).toBeGreaterThan(0);
+
+    view.setHeatmap(null);
     runFrames();
     expect(heatAlpha(shown, 3)).toBe(0);
     expect(heatAlpha(earlier, 3)).toBe(0);
+  });
+
+  it("lets the pane last wheeled in lead when both cameras moved", async () => {
+    await view.setCompare(stripScene());
+    const right: CameraAnchor = { ...view.getCamera(), position: [0, 0.5, 9] };
+    view.setCamera(right, { animate: true });
+    paneSurface(0).dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    runFrames();
+    const [leftCamera, rightCamera] = view.getLayout().cameras;
+    expect(rounded(leftCamera)).toEqual(rounded(rightCamera));
+  });
+
+  it("keeps comparing when a layout is refused", async () => {
+    await view.setCompare(stripScene());
+    const camera = view.getCamera();
+    let tree: PaneTree<CameraAnchor> = camera;
+    for (let pane = 0; pane < 8; pane++) tree = { split: "columns", share: 0.5, first: camera, second: tree };
+    view.setPanes(tree);
+    expect(view.getLayout().compared).toBe(0);
+    expect(view.closePane(5)).toBe(false);
+    expect(view.getLayout().compared).toBe(0);
   });
 
   it("poses the earlier version at the shown clip and time", async () => {

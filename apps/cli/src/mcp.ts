@@ -41,7 +41,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import type { CardComment, CardData, CommentsCardData, InspectionCardData, RoundMeta } from "./card-data";
 import { CARD_META_KEY, CARD_URI, MAX_SCREENSHOTS, ROUND_META_KEY } from "./card-data";
-import { compareInView, describeDiff, noEarlierVersion, versionBefore } from "./compare";
+import { compareFailure, compareInView, describeChange, noEarlierVersion, versionBefore } from "./compare";
 import { formatInspection, formatLabel, inspectFile } from "./inspect";
 import { connectForOpen } from "./routing";
 import type { RelaySocket } from "./window-relay";
@@ -151,6 +151,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
   const leases: Leases = new Map();
   /** When `open_model` last showed each model, by its path, so a view of an earlier one can tell. */
   const shownAt = new Map<string, number>();
+  const opened = new Set<number>();
   let lastShown = 0;
   const openWindow = options.openWindow ?? openWindowSocket;
   /** Why Arcue in the browser last failed to start for a view, so views that call again soon do not start it again. */
@@ -311,7 +312,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
           .boolean()
           .default(false)
           .describe(
-            "Read the file again and show the version before it beside it, with one camera and a heatmap of what moved; the result says what changed. Arcue holds earlier versions of a model only while it stays open, so export with the model shown.",
+            "Read the file again and show the version before it beside it, with one camera; the result says what moved at rest. Arcue holds earlier versions of a model only while it stays open, so open it before changing it.",
           ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -326,8 +327,16 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
         (core) =>
           leased(leases, core, file, true, async () => {
             const open = await openAsset(core, file);
-            if (compare && !open) throw noEarlierVersion(basename(file));
-            const before = compare && open ? await versionBefore(core.client, open.assetId) : null;
+            let before: Awaited<ReturnType<typeof versionBefore>> | null = null;
+            let compared: string | null = null;
+            if (compare) {
+              try {
+                if (!open) throw noEarlierVersion(basename(file));
+                before = await versionBefore(core.client, open.assetId);
+              } catch (error) {
+                compared = compareFailure(error);
+              }
+            }
             const at = open?.path ?? file;
             let named = clip;
             if (clip !== undefined) {
@@ -356,10 +365,9 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
               lastShown = Math.max(Date.now(), lastShown + 1);
               shownAt.set(shownPath, lastShown);
               const shownLine = `Arcue shows ${name} as ${assetId} in its view in this conversation.`;
-              const diff =
-                before === null
-                  ? null
-                  : describeDiff(await core.client.query("scene.diff", { assetId, from: before.version }));
+              if (before !== null) {
+                compared = await describeChange(core.client, before.asset, before.version).catch(compareFailure);
+              }
               return viewResult(
                 {
                   path: shownPath,
@@ -369,7 +377,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
                   ...(frame !== undefined ? { frame } : {}),
                   ...(before !== null ? { compare: before.version } : {}),
                 },
-                text(diff === null ? shownLine : `${shownLine}\n${diff}`),
+                text(compared === null ? shownLine : `${shownLine}\n${compared}`),
               );
             }
             const lines = startedLine(core);
@@ -382,9 +390,10 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
             else if (core.page !== null) {
               lines.push(`Arcue holds ${name} as ${assetId} until this session's page opens: ${core.page}`);
             } else lines.push(`Arcue holds ${name} as ${assetId} until one of its windows opens.`);
-            if (before !== null && shown !== "held")
-              lines.push(await compareInView(core.client, before.asset, before.version));
-            else if (before !== null) lines.push("Call open_model with compare again once a window shows it.");
+            if (before !== null && shown !== "held") {
+              compared = await compareInView(core.client, before.asset, before.version).catch(compareFailure);
+            } else if (before !== null) compared = "Call open_model with compare again once a window shows it.";
+            if (compared !== null) lines.push(compared);
             return result(text(lines.join("\n")));
           }),
         here ? "serve" : "open",
@@ -411,7 +420,12 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
         if (path !== undefined && at !== undefined && latest && (shownAt.has(path) || shownAt.size < MAX_SHOWN)) {
           shownAt.set(path, at);
         }
-        return channelResult({ channel: id, latest });
+        const fresh = at === undefined || !opened.has(at);
+        if (at !== undefined && fresh) {
+          opened.add(at);
+          if (opened.size > MAX_SHOWN) opened.delete(opened.values().next().value ?? at);
+        }
+        return channelResult({ channel: id, latest, fresh });
       }
       if (channel === undefined) throw new Error(`${op} needs the channel.`);
       if (op === "send") return channelResult({ next: relay.send(channel, seq ?? 0, pieces ?? []) });
