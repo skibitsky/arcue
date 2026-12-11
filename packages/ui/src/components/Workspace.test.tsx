@@ -376,7 +376,7 @@ describe("Workspace", () => {
     const { viewport } = await renderStone();
     const user = userEvent.setup();
     const gizmo = within(screen.getByRole("group", { name: "View orientation" }));
-    gizmo.getByRole("button", { name: "Top" }).focus();
+    act(() => gizmo.getByRole("button", { name: "Top" }).focus());
     expect(screen.queryByRole("tooltip")).toBeNull();
     await user.keyboard("{Enter}");
     const top = viewport()?.camera;
