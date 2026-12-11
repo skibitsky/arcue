@@ -1236,7 +1236,7 @@ export class ArcueCore {
           result: "recorded" as const,
           apply: () => {
             asset.session.history.mapComments((comment) => reanchorer.reanchor(comment));
-            asset.show(versionId, scene);
+            asset.show(versionId, scene, new Date(files.model.modifiedMs).toISOString());
             asset.identity = { hash: files.model.hash, size: files.model.size };
             asset.composition = files.composition?.file.path ?? null;
             asset.status = "ready";

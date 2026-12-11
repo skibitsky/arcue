@@ -1054,7 +1054,7 @@ export class ThreeViewport implements Viewport {
         modelSize: model ? extentOf(model.scene.bounds).size : 1,
         setPose: (clip, seconds) => {
           model?.applyPose(clip, seconds);
-          if (model) this.skeleton?.update(model.worlds);
+          if (model && this.skeletonVisible) this.skeleton?.update(model.worlds);
         },
         pose: time,
         overlays: model ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
@@ -1128,8 +1128,10 @@ export class ThreeViewport implements Viewport {
     this.ensurePose();
     if (this.stroke?.hasPending) this.processStroke();
     if (this.tintDirty) this.updateTint();
-    if (this.model) this.skeleton?.update(this.model.worlds);
-    if (this.compared) this.comparedSkeleton?.update(this.compared.worlds);
+    if (this.skeletonVisible) {
+      if (this.model) this.skeleton?.update(this.model.worlds);
+      if (this.compared) this.comparedSkeleton?.update(this.compared.worlds);
+    }
     this.linkCameras();
     const split = this.panes.length > 1;
     const shadows = this.renderer.shadowMap;

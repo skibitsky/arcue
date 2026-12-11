@@ -60,6 +60,20 @@ describe("earlier versions", () => {
     expect(await earlierVersions(test)).toEqual([...versions.filter((version) => version !== second)].reverse());
   });
 
+  it("tells when the file was written for each version as it last loaded, also for a version that came back", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    test.clock.advance(60_000);
+    const second = await exportVersion(test, assetId, raised(0.1));
+    test.clock.advance(60_000);
+    await exportVersion(test, assetId, heroSpec);
+    const { assets } = await test.core.client.query("asset.list", {});
+    const times = assets[0]?.exportedAt ?? {};
+    expect(Object.keys(times).sort()).toEqual([first, second].sort());
+    expect(Date.parse(times[first] ?? "")).toBeGreaterThan(Date.parse(times[second] ?? ""));
+  });
+
   it("tells what moved between an earlier version and the one on screen", async () => {
     const test = await startTestCore(heroFiles());
     const assetId = await openAsset(test);

@@ -1,12 +1,15 @@
 import { DropdownMenu } from "radix-ui";
 import { useMemo } from "react";
 import type { AssetSession } from "../store/asset-session";
-import { diffSummary, roundAt, versionNames } from "../store/compare";
+import { roundAt, versionNames } from "../store/compare";
 import { useSelect } from "../store/observable";
-import { Tip, useQuietFocusReturn } from "./controls";
+import { IconButton, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 
 const NO_VERSIONS: readonly string[] = [];
+
+/** The key that shows or hides what moved while comparing. */
+export const HEATMAP_KEY = "M";
 
 /** The versions this run of Arcue still holds, to show one beside the version on screen; absent when there is none. */
 export function CompareMenu({ session }: { session: AssetSession }) {
@@ -15,14 +18,15 @@ export function CompareMenu({ session }: { session: AssetSession }) {
   const shown = useSelect(session.state, (state) => state.version);
   const compare = useSelect(session.state, (state) => state.compare);
   const review = useSelect(session.state, (state) => state.review);
+  const exportedAt = useSelect(session.state, (state) => state.summary.exportedAt);
   const quietReturn = useQuietFocusReturn();
   const options = useMemo(
     () => (compare && !earlier.includes(compare.version) ? [compare.version, ...earlier] : earlier),
     [compare, earlier],
   );
   const names = useMemo(
-    () => versionNames(shown === null ? options : [shown, ...options], review),
-    [options, shown, review],
+    () => versionNames(shown === null ? options : [shown, ...options], exportedAt, review),
+    [options, shown, exportedAt, review],
   );
   if (options.length === 0) return null;
   return (
@@ -83,6 +87,7 @@ export function CompareMenu({ session }: { session: AssetSession }) {
                   </DropdownMenu.ItemIndicator>
                 </span>
                 <span className="mi-label">Show what moved</span>
+                <span className="mi-len">{HEATMAP_KEY}</span>
               </DropdownMenu.CheckboxItem>
               <DropdownMenu.Item className="menu-item" onSelect={() => session.chooseCompare(null)}>
                 <span className="mi-check" />
@@ -96,35 +101,43 @@ export function CompareMenu({ session }: { session: AssetSession }) {
   );
 }
 
+/** Shows or hides what moved, while two versions are compared. */
+export function HeatmapButton({ session }: { session: AssetSession }) {
+  const compare = useSelect(session.state, (state) => state.compare);
+  if (!compare) return null;
+  return (
+    <IconButton
+      icon="heatmap"
+      label="Show what moved"
+      shortcut={HEATMAP_KEY}
+      tipSide="bottom"
+      pressed={compare.heatmap}
+      onClick={() => session.setHeatmap(!compare.heatmap)}
+    />
+  );
+}
+
 /**
  * Names the version a pane shows while two versions are compared: "Before" and its export time in the earlier pane,
- * "After" in the other, which also says what moved while the heatmap is on.
+ * "After" and its export time in the other.
  */
 export function CompareCaption({ session, earlier }: { session: AssetSession; earlier: boolean }) {
   const compare = useSelect(session.state, (state) => state.compare);
   const shown = useSelect(session.state, (state) => state.version);
   const review = useSelect(session.state, (state) => state.review);
-  const diff = useSelect(session.state, (state) => state.diff);
+  const exportedAt = useSelect(session.state, (state) => state.summary.exportedAt);
   const version = earlier ? (compare?.version ?? null) : shown;
   const names = useMemo(
-    () => (compare && shown ? versionNames([shown, compare.version], review) : null),
-    [compare, shown, review],
+    () => (compare && shown ? versionNames([shown, compare.version], exportedAt, review) : null),
+    [compare, shown, exportedAt, review],
   );
   if (!compare || version === null) return null;
-  const legend =
-    !earlier && compare.heatmap && diff?.from === compare.version && diff.to === shown ? diffSummary(diff) : null;
   return (
     <div className="cmp-caption">
       <span className="cmp-name">
         <strong>{earlier ? "Before" : "After"}</strong>
         <span>{names?.get(version)}</span>
       </span>
-      {legend === null ? null : (
-        <span className="cmp-legend">
-          <i className="cmp-swatch" aria-hidden="true" />
-          {legend}
-        </span>
-      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@
 import type { PaneTree } from "@arcue/protocol";
 import type { CameraAnchor, RegionAnchor, SceneDescription, SurfaceAnchor } from "@arcue/scene";
 import { defaultPartView, diffScenes } from "@arcue/scene";
+import { type Object3D, Points } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
 import { stripScene } from "./math/test-fixture";
@@ -1065,6 +1066,27 @@ describe("comparing versions", () => {
     expect(view.getLayout().compared).toBe(0);
     expect(view.closePane(5)).toBe(false);
     expect(view.getLayout().compared).toBe(0);
+  });
+
+  it("draws each version's skeleton in its own pane, posed at the shown time", async () => {
+    await view.setCompare(stripScene());
+    view.setSkeletonVisible(true);
+    view.setClip(BEND);
+    view.setTime(1);
+    const joints: number[][] = [];
+    const render = vi.spyOn(fake.renderer, "render") as unknown as {
+      mockImplementation(draw: (scene: Object3D) => void): void;
+    };
+    render.mockImplementation((scene) => {
+      scene.traverseVisible((object) => {
+        if (object instanceof Points) joints.push(Array.from(object.geometry.getAttribute("position").array));
+      });
+    });
+    runFrames();
+    const [earlier, shown] = joints.slice(-2);
+    expect(joints.length).toBeGreaterThanOrEqual(2);
+    expect(earlier?.some((value) => Math.abs(value) > 0.5)).toBe(true);
+    expect(earlier).toEqual(shown);
   });
 
   it("poses the earlier version at the shown clip and time", async () => {

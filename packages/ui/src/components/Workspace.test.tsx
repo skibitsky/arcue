@@ -429,18 +429,26 @@ describe("Workspace", () => {
     expect(viewport()?.compared).not.toBeNull();
     expect(screen.getByText("Before")).toBeTruthy();
     expect(screen.getByText("After")).toBeTruthy();
-    expect(screen.getByText("Nothing moved")).toBeTruthy();
     expect(screen.getAllByRole("group", { name: /View orientation/ })).toHaveLength(1);
     expect(viewport()?.heatmap).not.toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Compare versions" }));
-    await user.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Show what moved" }));
+    const heatmap = screen.getByRole("button", { name: "Show what moved" });
+    expect(heatmap.getAttribute("aria-pressed")).toBe("true");
+    await user.click(heatmap);
     expect(viewport()?.heatmap).toBeNull();
-    expect(screen.queryByText("Nothing moved")).toBeNull();
+    expect(heatmap.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.keyDown(window, { key: "m", code: "KeyM" });
+    await act(() => flush(10));
+    expect(viewport()?.heatmap).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Compare versions" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: /^Show what moved/ }));
+    expect(viewport()?.heatmap).toBeNull();
     await user.click(screen.getByRole("button", { name: "Compare versions" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Stop comparing" }));
     expect(viewport()?.compared).toBeNull();
     expect(screen.queryByText("Before")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show what moved" })).toBeNull();
     expect(session.state.get().layout).toBe("single");
   });
 

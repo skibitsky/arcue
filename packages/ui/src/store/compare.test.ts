@@ -1,8 +1,8 @@
-import type { QueryOutput, ReviewFile } from "@arcue/protocol";
+import type { ReviewFile } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { fakeScene, STONE_RESONATOR } from "../../dev/sample-data";
 import { flush, openStone, TestViewport } from "../test-helpers";
-import { diffSummary, roundAt, versionNames } from "./compare";
+import { roundAt, versionExportedAt, versionNames } from "./compare";
 
 async function twoVersions() {
   const context = await openStone();
@@ -44,6 +44,15 @@ describe("comparing versions", () => {
     await client.execute("view.compare", { assetId, version: null });
     expect(viewport.compared).toBeNull();
     expect(session.state.get()).toMatchObject({ compare: null, diff: null, layout: "single", paneCount: 1 });
+  });
+
+  it("waits for the version the core just loaded before comparing the one before it", async () => {
+    const { client, session, assetId } = await openStone();
+    const first = session.state.get().version;
+    await client.simulateExport(assetId, { scene: fakeScene(STONE_RESONATOR) });
+    await client.execute("view.compare", { assetId, version: first });
+    expect(session.state.get().compare?.version).toBe(first);
+    expect(session.state.get().version).not.toBe(first);
   });
 
   it("refuses the version on screen and one the core no longer holds", async () => {
@@ -123,7 +132,8 @@ describe("version names", () => {
       { id: "ddddddd1", at: "2026-12-10T15:00:00" },
       { id: "eeeeeee1", at: "2026-12-10T15:00:00" },
     ]);
-    const names = versionNames(["aaaaaaa1", "bbbbbbb1", "ccccccc1", "ddddddd1", "eeeeeee1", "fffffff123"], file);
+    const ids = ["aaaaaaa1", "bbbbbbb1", "ccccccc1", "ddddddd1", "eeeeeee1", "fffffff123"];
+    const names = versionNames(ids, undefined, file);
     expect([...names.values()]).toEqual([
       "14:02:05",
       "14:02:40",
@@ -132,6 +142,17 @@ describe("version names", () => {
       "15:00:00 eeeeeee",
       "fffffff",
     ]);
+  });
+
+  it("names a version by the time the core read as it last loaded, over the review's first record", () => {
+    const file = review([
+      { id: "aaaaaaa1", at: "2026-12-10T14:02:05" },
+      { id: "bbbbbbb1", at: "2026-12-10T14:20:00" },
+    ]);
+    const names = versionNames(["aaaaaaa1", "bbbbbbb1"], { aaaaaaa1: "2026-12-10T14:30:00" }, file);
+    expect([...names.values()]).toEqual(["14:30", "14:20"]);
+    expect(versionExportedAt("bbbbbbb1", { aaaaaaa1: "2026-12-10T14:30:00" }, file)).toBe("2026-12-10T14:20:00");
+    expect(versionExportedAt("ccccccc1", undefined, file)).toBeNull();
   });
 
   it("finds the latest round sent at a version", () => {
@@ -145,28 +166,5 @@ describe("version names", () => {
     );
     expect(roundAt("a", file)).toBe(3);
     expect(roundAt("c", file)).toBeNull();
-  });
-});
-
-describe("diff summary", () => {
-  const mesh = (name: string, change: string, moved: number, maxDistance: number) => ({
-    mesh: name,
-    change,
-    vertices: 10,
-    moved,
-    maxDistance,
-  });
-  const diff = (...meshes: ReturnType<typeof mesh>[]) => ({ from: "a", to: "b", meshes }) as QueryOutput<"scene.diff">;
-
-  it("says what moved and how far, and what came and went", () => {
-    expect(diffSummary(diff(mesh("Armature/Body", "moved", 4, 0.031), mesh("Cape", "added", 10, 0)))).toBe(
-      "Body moved up to 3.1 cm · Cape added",
-    );
-    expect(
-      diffSummary(
-        diff(mesh("Body", "moved", 4, 0.004), mesh("Head", "remeshed", 2, 0.002), mesh("Hat", "remeshed", 0, 0)),
-      ),
-    ).toBe("2 meshes moved up to 4.0 mm · Hat remeshed");
-    expect(diffSummary(diff(mesh("Body", "same", 0, 0)))).toBe("Nothing moved");
   });
 });

@@ -214,6 +214,8 @@ export class AssetSession {
   #sceneOnViewport: SceneDescription | null = null;
   #sceneShown: SceneDescription | null = null;
   #loadingVersion: string | null = null;
+  /** The read of `#loadingVersion`'s scene, until it is on screen or fails. */
+  #loading: Promise<void> | null = null;
   #loadSequence = 0;
   #reviewSequence = 0;
   #initialViewApplied = false;
@@ -405,11 +407,22 @@ export class AssetSession {
     }
   }
 
-  async #loadScene(): Promise<void> {
+  /** Reads the summary's version when another is on screen; resolves once it is on screen or failed. */
+  #loadScene(): Promise<void> {
     const { summary, version } = this.state.get();
-    if (!summary.version || summary.version === version || summary.version === this.#loadingVersion) return;
+    if (!summary.version || summary.version === version) return Promise.resolve();
+    if (summary.version === this.#loadingVersion && this.#loading) return this.#loading;
+    const loading = this.#readScene(summary.version);
+    this.#loading = loading;
+    void loading.finally(() => {
+      if (this.#loading === loading) this.#loading = null;
+    });
+    return loading;
+  }
+
+  async #readScene(wanted: string): Promise<void> {
     const sequence = ++this.#loadSequence;
-    this.#loadingVersion = summary.version;
+    this.#loadingVersion = wanted;
     try {
       const result = await this.#client.query("scene.get", { assetId: this.assetId });
       if (this.#disposed || sequence !== this.#loadSequence) return;
@@ -770,18 +783,21 @@ export class AssetSession {
   /**
    * Shows an earlier version, one the summary lists in `earlierVersions`, beside the one on screen: two panes side by
    * side with one camera, the earlier on the left. The heatmap starts on, or as it was. Null goes back to one view.
-   * Rejects the version on screen, and a version the core no longer holds.
+   * Waits for a version the core has but the window does not show yet. Rejects the version on screen, and a version the
+   * core no longer holds.
    */
   async compare(version: string | null, options: { heatmap?: boolean } = {}): Promise<void> {
     if (version === null) {
       if (this.#leaveCompare()) this.#panesChanged();
       return;
     }
+    const sequence = ++this.#compareSequence;
+    await this.#loadScene();
+    if (this.#disposed || sequence !== this.#compareSequence) return;
     const { summary, version: shown } = this.state.get();
     if (version === shown || version === summary.version) {
       throw new ArcueError("invalid-input", `Version ${version} is the one on screen.`);
     }
-    const sequence = ++this.#compareSequence;
     const heatmap = options.heatmap ?? this.state.get().compare?.heatmap ?? true;
     const { scene } = await this.#client.query("scene.get", { assetId: this.assetId, version });
     if (this.#disposed || sequence !== this.#compareSequence) return;

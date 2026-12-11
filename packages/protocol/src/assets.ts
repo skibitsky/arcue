@@ -32,6 +32,11 @@ export const assetSummarySchema = z.object({
    * the version on screen. Absent when there is none.
    */
   earlierVersions: z.array(z.string().min(1)).optional(),
+  /**
+   * With `earlierVersions`: when the model file was last written for the version on screen and each earlier version, as
+   * the core read it while loading that version in this run, by version id.
+   */
+  exportedAt: z.record(z.string().min(1), z.iso.datetime()).optional(),
 });
 
 export type AssetStatus = z.output<typeof assetStatusSchema>;

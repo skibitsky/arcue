@@ -70,7 +70,6 @@ export class SkeletonOverlay {
   }
 
   update(worlds: Float64Array): void {
-    if (!this.object.visible) return;
     const lines = this.lines.geometry.getAttribute("position");
     const dots = this.dots.geometry.getAttribute("position");
     let link = 0;

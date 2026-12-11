@@ -1022,20 +1022,6 @@
   font-weight: var(--weight-semibold);
 }
 
-.cmp-legend {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-}
-
-.cmp-swatch {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-xs);
-  background: var(--change);
-}
-
 .gizmo-anchor {
   position: absolute;
   right: 0;

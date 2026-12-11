@@ -72,6 +72,7 @@ export class OpenAsset {
   /** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
   readonly held = new Map<string, SceneDescription>();
   readonly #diffs = new Map<string, { from: string; to: string; diff: SceneDiff }>();
+  readonly #exportedAt = new Map<string, string>();
   error: string | null = null;
   viewState: ViewState | null = null;
   /** The connection of the window that shows the asset. */
@@ -166,15 +167,18 @@ export class OpenAsset {
       error: this.error,
     };
     if (this.composition !== null) summary.composition = this.composition;
-    if (this.held.size > 0) summary.earlierVersions = [...this.held.keys()].reverse();
+    if (this.held.size > 0) {
+      summary.earlierVersions = [...this.held.keys()].reverse();
+      summary.exportedAt = Object.fromEntries(this.#exportedAt);
+    }
     return summary;
   }
 
   /**
    * Puts a new version on screen, holding the one it replaces for `view.compare`. Images that did not change keep one
-   * copy of their bytes.
+   * copy of their bytes. `exportedAt` is when the model file was written, as this load read it.
    */
-  show(version: string, scene: SceneDescription): void {
+  show(version: string, scene: SceneDescription, exportedAt: string): void {
     if (this.version !== null && this.scene !== null && this.version !== version) {
       shareTextures(scene, [this.scene, ...this.held.values()]);
       this.held.delete(version);
@@ -188,6 +192,8 @@ export class OpenAsset {
     this.held.delete(version);
     this.version = version;
     this.scene = scene;
+    this.#exportedAt.set(version, exportedAt);
+    for (const id of this.#exportedAt.keys()) if (!this.#holds(id)) this.#exportedAt.delete(id);
     for (const [key, entry] of this.#diffs) {
       if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
     }

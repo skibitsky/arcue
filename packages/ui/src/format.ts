@@ -99,13 +99,6 @@ export function formatHeight(meters: number): string {
   return meters >= 0.1 ? `${meters.toFixed(1)} m tall` : `${(meters * 100).toFixed(1)} cm tall`;
 }
 
-/** "1.2 m", "3.1 cm" or "0.4 mm". */
-export function formatDistance(meters: number): string {
-  if (meters >= 1) return `${meters.toFixed(1)} m`;
-  if (meters >= 0.01) return `${(meters * 100).toFixed(1)} cm`;
-  return `${(meters * 1000).toFixed(1)} mm`;
-}
-
 export function formatSeconds(seconds: number, digits = 3): string {
   return `${seconds.toFixed(digits)} s`;
 }
