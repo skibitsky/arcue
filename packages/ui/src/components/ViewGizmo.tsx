@@ -7,7 +7,6 @@ import { altLettersOpenMenus, altShortcut } from "../format";
 import { SIDE_KEYS, UNREAL_FREE_KEY, UNREAL_SIDE_KEYS } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
-import { Tip } from "./controls";
 import { Icon } from "./Icon";
 import { SplitItems } from "./Toolbar";
 
@@ -93,20 +92,18 @@ export function ViewGizmo({ session, pane, count }: { session: AssetSession; pan
             return <line key={option} x1={SIZE / 2} y1={SIZE / 2} x2={x} y2={y} opacity={fade(length)} />;
           })}
         </svg>
-        <Tip label={orthographic ? "Perspective" : "Orthographic"} shortcut="5" side="left">
-          <button
-            ref={centerRef}
-            type="button"
-            className="gizmo-center"
-            aria-label="Orthographic"
-            aria-pressed={orthographic}
-            onClick={(event) => {
-              session.focusPane(pane);
-              if (event.shiftKey) session.viewFree();
-              else session.toggleOrthographic();
-            }}
-          />
-        </Tip>
+        <button
+          ref={centerRef}
+          type="button"
+          className="gizmo-center"
+          aria-label="Orthographic"
+          aria-pressed={orthographic}
+          onClick={(event) => {
+            session.focusPane(pane);
+            if (event.shiftKey) session.viewFree();
+            else session.toggleOrthographic();
+          }}
+        />
         {SIDES.map((option) => {
           const axis = axes.get(option);
           const length = axis ? Math.hypot(axis.x, axis.y) : 0;
@@ -120,7 +117,6 @@ export function ViewGizmo({ session, pane, count }: { session: AssetSession; pan
               layer={10 + Math.round((axis?.depth ?? 0) * 4)}
               opacity={round(fade(length), 100)}
               hidden={length < HIDDEN_BELOW}
-              shortcuts={shortcuts[option]}
               session={session}
               pane={pane}
               center={centerRef}
@@ -166,7 +162,6 @@ const GizmoAxis = memo(function GizmoAxis({
   layer,
   opacity,
   hidden,
-  shortcuts,
   session,
   pane,
   center,
@@ -177,28 +172,25 @@ const GizmoAxis = memo(function GizmoAxis({
   layer: number;
   opacity: number;
   hidden: boolean;
-  shortcuts: readonly string[];
   session: AssetSession;
   pane: number;
   center: RefObject<HTMLButtonElement | null>;
 }) {
   const letter = AXIS_LETTERS[side];
   return (
-    <Tip label={SIDE_NAMES[side]} shortcut={shortcuts} side="left">
-      <button
-        type="button"
-        className={letter ? "gizmo-axis is-positive" : "gizmo-axis"}
-        style={{ left: x, top: y, opacity, zIndex: layer, visibility: hidden ? "hidden" : undefined }}
-        aria-label={SIDE_NAMES[side]}
-        onClick={(event) => {
-          session.focusPane(pane);
-          session.viewFrom(side);
-          if (event.detail === 0) center.current?.focus();
-        }}
-      >
-        {letter ? <span aria-hidden="true">{letter}</span> : null}
-      </button>
-    </Tip>
+    <button
+      type="button"
+      className={letter ? "gizmo-axis is-positive" : "gizmo-axis"}
+      style={{ left: x, top: y, opacity, zIndex: layer, visibility: hidden ? "hidden" : undefined }}
+      aria-label={SIDE_NAMES[side]}
+      onClick={(event) => {
+        session.focusPane(pane);
+        session.viewFrom(side);
+        if (event.detail === 0) center.current?.focus();
+      }}
+    >
+      {letter ? <span aria-hidden="true">{letter}</span> : null}
+    </button>
   );
 });
 
