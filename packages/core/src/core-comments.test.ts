@@ -198,6 +198,40 @@ describe("comment.create", () => {
   });
 });
 
+describe("ghosts", () => {
+  it("stores the ghost frames of a comment's screenshot, sorted, replaced or cleared with a new screenshot", async () => {
+    const test = await setup();
+    const { assetId } = test;
+    const withGhosts = await create(test, { ...pinComment(assetId), ghosts: { before: [31, 28, 31], after: [37] } });
+    await create(test, { ...looseComment(assetId), ghosts: { before: [1], after: [] } });
+    await create(test, { ...pinComment(assetId), ghosts: { before: [], after: [] } });
+    const ghostsOf = async () => (await savedReview(test)).comments.map((comment) => comment.ghosts);
+    expect(await ghostsOf()).toEqual([{ before: [28, 31], after: [37] }, undefined, undefined]);
+    const { prompt } = await test.window.client.execute("round.copy", { assetId });
+    expect(prompt).toContain("Ghosts in the screenshot, the clip's poses at other frames: teal frames 28, 31 before");
+    const data = roundDataSchema.parse(await readJson(test.platform, `${HERO_REVIEW}/rounds/round-1/round.json`));
+    expect(data.comments.map((comment) => comment.ghosts)).toEqual([
+      { before: [28, 31], after: [37] },
+      undefined,
+      undefined,
+    ]);
+
+    await test.core.client.execute("comment.reopen", { assetId, commentId: withGhosts, text: "Again." });
+    await test.core.client.execute("comment.update", { assetId, commentId: withGhosts, text: "Still again." });
+    expect((await ghostsOf())[0]).toEqual({ before: [28, 31], after: [37] });
+    const { version } = test;
+    const update = { assetId, commentId: withGhosts, version, time: { kind: "none" as const }, context: pinContext };
+    await test.core.client.execute("comment.update", {
+      ...update,
+      screenshot: png,
+      ghosts: { before: [], after: [3] },
+    });
+    expect((await ghostsOf())[0]).toEqual({ before: [], after: [3] });
+    await test.core.client.execute("comment.update", { ...update, screenshot: png });
+    expect((await ghostsOf())[0]).toBeUndefined();
+  });
+});
+
 describe("comment.update", () => {
   it("changes the given fields and keeps the rest", async () => {
     const test = await setup();

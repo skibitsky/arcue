@@ -12,6 +12,8 @@ export interface Palette {
   feedbackRing: string;
   alert: string;
   change: string;
+  ghostBefore: string;
+  ghostAfter: string;
   viewportGlow: string;
   viewportEdge: string;
   surfaceDesk: string;
@@ -31,6 +33,8 @@ export const DEFAULT_PALETTE: Palette = {
   feedbackRing: "rgba(221, 101, 61, 0.35)",
   alert: "#ebb773",
   change: "#7fa7d9",
+  ghostBefore: "#74b8ab",
+  ghostAfter: "#b99be3",
   viewportGlow: "#2d2b28",
   viewportEdge: "#1a1917",
   surfaceDesk: "#121110",
@@ -50,6 +54,8 @@ const TOKENS: Record<keyof Palette, string> = {
   feedbackRing: "--feedback-ring",
   alert: "--alert",
   change: "--change",
+  ghostBefore: "--ghost-before",
+  ghostAfter: "--ghost-after",
   viewportGlow: "--viewport-glow",
   viewportEdge: "--viewport-edge",
   surfaceDesk: "--surface-desk",
@@ -68,6 +74,8 @@ export const TOKEN_DEFAULTS: Readonly<Record<string, string>> = {
   "--weight-bold": "700",
   "--text-xs": "11.5px",
   "--font-sans": '"Figtree Variable", "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+  "--font-mono": '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+  "--weight-medium": "500",
   "--shadow-tooltip": "0 6px 18px rgba(0, 0, 0, 0.45)",
   "--duration-fast": "0.15s",
   "--duration-slow": "0.32s",

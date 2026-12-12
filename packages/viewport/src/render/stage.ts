@@ -50,7 +50,13 @@ export function extentOf(bounds: Bounds): StageExtent {
 }
 
 export function createRenderer(canvas: HTMLCanvasElement): WebGLRenderer {
-  const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
+  const renderer = new WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: true,
+    stencil: true,
+    powerPreference: "high-performance",
+  });
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = AgXToneMapping;
   renderer.toneMappingExposure = LIGHT.exposure;

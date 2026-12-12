@@ -1,6 +1,7 @@
 import type { WebGLRenderer } from "three";
 import type { ViewSide } from "./math/view-side";
 import { BrushCursor } from "./overlay/brush";
+import { GhostLabelLayer } from "./overlay/ghost-labels";
 import { PinLayer } from "./overlay/pins";
 import type { PaneRect } from "./pane-tree";
 import type { ResolvedAnchor } from "./render/anchor-points";
@@ -39,6 +40,7 @@ export class Pane {
   readonly rig: CameraRig;
   readonly idPass: IdPass;
   readonly pins: PinLayer;
+  readonly ghostLabels: GhostLabelLayer;
   readonly brush: BrushCursor;
   /** Holds the host's own controls for the pane, above its pins. */
   readonly host: HTMLDivElement;
@@ -87,6 +89,7 @@ export class Pane {
     this.rig = new CameraRig(this.surface, callbacks.onCameraChange);
     this.idPass = new IdPass(renderer);
     this.pins = new PinLayer(overlay, callbacks.onPinClick, callbacks.onPinHover);
+    this.ghostLabels = new GhostLabelLayer(overlay);
     this.brush = new BrushCursor(overlay);
   }
 
@@ -145,6 +148,7 @@ export class Pane {
     this.rig.dispose();
     this.idPass.dispose();
     this.pins.dispose();
+    this.ghostLabels.dispose();
     this.brush.dispose();
     this.element.remove();
   }

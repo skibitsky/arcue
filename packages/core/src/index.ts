@@ -14,6 +14,7 @@ export type {
   Platform,
   Unlock,
 } from "./platform";
+export { ghostFramesText } from "./prompt";
 export type { CallContext, CallerKind, CommandRegistry } from "./registry";
 export { locateComposition } from "./review-store";
 export type { ServeOptions } from "./serve";

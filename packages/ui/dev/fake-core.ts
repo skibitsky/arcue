@@ -775,6 +775,7 @@ export class FakeCoreClient implements CoreClient {
     "view.frame": () => {},
     "view.setDisplayMode": () => {},
     "view.setSkeleton": () => {},
+    "view.setGhosts": () => {},
     "view.setPartVisible": () => {},
     "view.isolatePart": () => {},
     "view.setLod": () => {},

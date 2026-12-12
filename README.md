@@ -32,6 +32,7 @@ Arcue is in early development. It opens FBX and Blender files.
 - **The whole hierarchy.** See every part and file in the outline. Hide, isolate, or drag a prop onto a bone.
 - **LODs, collision and sockets.** Switch LODs with their triangle counts. `UCX_` collision meshes start hidden, and `SOCKET_` parts are recognized.
 - **Animation.** Clips, shape keys, 0.25× to 2× speed, frame stepping and looping ranges.
+- **Ghosts.** See the poses before and after the frame, or across a clip, as see-through shapes behind the model. Comment screenshots keep them.
 - **FBX and Blender files.** Open `.blend` files directly, with no export step.
 - **Live reload.** Every export shows up on its own, and reviews follow renamed files, even through Unity GUIDs.
 - **Warnings your agent can fix.** Copy missing textures and import problems as a prompt in one click.
@@ -102,7 +103,6 @@ The [desktop app](INSTALL.md#desktop-app) puts the `arcue` command on your PATH,
 
 - glTF and GLB files, then OBJ and USD.
 - Feedback that arrives in your Codex session, without copy and paste.
-- Onion skinning for animation.
 - Lighting presets and custom environments.
 - A pose tool: rotate a bone to show the pose you want.
 - Blender, Unity and Tripo integrations.

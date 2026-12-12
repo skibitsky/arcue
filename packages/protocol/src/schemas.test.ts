@@ -29,7 +29,7 @@ import type { ReviewFile } from "./review";
 import { REVIEW_FORMAT, reviewFileSchema, reviewFormat } from "./review";
 import { roundDataSchema } from "./round";
 import { settingsSchema } from "./settings";
-import { type PaneSplit, type PaneTree, paneLeaves, viewStateSchema } from "./view-state";
+import { DEFAULT_GHOSTS, MAX_GHOSTS, type PaneSplit, type PaneTree, paneLeaves, viewStateSchema } from "./view-state";
 
 const specRoundExample = {
   round: 4,
@@ -299,6 +299,16 @@ describe("reviewFileSchema", () => {
     expect(reviewFileSchema.parse(valid)).toEqual(valid);
   });
 
+  it("keeps a comment's ghost frames and refuses frames that are no frame numbers", () => {
+    const valid = review();
+    const [first, ...rest] = valid.comments;
+    if (!first) throw new Error("No comment.");
+    const withGhosts = { ...valid, comments: [{ ...first, ghosts: { before: [3, 6], after: [] } }, ...rest] };
+    expect(reviewFileSchema.parse(withGhosts)).toEqual(withGhosts);
+    const negative = { ...valid, comments: [{ ...first, ghosts: { before: [-1], after: [] } }, ...rest] };
+    expect(reviewFileSchema.safeParse(negative).success).toBe(false);
+  });
+
   it("rejects other schema versions", () => {
     expect(reviewFileSchema.safeParse({ ...review(), schemaVersion: 2 }).success).toBe(false);
   });
@@ -462,6 +472,15 @@ describe("viewStateSchema", () => {
   it("gives a view state saved before parts existed the default parts view", () => {
     const saved = { camera, clip: null, frame: 0, range: null, display: { mode: "lit", skeleton: false } };
     expect(viewStateSchema.parse(saved).parts).toEqual({ hidden: [], shown: [], isolated: null, lod: 0 });
+  });
+
+  it("keeps the ghosts' settings, and leaves ghosts off for settings that do not parse", () => {
+    const saved = { camera, clip: null, frame: 0, range: null, display: { mode: "lit", skeleton: false } };
+    expect(viewStateSchema.parse(saved).ghosts).toBeUndefined();
+    const ghosts = { ...DEFAULT_GHOSTS, shown: true, mode: "across" as const, poses: 7 };
+    expect(viewStateSchema.parse({ ...saved, ghosts }).ghosts).toEqual(ghosts);
+    expect(viewStateSchema.parse({ ...saved, ghosts: { ...ghosts, before: MAX_GHOSTS + 1 } }).ghosts).toBeUndefined();
+    expect(viewStateSchema.parse({ ...saved, ghosts: { ...ghosts, mode: "trail" } }).ghosts).toBeUndefined();
   });
 
   it("keeps the outline closed in a view state saved before the outline existed", () => {

@@ -1,5 +1,5 @@
 import type { QueryInput, QueryName, QueryOutput } from "@arcue/protocol";
-import { ArcueError, commands } from "@arcue/protocol";
+import { ArcueError, commands, DEFAULT_GHOSTS } from "@arcue/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { FakeCoreClient } from "../../dev/fake-core";
 import { STONE_RESONATOR_PATH } from "../../dev/sample-data";
@@ -58,6 +58,25 @@ describe("view commands", () => {
     const shot = await client.execute("view.screenshot", { assetId: session.assetId, drawComments: true });
     expect(shot.png).toBeInstanceOf(Uint8Array);
     expect(viewport.screenshots.at(-1)?.overlays?.every((overlay) => overlay.number === null)).toBe(true);
+  });
+
+  it("shows ghosts and draws them in screenshots, naming their frames", async () => {
+    const { client, session, viewport } = await openStone();
+    const { assetId } = session;
+    await client.execute("view.setGhosts", { assetId, shown: true, before: 3 });
+    expect(viewport.ghosts).toEqual({ ...DEFAULT_GHOSTS, shown: true, before: 3 });
+    expect(session.viewState()?.ghosts).toEqual(viewport.ghosts);
+    await client.execute("view.setGhosts", { assetId, mode: "across" });
+    expect(viewport.ghosts).toMatchObject({ shown: true, mode: "across", before: 3 });
+
+    viewport.stillGhosts = { before: [28, 31], after: [] };
+    const shot = await client.execute("view.screenshot", { assetId, ghosts: { mode: "around" } });
+    expect(shot.ghosts).toEqual({ before: [28, 31], after: [] });
+    expect(viewport.screenshots.at(-1)?.ghosts).toEqual({ mode: "around" });
+    viewport.stillGhosts = { before: [], after: [] };
+    const plain = await client.execute("view.screenshot", { assetId, ghosts: null });
+    expect(plain.ghosts).toBeUndefined();
+    expect(viewport.screenshots.at(-1)?.ghosts).toBeNull();
   });
 
   it("refuses a screenshot until the 3D view shows the asset's scene", async () => {
@@ -232,6 +251,22 @@ describe("comments", () => {
     expect(session.state.get().box).toBeNull();
     expect(session.state.get().added).toBe(added);
     expect(viewport.screenshots.at(-1)?.overlays?.[0]?.number).toBeNull();
+  });
+
+  it("sends the frames of the ghosts in a comment's screenshot, and none when it shows none", async () => {
+    const { client, session, viewport } = await openStone();
+    const comment = async (text: string) => {
+      viewport.emit("pinPlaced", { anchor: POINT });
+      session.setBoxText(text);
+      await session.submitBox();
+      await flush();
+      return client.calls.filter((call) => call.name === "comment.create").at(-1)?.input;
+    };
+    viewport.stillGhosts = { before: [28, 31], after: [37] };
+    expect(await comment("Arm swings too far.")).toMatchObject({ ghosts: { before: [28, 31], after: [37] } });
+    expect(viewport.screenshots.at(-1)).not.toHaveProperty("ghosts");
+    viewport.stillGhosts = { before: [], after: [] };
+    expect(await comment("Spike too short.")).not.toHaveProperty("ghosts");
   });
 
   it("refuses to drop unsaved text: a new click shakes the box instead", async () => {
@@ -496,6 +531,21 @@ describe("view state and settings", () => {
     await flush();
     expect(reopened.state.get().note).toBe("The whole walk feels slow");
     expect(reopened.viewState()).not.toHaveProperty("box");
+  });
+
+  it("keeps the ghosts' settings with the tab's view, and leaves them out while they are the defaults", async () => {
+    const { client, store, session } = await openStone();
+    expect(session.viewState()).not.toHaveProperty("ghosts");
+    session.setGhosts({ shown: true, mode: "across", poses: 7 });
+    const released = store.releaseAsset(session.assetId);
+    await client.execute("view.reportState", { assetId: session.assetId, state: released ?? fail() });
+    store.showAsset({ assetId: session.assetId });
+    const reopened = store.session(session.assetId) ?? fail();
+    const viewport = new TestViewport();
+    reopened.attachViewport(viewport);
+    await flush();
+    expect(reopened.state.get().ghosts).toEqual({ ...DEFAULT_GHOSTS, shown: true, mode: "across", poses: 7 });
+    expect(viewport.ghosts).toEqual(reopened.state.get().ghosts);
   });
 
   it("drops a saved edit box whose draft is gone when the tab opens again", async () => {

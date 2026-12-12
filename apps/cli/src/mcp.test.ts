@@ -1112,6 +1112,24 @@ describe("arcue mcp", () => {
       expect(texts(without)).toEqual(["A frame needs a clip."]);
     });
 
+    it("draws ghosts as asked and names their frames", async () => {
+      const core = await serve({ "view.screenshot": () => ({ png, ghosts: { before: [16, 19], after: [25] } }) });
+      const client = await connect();
+
+      const result = await call(client, "screenshot", { path: model, ghosts: "around" });
+      await call(client, "screenshot", { path: model, ghosts: "none" });
+      await call(client, "screenshot", { path: model });
+
+      expect(texts(result)).toEqual([
+        "Ghosts, the clip's poses at other frames: teal frames 16, 19 before, lilac frame 25 after.\nHero.fbx as on screen:",
+      ]);
+      expect(requestsNamed(core, "view.screenshot").map((input) => (input as { ghosts?: unknown }).ghosts)).toEqual([
+        { mode: "around" },
+        null,
+        undefined,
+      ]);
+    });
+
     it("says when it renders the version loaded before because the changed file failed to load", async () => {
       await serve({
         "asset.list": () => ({ assets: [{ ...heroAsset(), status: "failed", error: "Bad file." }] }),

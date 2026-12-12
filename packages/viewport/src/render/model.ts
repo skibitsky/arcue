@@ -12,6 +12,7 @@ import {
   Matrix4,
   MeshDepthMaterial,
   Object3D,
+  ReplaceStencilOp,
   SkinnedMesh,
   Mesh as ThreeMesh,
   Skeleton as ThreeSkeleton,
@@ -94,26 +95,9 @@ export class Model {
     this.images = images;
     this.pose = createPose(scene);
     this.worlds = worldMatrices(scene.nodes, this.pose);
-    const jointNodes = new Set(scene.skeletons.flatMap((skeleton) => skeleton.joints));
-    this.objects = scene.nodes.map((node, index) => {
-      const object = node.kind === "bone" || jointNodes.has(index) ? new Bone() : new Object3D();
-      object.name = node.name;
-      return object;
-    });
-    scene.nodes.forEach((node, index) => {
-      const object = this.objects[index];
-      if (!object) return;
-      const parent = node.parent >= 0 ? this.objects[node.parent] : this.root;
-      (parent ?? this.root).add(object);
-    });
+    const { objects, skeletons } = buildHierarchy(scene, this.root);
+    this.objects = objects;
     this.jointScratch = scene.skeletons.map((skeleton) => new Float64Array(skeleton.joints.length * 16));
-    const skeletons = scene.skeletons.map(
-      (skeleton) =>
-        new ThreeSkeleton(
-          skeleton.joints.map((node) => this.objects[node]).filter((object): object is Bone => object instanceof Bone),
-          skeleton.joints.map((_, joint) => new Matrix4().fromArray(skeleton.inverseBindMatrices, joint * 16)),
-        ),
-    );
     this.skinMatrices = scene.meshes.map(() => null);
     scene.nodes.forEach((node, nodeIndex) => {
       if (node.mesh === null) return;
@@ -177,6 +161,7 @@ export class Model {
     )
       ? lit.map((material) => idMaterial(index, material.side, material))
       : null;
+    for (const material of [...lit, clay, wireFill]) markModelStencil(material);
     const drawing = [...lit, clay, wireFill, wireLines, pickSolid, ...(pickGroups ?? [])];
     for (const material of drawing) this.materials.push(material);
     const morphs =
@@ -255,11 +240,7 @@ export class Model {
   applyPose(clip: Clip | null, seconds: number): void {
     poseAt(this.scene, clip, seconds, this.pose);
     worldMatrices(this.scene.nodes, this.pose, this.worlds);
-    this.objects.forEach((object, index) => {
-      object.position.fromArray(this.pose.translations, index * 3);
-      object.quaternion.fromArray(this.pose.rotations, index * 4);
-      object.scale.fromArray(this.pose.scales, index * 3);
-    });
+    poseObjects(this.objects, this.pose);
     const joints = this.scene.skeletons.map((skeleton, index) =>
       jointMatrices(skeleton, this.worlds, this.jointScratch[index]),
     );
@@ -324,6 +305,51 @@ export class Model {
     }
     for (const image of this.images) image?.close();
   }
+}
+
+/**
+ * An object for each scene node under `root`, bones for the nodes that bones or skins use, and a three.js skeleton for
+ * each of the scene's skeletons.
+ */
+export function buildHierarchy(scene: SceneDescription, root: Object3D) {
+  const jointNodes = new Set(scene.skeletons.flatMap((skeleton) => skeleton.joints));
+  const objects = scene.nodes.map((node, index) => {
+    const object = node.kind === "bone" || jointNodes.has(index) ? new Bone() : new Object3D();
+    object.name = node.name;
+    return object;
+  });
+  scene.nodes.forEach((node, index) => {
+    const object = objects[index];
+    if (!object) return;
+    const parent = node.parent >= 0 ? objects[node.parent] : root;
+    (parent ?? root).add(object);
+  });
+  const skeletons = scene.skeletons.map(
+    (skeleton) =>
+      new ThreeSkeleton(
+        skeleton.joints.map((node) => objects[node]).filter((object): object is Bone => object instanceof Bone),
+        skeleton.joints.map((_, joint) => new Matrix4().fromArray(skeleton.inverseBindMatrices, joint * 16)),
+      ),
+  );
+  return { objects, skeletons };
+}
+
+/** The stencil value the model's surfaces leave where they are drawn, which ghosts test against. */
+export const MODEL_STENCIL = 1;
+
+function markModelStencil(material: Material): void {
+  material.stencilWrite = true;
+  material.stencilRef = MODEL_STENCIL;
+  material.stencilZPass = ReplaceStencilOp;
+}
+
+/** Moves each node's object to its transform in the pose. */
+export function poseObjects(objects: readonly Object3D[], pose: Pose): void {
+  objects.forEach((object, index) => {
+    object.position.fromArray(pose.translations, index * 3);
+    object.quaternion.fromArray(pose.rotations, index * 4);
+    object.scale.fromArray(pose.scales, index * 3);
+  });
 }
 
 /**

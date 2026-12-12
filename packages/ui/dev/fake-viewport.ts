@@ -1,4 +1,12 @@
-import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
+import type {
+  ComputedContext,
+  DisplayMode,
+  GhostFrames,
+  PaneTree,
+  SplitAxis,
+  TimeSelection,
+  ViewLayout,
+} from "@arcue/protocol";
 import { MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type {
   CameraAnchor,
@@ -606,6 +614,12 @@ export class FakeViewport implements Viewport {
   }
 
   setPartView(): void {}
+
+  setGhosts(): void {}
+
+  ghostFrames(): GhostFrames {
+    return { before: [], after: [] };
+  }
 
   setTool(tool: ToolId): void {
     this.#tool = tool;

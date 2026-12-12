@@ -103,6 +103,7 @@ import {
   meshesOf,
   partsOf,
   resolveTime,
+  storedGhosts,
   storedPartView,
 } from "./scene-lookup";
 import { readScreenshot, UNSENT_SCREENSHOT_NAME } from "./screenshots";
@@ -1649,6 +1650,8 @@ export class ArcueCore {
       };
       const parts = storedPartView(scene, args.parts);
       if (parts) comment.parts = parts;
+      const ghosts = slot ? storedGhosts(args.ghosts) : undefined;
+      if (ghosts) comment.ghosts = ghosts;
       if (author) comment.author = author;
       const next: ReviewFile = { ...review, comments: [...review.comments, comment], queue: [...review.queue, id] };
       return {
@@ -1695,6 +1698,11 @@ export class ArcueCore {
       const slot = args.screenshot ? await this.#screenshotSlot(asset, comment.id) : null;
       const screenshot = args.screenshot === undefined ? comment.context.screenshot : (slot?.relative ?? null);
       updated.context = { ...(args.context ?? comment.context), screenshot };
+      if (args.screenshot !== undefined) {
+        const ghosts = slot ? storedGhosts(args.ghosts ?? undefined) : undefined;
+        if (ghosts) updated.ghosts = ghosts;
+        else delete updated.ghosts;
+      }
       const next = replaceComment(review, updated);
       return {
         next,

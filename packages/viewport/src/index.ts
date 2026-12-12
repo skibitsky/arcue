@@ -1,6 +1,8 @@
 import { ThreeViewport } from "./three-viewport";
 import type { CreateViewport } from "./viewport";
 
+export type { GhostFrame, GhostFrameInput } from "./math/ghost-frames";
+export { ghostFrames, ghostFramesBySide, ghostStep } from "./math/ghost-frames";
 export type { SideAxis, ViewSide } from "./math/view-side";
 export { angledCamera, cameraSide, oppositeCamera, sideAxes, sideCamera, toggleProjection } from "./math/view-side";
 export type { PaneArrangement, PaneJunction, PaneLine, PaneRect } from "./pane-tree";
@@ -24,6 +26,7 @@ export type {
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
+  ScreenshotGhosts,
   ScreenshotOptions,
   ToolId,
   VersionDiff,

@@ -1,4 +1,14 @@
-import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
+import type {
+  ComputedContext,
+  DisplayMode,
+  GhostFrames,
+  GhostSettings,
+  GhostView,
+  PaneTree,
+  SplitAxis,
+  TimeSelection,
+  ViewLayout,
+} from "@arcue/protocol";
 import type {
   CameraAnchor,
   PartView,
@@ -48,7 +58,15 @@ export interface ScreenshotOptions {
   time?: TimeSelection;
   /** Comments to draw. Pins are drawn without numbers, so a saved image stays right when the queue is renumbered. */
   overlays?: readonly CommentOverlay[];
+  /**
+   * Ghosts to draw around the screenshot's frame, by default the view's own when it shows them. Settings given here
+   * draw ghosts over the view's settings; null draws none. A screenshot shows ghosts also while the clip plays.
+   */
+  ghosts?: Partial<GhostSettings> | null;
 }
+
+/** What decides a screenshot's ghosts. */
+export type ScreenshotGhosts = Pick<ScreenshotOptions, "time" | "ghosts">;
 
 export interface ViewportEvents {
   /** A click on the model with the Comment tool. */
@@ -156,6 +174,13 @@ export interface Viewport {
   setPlaybackRange(range: PlaybackRange | null): void;
   setDisplayMode(mode: DisplayMode): void;
   setSkeletonVisible(visible: boolean): void;
+  /**
+   * Draws the clip's poses at other frames as see-through shapes behind the model: teal before the frame on screen and
+   * lilac after it, around the frame, hidden while the clip plays, or across the playback range or the clip.
+   */
+  setGhosts(ghosts: GhostView): void;
+  /** The frames of the ghosts a screenshot with these options draws. */
+  ghostFrames(options: ScreenshotGhosts): GhostFrames;
   /**
    * Which parts to draw, LOD0 without collision helpers by default. Hidden parts are left out of picking, painting,
    * pins, framing, screenshots and `computeContext`. The view keeps it across `setScene`.

@@ -104,6 +104,23 @@ export const VIEWPORT_CSS = `
   background: ${cssVar("textMuted")};
   transition-delay: 0s;
 }
+.arcue-vp-ghost-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% -50%;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+  border-radius: ${cssToken("--radius-full")};
+  background: color-mix(in srgb, ${cssVar("surfaceDesk")} 72%, transparent);
+  font: ${cssToken("--weight-medium")} 10.5px / 15px ${cssToken("--font-mono")};
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1;
+}
+.arcue-vp-ghost-label[hidden] {
+  display: none;
+}
 .arcue-vp-pin {
   position: absolute;
   left: 0;
