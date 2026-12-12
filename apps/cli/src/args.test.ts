@@ -28,6 +28,7 @@ describe("parseArgs", () => {
       view: "review",
       move: true,
     });
+    expect(parseArgs(["open", "--compare", "Hero.fbx"])).toEqual({ command: "open", path: "Hero.fbx", compare: true });
     expect(parseArgs(["status", "--view=review"])).toEqual({ command: "status", view: "review" });
     expect(parseArgs(["mcp", "--view", "review"])).toEqual({ command: "mcp", view: "review" });
     expect(parseArgs(["mcp"])).toEqual({ command: "mcp" });

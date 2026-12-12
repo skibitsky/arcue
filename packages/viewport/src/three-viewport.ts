@@ -48,16 +48,18 @@ import type { Palette } from "./render/palette";
 import { colorBytes, readPalette } from "./render/palette";
 import { Projector } from "./render/projector";
 import { SkeletonOverlay } from "./render/skeleton-overlay";
-import { createRenderer, extentOf, Stage } from "./render/stage";
+import { createRenderer, extentOf, Stage, type StageExtent } from "./render/stage";
 import { cameraEye } from "./render/view-camera";
 import { renderScreenshot } from "./screenshot";
 import type {
   CommentOverlay,
+  Heatmap,
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
   ScreenshotOptions,
   ToolId,
+  VersionDiff,
   Viewport,
   ViewportEventName,
   ViewportEvents,
@@ -80,6 +82,15 @@ const LAYOUT_SIDES: Record<ViewLayout, (ViewSide | null)[]> = {
 const SPLIT_SIDES: readonly ViewSide[] = ["front", "right", "top", "back", "left", "bottom"];
 
 type Rgba = [number, number, number, number];
+
+/** The heatmap's steps, from the least moved to the farthest. */
+const HEAT_STEPS = 12;
+
+/** The heatmap from a vertex that barely moved to the farthest, and the tint of a mesh only one version has. */
+interface HeatStyles {
+  steps: Rgba[];
+  whole: Rgba;
+}
 
 interface TintStyles {
   draft: Rgba;
@@ -120,6 +131,7 @@ export class ThreeViewport implements Viewport {
   private readonly renderer;
   private readonly palette: Palette;
   private readonly tintStyles: TintStyles;
+  private readonly heatStyles: HeatStyles;
   private readonly stage: Stage;
   private panes: Pane[] = [];
   private tree: PaneTree<Pane>;
@@ -132,6 +144,17 @@ export class ThreeViewport implements Viewport {
 
   private model: Model | null = null;
   private skeleton: SkeletonOverlay | null = null;
+  /** The earlier version shown in the left pane while comparing. Hidden except while that pane draws. */
+  private compared: Model | null = null;
+  private comparedSkeleton: SkeletonOverlay | null = null;
+  private compareToken = 0;
+  private heatmap: (Heatmap & { maxDistance: number }) | null = null;
+  /** The shown model's heatmap tints, kept to put back under each repaint of its comment tints. */
+  private heatTints: { diff: VersionDiff; model: Model; tints: (Uint8Array | null)[] } | null = null;
+  /** The heatmap the compared model's tints show. */
+  private comparedHeat: VersionDiff | null = null;
+  /** The pane the pointer last went down or wheeled in, or the focused one after a camera command. */
+  private inputPane: Pane | null = null;
   /** Grows when ID pass reads in flight go stale: a new scene, part view, display mode or overlay anchors. */
   private readToken = 0;
   private loadToken = 0;
@@ -200,6 +223,7 @@ export class ThreeViewport implements Viewport {
 
     this.palette = readPalette(this.container);
     this.tintStyles = tintStyles(this.palette);
+    this.heatStyles = heatStyles(this.palette);
     this.renderer = createRenderer(this.canvas);
     this.stage = new Stage(this.renderer, this.palette);
     const first = this.createPane(null);
@@ -216,7 +240,15 @@ export class ThreeViewport implements Viewport {
     });
 
     this.listen(this.root, "pointerdown", (event) => this.onPointerDown(event), true);
-    this.listen(this.root, "wheel", (event) => this.focusPaneAt(event.target), true);
+    this.listen(
+      this.root,
+      "wheel",
+      (event) => {
+        this.inputPane = this.paneOf(event.target) ?? this.inputPane;
+        this.focusPaneAt(event.target);
+      },
+      true,
+    );
 
     const onContextLost = (event: Event) => this.onContextLost(event);
     const onContextRestored = () => this.onContextRestored();
@@ -244,8 +276,8 @@ export class ThreeViewport implements Viewport {
     detach.push(() => target.removeEventListener(type, listener, capture));
   }
 
-  private createPane(side: ViewSide | null): Pane {
-    const pane: Pane = new Pane(this.root, this.renderer, side, {
+  private createPane(side: ViewSide | null, earlier = false): Pane {
+    const pane: Pane = new Pane(this.root, this.renderer, side, earlier, {
       onCameraChange: () => this.requestRender(),
       onPinClick: (id) => {
         this.focusPane(this.panes.indexOf(pane));
@@ -258,9 +290,10 @@ export class ThreeViewport implements Viewport {
     this.listen(pane.surface, "pointercancel", () => this.cancelGesture(), false, pane.detach);
     this.listen(pane.surface, "pointerleave", () => this.onPointerLeave(pane), false, pane.detach);
     pane.brush.setRadius(this.brushRadius);
-    pane.pins.sync(this.overlays.map((entry) => entry.overlay));
+    pane.pins.sync(pane.earlier ? [] : this.overlays.map((entry) => entry.overlay));
     pane.pins.setHovered(this.hoveredOverlay);
-    if (this.model) pane.rig.setModelSize(extentOf(this.model.scene.bounds).size);
+    const extent = this.extent();
+    if (extent) pane.rig.setModelSize(extent.size);
     return pane;
   }
 
@@ -287,6 +320,7 @@ export class ThreeViewport implements Viewport {
 
   focusPane(index: number): void {
     if (this.gesture || index === this.focused || index < 0 || index >= this.panes.length) return;
+    if (this.panes[index]?.earlier) return;
     this.focused = index;
     this.markFocus();
     this.emitter.emit("focusChange", { pane: index });
@@ -301,7 +335,9 @@ export class ThreeViewport implements Viewport {
   }
 
   setLayout(layout: ViewLayout): void {
-    if (this.disposed || layoutOf(this.tree) === layout) return;
+    if (this.disposed) return;
+    this.endCompare();
+    if (layoutOf(this.tree) === layout) return;
     const kept = this.focusedPane;
     const base = kept.rig.destination();
     const second: ViewSide = cameraSide(base) === "front" ? "right" : "front";
@@ -321,8 +357,9 @@ export class ThreeViewport implements Viewport {
 
   setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }): void {
     if (this.disposed) return;
-    const cameras = paneLeaves(panes).slice(0, MAX_PANES);
-    if (cameras.length < paneLeaves(panes).length) return;
+    const cameras = paneLeaves(panes);
+    if (cameras.length > MAX_PANES) return;
+    this.endCompare();
     const fresh = new Set<Pane>();
     const tree = mapPanes(panes, (_camera, index) => {
       const existing = this.panes[index];
@@ -343,7 +380,7 @@ export class ThreeViewport implements Viewport {
 
   splitPane(split: SplitAxis, index = this.focused): boolean {
     const target = this.panes[index];
-    if (this.disposed || !target || this.panes.length >= MAX_PANES) return false;
+    if (this.disposed || !target || this.comparing || this.panes.length >= MAX_PANES) return false;
     const length = split === "columns" ? target.rect.width : target.rect.height;
     if (this.sized && length < 2 * MIN_PANE) return false;
     const base = target.rig.destination();
@@ -359,6 +396,11 @@ export class ThreeViewport implements Viewport {
 
   closePane(index = this.focused): boolean {
     if (this.disposed) return false;
+    if (this.comparing) {
+      if (!this.panes[index]) return false;
+      this.endCompare();
+      return true;
+    }
     const removed = removePaneAt(this.tree, index);
     if (!removed) return false;
     this.replaceTree(removed.tree, new Set());
@@ -393,6 +435,7 @@ export class ThreeViewport implements Viewport {
     }
     this.tree = tree;
     this.panes = panes;
+    if (this.inputPane && !panes.includes(this.inputPane)) this.inputPane = null;
     this.focused = -1;
     this.layoutPanes();
   }
@@ -433,7 +476,129 @@ export class ThreeViewport implements Viewport {
 
   getLayout(): PaneLayout {
     const panes = mapPanes(this.tree, (pane) => pane.rig.destination());
-    return { panes, cameras: paneLeaves(panes), focused: this.focused };
+    const compared = this.panes.findIndex((pane) => pane.earlier);
+    return { panes, cameras: paneLeaves(panes), focused: this.focused, compared: compared < 0 ? null : compared };
+  }
+
+  private get comparing(): boolean {
+    return this.panes.some((pane) => pane.earlier);
+  }
+
+  async setCompare(scene: SceneDescription | null): Promise<void> {
+    if (this.disposed) return;
+    if (!scene) {
+      this.endCompare();
+      return;
+    }
+    const token = ++this.compareToken;
+    const model = await Model.build(scene, this.palette, this.renderer.capabilities.getMaxAnisotropy());
+    if (token !== this.compareToken || this.disposed) {
+      model.dispose();
+      return;
+    }
+    this.replaceCompared(model);
+    if (!this.comparing) {
+      const kept = this.focusedPane;
+      const earlier = this.createPane(null, true);
+      earlier.rig.setAnchor(kept.rig.getAnchor(), false);
+      kept.side = null;
+      this.replaceTree({ split: "columns", share: 0.5, first: earlier, second: kept }, new Set([earlier]));
+      this.finishLayout(1);
+    } else {
+      this.renderNow();
+    }
+    if (this.playing) this.requestRender();
+  }
+
+  setHeatmap(heatmap: Heatmap | null): void {
+    const current = this.heatmap;
+    const same =
+      heatmap?.diff === current?.diff && heatmap?.older === current?.older && heatmap?.newer === current?.newer;
+    if (this.disposed || same) return;
+    const maxDistance = heatmap?.diff.meshes.reduce((farthest, mesh) => Math.max(farthest, mesh.maxDistance), 0) ?? 0;
+    this.heatmap = heatmap ? { ...heatmap, maxDistance } : null;
+    this.heatTints = null;
+    this.tintDirty = true;
+    this.requestRender();
+  }
+
+  /** The heatmap while the view shows the versions it measured. */
+  private shownHeat(): (Heatmap & { maxDistance: number }) | null {
+    const heatmap = this.heatmap;
+    if (!heatmap || this.model?.scene !== heatmap.newer || this.compared?.scene !== heatmap.older) return null;
+    return heatmap;
+  }
+
+  /** Puts the shown version alone again, in the pane that showed it. */
+  private endCompare(): void {
+    this.compareToken++;
+    this.replaceCompared(null);
+    const index = this.panes.findIndex((pane) => pane.earlier);
+    if (index < 0) return;
+    const removed = removePaneAt(this.tree, index);
+    if (!removed) return;
+    this.replaceTree(removed.tree, new Set());
+    this.finishLayout(removed.beside);
+  }
+
+  private replaceCompared(model: Model | null): void {
+    this.compared?.dispose();
+    this.comparedSkeleton?.dispose();
+    this.compared = model;
+    this.comparedSkeleton = null;
+    this.comparedHeat = null;
+    this.poseDirty = true;
+    this.tintDirty = true;
+    if (model) {
+      model.root.visible = false;
+      this.stage.scene.add(model.root);
+      model.setDisplayMode(this.displayMode);
+      model.setVisibleMeshes(visibleMeshes(model.scene.parts, this.partView));
+      this.comparedSkeleton = new SkeletonOverlay(model.scene, this.palette.text);
+      this.comparedSkeleton.object.visible = false;
+      this.stage.scene.add(this.comparedSkeleton.object);
+    }
+    this.fitStage();
+  }
+
+  /**
+   * Keeps the panes of a comparison on one camera: the pane whose camera moved since they last matched leads; when both
+   * did, the one under a gesture, then the one last pressed or wheeled in.
+   */
+  private linkCameras(): void {
+    if (!this.comparing) return;
+    const moved = this.panes.filter((pane) => pane.rig.revision !== pane.linkedRevision);
+    if (moved.length > 0) {
+      const leader =
+        moved.length === 1
+          ? moved[0]
+          : (moved.find((pane) => pane === this.gesture?.pane) ??
+            moved.find((pane) => pane === this.inputPane) ??
+            this.focusedPane);
+      const anchor = leader?.rig.getAnchor();
+      if (anchor) for (const pane of this.panes) if (pane !== leader) pane.rig.setAnchor(anchor, false);
+    }
+    for (const pane of this.panes) pane.linkedRevision = pane.rig.revision;
+  }
+
+  /** The room the shown model takes, and the compared one too while comparing. */
+  private extent(): StageExtent | null {
+    const shown = this.model?.scene.bounds;
+    const compared = this.compared?.scene.bounds;
+    if (!shown || !compared) return shown ? extentOf(shown) : compared ? extentOf(compared) : null;
+    const [a, b] = [shown.min, compared.min];
+    const [c, d] = [shown.max, compared.max];
+    return extentOf({
+      min: [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2])],
+      max: [Math.max(c[0], d[0]), Math.max(c[1], d[1]), Math.max(c[2], d[2])],
+    });
+  }
+
+  private fitStage(): void {
+    const extent = this.extent();
+    if (!extent) return;
+    this.stage.fit(extent);
+    for (const pane of this.panes) pane.rig.setModelSize(extent.size);
   }
 
   paneSize(): { width: number; height: number } {
@@ -468,10 +633,9 @@ export class ThreeViewport implements Viewport {
     this.range = kept ? clampRange(this.range, kept.duration) : null;
     this.playing = (awaited ? awaited.playing : this.playing) && playable(kept);
     this.replaceModel(model);
-    const extent = extentOf(scene.bounds);
-    this.stage.fit(extent);
-    for (const pane of this.panes) pane.rig.setModelSize(extent.size);
+    this.fitStage();
     if (first) {
+      const extent = extentOf(scene.bounds);
       const radius = Math.hypot(...scene.bounds.max.map((max, axis) => max - (scene.bounds.min[axis] ?? 0))) / 2;
       const center: Vec3 = [extent.center.x, extent.center.y, extent.center.z];
       const free = this.panes.find((pane) => pane.side === null) ?? this.focusedPane;
@@ -492,6 +656,7 @@ export class ThreeViewport implements Viewport {
     this.skeleton?.dispose();
     this.model = model;
     this.skeleton = null;
+    this.heatTints = null;
     this.readToken++;
     this.poseDirty = true;
     this.invalidatePanes();
@@ -610,6 +775,7 @@ export class ThreeViewport implements Viewport {
     if (this.disposed || mode === this.displayMode) return;
     this.displayMode = mode;
     this.model?.setDisplayMode(mode);
+    this.compared?.setDisplayMode(mode);
     this.readToken++;
     this.invalidatePanes();
     this.requestRender();
@@ -626,6 +792,8 @@ export class ThreeViewport implements Viewport {
   setPartView(view: PartView): void {
     if (this.disposed) return;
     this.partView = { ...view, hidden: [...view.hidden], shown: [...view.shown] };
+    this.compared?.setVisibleMeshes(visibleMeshes(this.compared.scene.parts, this.partView));
+    if (this.compared) this.requestRender();
     const model = this.model;
     if (!model) return;
     this.cancelGesture();
@@ -660,6 +828,7 @@ export class ThreeViewport implements Viewport {
 
   setCamera(camera: CameraAnchor, options?: { animate?: boolean }): void {
     if (this.disposed) return;
+    this.inputPane = this.focusedPane;
     this.focusedPane.rig.setAnchor(camera, this.active && (options?.animate ?? false));
     this.requestRender();
   }
@@ -672,6 +841,7 @@ export class ThreeViewport implements Viewport {
     const extent = extentOf(model.scene.bounds);
     const resolved = target ? resolveAnchor(model, target) : null;
     const rig = this.focusedPane.rig;
+    this.inputPane = this.focusedPane;
     if (resolved?.kind === "surface") {
       const point = anchorPoint(resolved);
       rig.frameSphere([point.x, point.y, point.z], Math.max(extent.size * 0.08, 0.01), animate);
@@ -767,7 +937,7 @@ export class ThreeViewport implements Viewport {
   /** A hovered pin that goes away sends no pointerleave, so it stops being hovered here. */
   private syncPins(): void {
     const overlays = this.overlays.map((entry) => entry.overlay);
-    for (const pane of this.panes) pane.pins.sync(overlays);
+    for (const pane of this.panes) pane.pins.sync(pane.earlier ? [] : overlays);
     const hovered = this.hoveredOverlay;
     if (hovered !== null && !this.overlays.some((entry) => entry.overlay.id === hovered)) this.setHoveredOverlay(null);
   }
@@ -884,7 +1054,7 @@ export class ThreeViewport implements Viewport {
         modelSize: model ? extentOf(model.scene.bounds).size : 1,
         setPose: (clip, seconds) => {
           model?.applyPose(clip, seconds);
-          if (model) this.skeleton?.update(model.worlds);
+          if (model && this.skeletonVisible) this.skeleton?.update(model.worlds);
         },
         pose: time,
         overlays: model ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
@@ -940,6 +1110,13 @@ export class ThreeViewport implements Viewport {
     this.poseDirty = false;
     for (const pane of this.panes) pane.touch();
     this.model?.applyPose(this.clip, this.shownTime());
+    const compared = this.compared;
+    if (compared) {
+      const name = this.clip?.name;
+      const clip =
+        name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
+      compared.applyPose(clip, clip ? clampToClip(this.shownTime(), clip) : 0);
+    }
   }
 
   /**
@@ -951,7 +1128,11 @@ export class ThreeViewport implements Viewport {
     this.ensurePose();
     if (this.stroke?.hasPending) this.processStroke();
     if (this.tintDirty) this.updateTint();
-    if (this.model) this.skeleton?.update(this.model.worlds);
+    if (this.skeletonVisible) {
+      if (this.model) this.skeleton?.update(this.model.worlds);
+      if (this.compared) this.comparedSkeleton?.update(this.compared.worlds);
+    }
+    this.linkCameras();
     const split = this.panes.length > 1;
     const shadows = this.renderer.shadowMap;
     try {
@@ -963,11 +1144,13 @@ export class ThreeViewport implements Viewport {
           this.renderer.setViewport(x, this.height - y - height, width, height);
           this.renderer.setScissor(x, this.height - y - height, width, height);
           this.renderer.setScissorTest(true);
-          shadows.autoUpdate = index === 0;
+          shadows.autoUpdate = index === 0 || this.compared !== null;
         }
+        this.showVersion(pane.earlier);
         this.renderer.render(this.stage.scene, camera);
       }
     } finally {
+      this.showVersion(false);
       if (split) {
         shadows.autoUpdate = true;
         this.renderer.setScissorTest(false);
@@ -975,13 +1158,22 @@ export class ThreeViewport implements Viewport {
       }
     }
     for (const [index, pane] of this.panes.entries()) {
-      this.placePins(pane);
+      if (!pane.earlier) this.placePins(pane);
       if (pane.rig.revision !== pane.lastCameraRevision) {
         pane.lastCameraRevision = pane.rig.revision;
         this.emitter.emit("cameraChange", { camera: pane.rig.getAnchor(), pane: index });
       }
     }
-    for (const pane of this.panes) this.checkVisibility(pane);
+    for (const pane of this.panes) if (!pane.earlier) this.checkVisibility(pane);
+  }
+
+  /** Shows the compared version in place of the shown one while the earlier pane draws, and the shown one otherwise. */
+  private showVersion(earlier: boolean): void {
+    const compared = earlier && this.compared !== null;
+    if (this.model) this.model.root.visible = !compared;
+    if (this.skeleton) this.skeleton.object.visible = this.skeletonVisible && !compared;
+    if (this.compared) this.compared.root.visible = compared;
+    if (this.comparedSkeleton) this.comparedSkeleton.object.visible = this.skeletonVisible && compared;
   }
 
   private resize(): void {
@@ -1047,23 +1239,77 @@ export class ThreeViewport implements Viewport {
   private updateTint(): void {
     this.tintDirty = false;
     const finished = this.stroke;
+    const heat = this.shownHeat();
     this.paintTint(
       this.overlays.filter((entry) => !finished || entry.overlay.id !== finished.overlayId),
       finished,
       this.highlighted,
+      heat,
     );
+    const compared = this.compared;
+    if (!compared || this.comparedHeat === (heat?.diff ?? null)) return;
+    this.comparedHeat = heat?.diff ?? null;
+    for (const runtime of compared.meshes) runtime.tint.clear();
+    if (heat) this.paintHeat(compared, heat, "older");
+    for (const runtime of compared.meshes) runtime.tint.upload();
   }
 
-  /** Tints the highlighted meshes, then the painted regions over them; screenshots pass no highlight. */
+  /** Puts the heatmap under the shown model's other tints, painting it once for each diff. */
+  private paintShownHeat(model: Model, heat: (Heatmap & { maxDistance: number }) | null): void {
+    const kept = this.heatTints;
+    if (heat && kept?.diff === heat.diff && kept.model === model) {
+      for (const [index, runtime] of model.meshes.entries()) runtime.tint.restore(kept.tints[index] ?? null);
+      return;
+    }
+    for (const runtime of model.meshes) runtime.tint.clear();
+    if (!heat) return;
+    this.paintHeat(model, heat, "newer");
+    this.heatTints = { diff: heat.diff, model, tints: model.meshes.map((runtime) => runtime.tint.snapshot()) };
+  }
+
+  /** Tints each triangle by the farthest any of its corners moved, and a mesh the other version lacks as a whole. */
+  private paintHeat(model: Model, heat: Heatmap & { maxDistance: number }, side: "older" | "newer"): void {
+    const { diff, maxDistance } = heat;
+    const byPath = new Map(diff.meshes.map((entry) => [entry.mesh, entry]));
+    const whole = side === "newer" ? "added" : "removed";
+    for (const runtime of model.meshes) {
+      const entry = byPath.get(runtime.path);
+      if (!entry) continue;
+      if (entry.change === whole) {
+        runtime.tint.fill(this.heatStyles.whole);
+        continue;
+      }
+      const distances = entry[side];
+      if (!distances || maxDistance <= diff.threshold) continue;
+      const { indices, sourceVertex } = runtime.data;
+      for (let triangle = 0; triangle < runtime.triangleCount; triangle++) {
+        let farthest = 0;
+        for (let corner = 0; corner < 3; corner++) {
+          const source = sourceVertex[indices[triangle * 3 + corner] ?? 0] ?? 0;
+          farthest = Math.max(farthest, distances[source] ?? 0);
+        }
+        if (farthest <= diff.threshold) continue;
+        const step = Math.min(HEAT_STEPS - 1, Math.floor(Math.sqrt(farthest / maxDistance) * HEAT_STEPS));
+        const style = this.heatStyles.steps[step];
+        if (style) runtime.tint.set(triangle, style);
+      }
+    }
+  }
+
+  /**
+   * Tints the heatmap, then the highlighted meshes, then the painted regions over them; screenshots pass no heatmap and
+   * no highlight.
+   */
   private paintTint(
     entries: readonly OverlayEntry[],
     stroke: PaintStroke | null,
     highlighted: ReadonlySet<string>,
+    heat: (Heatmap & { maxDistance: number }) | null = null,
   ): void {
     const model = this.model;
     if (!model) return;
+    this.paintShownHeat(model, heat);
     for (const runtime of model.meshes) {
-      runtime.tint.clear();
       if (highlighted.has(runtime.path)) runtime.tint.fill(this.tintStyles.highlight);
     }
     const ranked = entries
@@ -1176,6 +1422,7 @@ export class ThreeViewport implements Viewport {
   private onPointerDown(event: PointerEvent): void {
     const pane = this.paneOf(event.target);
     if (!pane) return;
+    if (!this.gesture) this.inputPane = pane;
     if (this.gesture?.pointerId === event.pointerId) this.cancelGesture();
     if (this.gesture) {
       if (this.panes.some((candidate) => candidate.surface === event.target)) this.cancelGesture();
@@ -1183,8 +1430,9 @@ export class ThreeViewport implements Viewport {
     }
     this.focusPane(this.panes.indexOf(pane));
     if (event.target !== pane.surface) return;
-    const comment = this.tool === "comment" && !event.altKey && event.button === 0;
-    pane.rig.setLeftButtonOrbits(!(this.tool === "comment" && !event.altKey));
+    const commenting = this.tool === "comment" && !event.altKey && !pane.earlier;
+    const comment = commenting && event.button === 0;
+    pane.rig.setLeftButtonOrbits(!commenting);
     if (event.button !== 0) return;
     if (comment) pane.rig.stopAnimation();
     const { x, y } = pane.localPoint(event);
@@ -1254,6 +1502,7 @@ export class ThreeViewport implements Viewport {
   }
 
   private click(gesture: Gesture, x: number, y: number): void {
+    if (gesture.pane.earlier) return;
     const pick = this.pickAt(gesture.pane, x, y);
     if (gesture.comment) {
       if (pick) this.emitter.emit("pinPlaced", { anchor: pick.anchor });
@@ -1340,6 +1589,14 @@ export class ThreeViewport implements Viewport {
   private probeHover(): void {
     const pane = this.pointer.pane;
     if (!this.model || !pane || this.gesture || this.disposed || this.contextLost || !this.active) return;
+    if (pane.earlier) {
+      pane.hoverRevision = pane.rig.revision;
+      this.overModel = false;
+      this.updateBrush();
+      this.updateCursor();
+      this.emitHover(null);
+      return;
+    }
     if (this.hoverInFlight) {
       this.hoverAgain = true;
       return;
@@ -1494,8 +1751,12 @@ export class ThreeViewport implements Viewport {
     this.handles.dispose();
     this.model?.dispose();
     this.skeleton?.dispose();
+    this.compared?.dispose();
+    this.comparedSkeleton?.dispose();
     this.model = null;
     this.skeleton = null;
+    this.compared = null;
+    this.comparedSkeleton = null;
     this.stage.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -1512,11 +1773,22 @@ function anchorKey(anchor: SpatialAnchor): string {
   return JSON.stringify(anchor);
 }
 
-function tintStyles(palette: Palette): TintStyles {
-  const style = (color: string, opacity: number): Rgba => {
-    const [r, g, b] = colorBytes(color);
-    return [r, g, b, Math.round(opacity * 255)];
+function tintStyle(color: string, opacity: number): Rgba {
+  const [r, g, b] = colorBytes(color);
+  return [r, g, b, Math.round(opacity * 255)];
+}
+
+function heatStyles(palette: Palette): HeatStyles {
+  return {
+    steps: Array.from({ length: HEAT_STEPS }, (_, step) =>
+      tintStyle(palette.change, 0.3 + (0.45 * (step + 1)) / HEAT_STEPS),
+    ),
+    whole: tintStyle(palette.change, 0.6),
   };
+}
+
+function tintStyles(palette: Palette): TintStyles {
+  const style = tintStyle;
   return {
     stroke: style(palette.feedback, 0.42),
     draft: style(palette.feedback, 0.5),

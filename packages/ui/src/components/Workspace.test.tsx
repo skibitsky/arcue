@@ -417,6 +417,51 @@ describe("Workspace", () => {
     expect(session.viewState()?.split).toBeUndefined();
   });
 
+  it("compares with an earlier version from the compare menu, which appears once there is one", async () => {
+    const { client, session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    expect(screen.queryByRole("button", { name: "Compare versions" })).toBeNull();
+    await act(async () => {
+      await client.simulateExport(session.assetId, { scene: fakeScene(STONE_RESONATOR) });
+      await flush(10);
+    });
+    const toolbarButtons = () => document.querySelectorAll(".toolbar button").length;
+    const buttonsBefore = toolbarButtons();
+    await user.click(screen.getByRole("button", { name: "Compare versions" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Exported/ }));
+    await act(() => flush(10));
+    expect(viewport()?.compared).not.toBeNull();
+    expect(screen.getByText("Before")).toBeTruthy();
+    expect(screen.getByText("After")).toBeTruthy();
+    expect(screen.getAllByRole("group", { name: /View orientation/ })).toHaveLength(1);
+    expect(viewport()?.heatmap).not.toBeNull();
+    expect(toolbarButtons()).toBe(buttonsBefore);
+
+    const bar = within(screen.getByRole("toolbar", { name: "Comparison" }));
+    const changes = bar.getByRole("button", { name: "Show changes" });
+    expect(changes.getAttribute("aria-pressed")).toBe("true");
+    await user.click(changes);
+    expect(viewport()?.heatmap).toBeNull();
+    expect(changes.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.keyDown(window, { key: "m", code: "KeyM" });
+    await act(() => flush(10));
+    expect(viewport()?.heatmap).not.toBeNull();
+
+    await user.click(bar.getByRole("button", { name: /^Compared with/ }));
+    expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Exported/ })).toBeTruthy();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "Compare versions" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: /^Show changes/ }));
+    expect(viewport()?.heatmap).toBeNull();
+    await user.click(bar.getByRole("button", { name: "Stop comparing" }));
+    expect(viewport()?.compared).toBeNull();
+    expect(screen.queryByText("Before")).toBeNull();
+    expect(screen.queryByRole("toolbar", { name: "Comparison" })).toBeNull();
+    expect(toolbarButtons()).toBe(buttonsBefore);
+    expect(session.state.get().layout).toBe("single");
+  });
+
   it("splits, moves between, evens out and closes views with Ghostty's letters", async () => {
     const { session, viewport } = await renderStone();
     const user = userEvent.setup();

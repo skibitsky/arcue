@@ -211,6 +211,13 @@ export function handleShortcut(
       if (!session.outlineAvailable()) return false;
       session.setOutlineOpen(!session.state.get().outlineOpen);
       return true;
+    case "m":
+    case "M": {
+      const compare = session.state.get().compare;
+      if (!compare) return false;
+      if (!event.repeat) session.setHeatmap(!compare.heatmap);
+      return true;
+    }
     case "Escape":
       session.escape();
       return true;

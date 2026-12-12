@@ -298,12 +298,78 @@ describe("arcue open with Arcue in the browser", () => {
     await serve({ answers: { "asset.openInView": () => ({ assetId: "a3", shown: "held" }) } });
     const terminal = { CLAUDE_CODE_SESSION_ID: "c3a1d6f0-8e2b-4b1c-9d7e-2f5a6b8c0e14" };
 
-    const { code, out } = await arcue(["open", "Hero.fbx"], {}, terminal);
+    const { code, out } = await arcue(["open", "Hero.fbx", "--compare"], {}, terminal);
 
     expect(code).toBe(0);
     expect(out).toBe(
-      `Arcue holds ${join(userData, "Hero.fbx")} as a3 until this session's page opens. Open ${viewAddress(SERVE_URL, sessionView(terminal) ?? "")} in the built-in browser and keep it open.\n`,
+      `Arcue holds ${join(userData, "Hero.fbx")} as a3 until this session's page opens. Open ${viewAddress(SERVE_URL, sessionView(terminal) ?? "")} in the built-in browser and keep it open.\nRun arcue open --compare again once the page shows it.\n`,
     );
+  });
+});
+
+describe("arcue open --compare", () => {
+  it("reads the file again, shows the version before it beside it and prints what changed", async () => {
+    writeFileSync(join(userData, "Hero.fbx"), "fbx");
+    const calls: string[] = [];
+    const answered = (name: string, value: unknown) => (input: unknown) => {
+      calls.push(`${name} ${JSON.stringify(input)}`);
+      return value;
+    };
+    const held = { ...asset, version: "v2", earlierVersions: ["v1"] };
+    await desktop({
+      answers: {
+        "asset.open": answered("asset.open", { assetId: "a1" }),
+        "asset.list": () => ({ assets: [held] }),
+        "asset.reload": answered("asset.reload", { version: "v2" }),
+        "view.compare": answered("view.compare", undefined),
+        "scene.diff": answered("scene.diff", {
+          from: "v1",
+          to: "v2",
+          threshold: 0.0001,
+          meshes: [
+            { mesh: "Body", change: "moved", vertices: 5402, moved: 120, maxDistance: 0.0312 },
+            { mesh: "Head", change: "same", vertices: 800, moved: 0, maxDistance: 0 },
+            { mesh: "Cape", change: "added", vertices: 40, moved: 40, maxDistance: 0 },
+          ],
+        }),
+      },
+    });
+
+    const { code, out } = await arcue(["open", "Hero.fbx", "--compare"]);
+
+    expect(code).toBe(0);
+    expect(out).toBe(
+      [
+        `Opened ${join(userData, "Hero.fbx")} in Arcue as a1.`,
+        "Beside it, the earlier version v1. Changed at rest:",
+        "  Body: 120 of 5,402 vertices moved, up to 3.12 cm",
+        "  Cape: added",
+        "",
+      ].join("\n"),
+    );
+    expect(calls.slice(1)).toEqual([
+      'asset.reload {"assetId":"a1"}',
+      'view.compare {"assetId":"a1","version":"v1"}',
+      'scene.diff {"assetId":"a1","from":"v1","to":"v2"}',
+    ]);
+  });
+
+  it("exits with 1 when Arcue holds no earlier version, without reading a model that just opened again", async () => {
+    writeFileSync(join(userData, "Hero.fbx"), "fbx");
+    const reload = vi.fn(() => ({ version: "v1" }));
+    await desktop({
+      answers: {
+        "asset.open": () => ({ assetId: "a1" }),
+        "asset.list": () => ({ assets: [{ ...asset, status: "loading", version: null }] }),
+        "asset.reload": reload,
+      },
+    });
+
+    const { code, err } = await arcue(["open", "Hero.fbx", "--compare"]);
+
+    expect(code).toBe(1);
+    expect(err).toMatch(/^Arcue holds no earlier version of Hero\.fbx\./);
+    expect(reload).not.toHaveBeenCalled();
   });
 });
 

@@ -102,6 +102,15 @@ export const splitViewSchema = z
   .refine((split) => paneLeaves(split.panes).length <= MAX_PANES, `A view has at most ${MAX_PANES} panes.`)
   .refine((split) => split.focused < paneLeaves(split.panes).length, "The focused pane must be one of the panes.");
 
+/**
+ * An earlier version shown beside the version on screen, in two panes side by side with one camera, the earlier on
+ * the left. `heatmap` tints where the versions differ.
+ */
+export const compareViewSchema = z.object({
+  version: z.string().min(1),
+  heatmap: z.boolean(),
+});
+
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 export const viewStateSchema = z.object({
   camera: cameraAnchorSchema,
@@ -124,6 +133,8 @@ export const viewStateSchema = z.object({
   note: z.string().max(100_000).optional(),
   /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
   split: splitViewSchema.optional().catch(undefined),
+  /** The earlier version shown beside this one. It lasts only while the core holds that version. */
+  compare: compareViewSchema.optional().catch(undefined),
 });
 
 const pathSchema = z.string().min(1).max(4096);
@@ -144,6 +155,7 @@ export type DisplayMode = z.output<typeof displayModeSchema>;
 export type ViewLayout = z.output<typeof viewLayoutSchema>;
 export type SplitAxis = z.output<typeof splitAxisSchema>;
 export type SplitView = z.output<typeof splitViewSchema>;
+export type CompareView = z.output<typeof compareViewSchema>;
 export type SavedBox = z.output<typeof savedBoxSchema>;
 export type PartView = z.output<typeof partViewSchema>;
 export type ViewState = z.output<typeof viewStateSchema>;

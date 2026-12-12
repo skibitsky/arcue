@@ -95,6 +95,7 @@ class FakeArcue {
   #test: TestCore | null = null;
   readonly #channels = new Map<string, Channel>();
   readonly #shownAt = new Map<string, number>();
+  readonly #opened = new Set<number>();
   #lastShown = 0;
   #connections = 0;
 
@@ -107,6 +108,10 @@ class FakeArcue {
     this.#test.window.close();
     cores.push(this.#test.core);
     return this;
+  }
+
+  idle(): Promise<void> {
+    return this.#running().idle();
   }
 
   get platform(): RecordingPlatform {
@@ -122,11 +127,14 @@ class FakeArcue {
   }
 
   /** Shows a model in the view as `open_model` does, and answers what it answers. */
-  async openModel(path: string, at: { clip?: string; frame?: number } = {}): Promise<ToolResult> {
+  async openModel(
+    path: string,
+    { compare, ...at }: { clip?: string; frame?: number; compare?: string } = {},
+  ): Promise<ToolResult> {
     const { assetId } = await this.bridge().execute("asset.openInView", { path, view: VIEW, move: false, ...at });
     this.#lastShown++;
     this.#shownAt.set(path, this.#lastShown);
-    const shown = { path, assetId, shownAt: this.#lastShown, ...at };
+    const shown = { path, assetId, shownAt: this.#lastShown, ...at, ...(compare !== undefined ? { compare } : {}) };
     return {
       content: [{ type: "text", text: `Arcue shows ${path} as ${assetId} in its view in this conversation.` }],
       structuredContent: { [MCP_VIEW_META_KEY]: shown },
@@ -140,7 +148,9 @@ class FakeArcue {
       this.#channels.set(id, new Channel(this.#running(), `browser-${this.#connections}`));
       const latest = path === undefined || shownAt === undefined || shownAt >= (this.#shownAt.get(path) ?? 0);
       if (path !== undefined && shownAt !== undefined && latest) this.#shownAt.set(path, shownAt);
-      return { channel: id, latest };
+      const fresh = shownAt === undefined || !this.#opened.has(shownAt);
+      if (shownAt !== undefined) this.#opened.add(shownAt);
+      return { channel: id, latest, fresh };
     }
     const open = this.#channels.get(channel ?? "");
     if (!open) throw new Error("This window's channel is closed.");
@@ -324,6 +334,34 @@ describe("McpView", () => {
     await vi.waitFor(() => expect(tabs(view)).toEqual({ paths: [HERO], active: HERO }));
     expect(await arcue.paths()).toEqual([HERO]);
     expect(execute).toHaveBeenCalledWith("asset.open", { path: HERO, clip: "Armature|Walk", frame: 12 });
+  });
+
+  it("shows the earlier version the result names beside the model, once", async () => {
+    const arcue = await new FakeArcue().start();
+    await arcue.openModel(HERO);
+    await arcue.idle();
+    const { assets } = await arcue.bridge().query("asset.list", {});
+    const assetId = assets[0]?.assetId ?? "";
+    const earlier = assets[0]?.version ?? "";
+    await arcue.platform.writeFile(HERO, fakeAsset({ meshes: [{ name: "Body", grid: 1, offset: [0, 0.1, 0] }] }));
+    await arcue.bridge().execute("asset.reload", { assetId });
+
+    const result = await arcue.openModel(HERO, { compare: earlier });
+    const view = startView(new FakeApp(arcue), result);
+    await vi.waitFor(() => expect(view.phase.get().kind).toBe("shown"));
+    const session = hostOf(view).store.session(assetId);
+    await vi.waitFor(() => expect(session?.state.get().compare).toEqual({ version: earlier, heatmap: true }));
+    const compare = vi.spyOn(session ?? { compare: async () => {} }, "compare");
+    await session?.compare(null);
+    await view.take();
+    expect(compare).toHaveBeenCalledTimes(1);
+    expect(session?.state.get().compare).toBeNull();
+
+    view.dispose();
+    const again = startView(new FakeApp(arcue), result);
+    await vi.waitFor(() => expect(again.phase.get().kind).toBe("shown"));
+    await arcue.idle();
+    expect(hostOf(again).store.session(assetId)?.state.get().compare).toBeNull();
   });
 
   it("gives the model up to a later view, and takes it back when asked", async () => {

@@ -26,6 +26,7 @@ import { ArcueError, COMPOSITION_FILE_NAME, commands, queries, reviewFileSchema,
 import type { SceneDescription, SpatialAnchor, TimeAnchor, Vec3 } from "@arcue/scene";
 import {
   countInRanges,
+  diffScenes,
   fileNameOf,
   importWarning,
   isDefaultPartView,
@@ -68,6 +69,8 @@ interface FakeAsset {
   candidates: ReviewCandidate[];
   /** The model's file is gone and was not followed. */
   missing: boolean;
+  /** Scenes of the versions shown before, by version, the latest last. */
+  held: Map<string, SceneDescription>;
 }
 
 /** The commands review.undo takes back, as the core's history records them. */
@@ -197,6 +200,12 @@ export class FakeCoreClient implements CoreClient {
       this.#setSummary(asset, { status: "failed", error: options.fail });
       return;
     }
+    const previous = asset.summary.version;
+    if (previous !== null && asset.seed) {
+      asset.held.delete(previous);
+      asset.held.set(previous, asset.seed.scene);
+      for (const id of asset.held.keys()) if (asset.held.size > 3) asset.held.delete(id);
+    }
     if (options.scene && asset.seed) asset.seed = { ...asset.seed, scene: options.scene };
     const version = Math.random().toString(16).slice(2, 9);
     const now = this.#now().toISOString();
@@ -207,7 +216,12 @@ export class FakeCoreClient implements CoreClient {
         { id: version, fileModifiedAt: now, loadedAt: now, exporter: "Blender 5.2 FBX", meshes: [] },
       ],
     };
-    this.#setSummary(asset, { status: "ready", version, error: null });
+    this.#setSummary(asset, {
+      status: "ready",
+      version,
+      error: null,
+      earlierVersions: [...asset.held.keys()].reverse(),
+    });
     this.#emitReview(asset);
   }
 
@@ -276,6 +290,17 @@ export class FakeCoreClient implements CoreClient {
   #setSummary(asset: FakeAsset, fields: Partial<AssetSummary>): void {
     asset.summary = { ...asset.summary, ...fields };
     this.#emit("asset.updated", { asset: asset.summary });
+  }
+
+  #sceneOf(assetId: string, version: string | undefined): { version: string; scene: SceneDescription } {
+    const asset = this.#asset(assetId);
+    if (!asset.seed || asset.summary.version === null) throw new ArcueError("not-found", "No scene is loaded.");
+    if (version === undefined || version === asset.summary.version) {
+      return { version: asset.summary.version, scene: asset.seed.scene };
+    }
+    const scene = asset.held.get(version);
+    if (!scene) throw new ArcueError("not-found", `No version ${version} is held.`);
+    return { version, scene };
   }
 
   #emitReview(asset: FakeAsset): void {
@@ -349,6 +374,7 @@ export class FakeCoreClient implements CoreClient {
       redo: [],
       candidates: [],
       missing: false,
+      held: new Map(),
     };
     this.#assets.set(assetId, asset);
     await show(assetId);
@@ -745,6 +771,7 @@ export class FakeCoreClient implements CoreClient {
     "view.setLayout": () => {},
     "view.split": () => {},
     "view.closePane": () => {},
+    "view.compare": () => {},
     "view.frame": () => {},
     "view.setDisplayMode": () => {},
     "view.setSkeleton": () => {},
@@ -775,10 +802,17 @@ export class FakeCoreClient implements CoreClient {
       }
       return asset.screenshots.get(commentId) ?? null;
     },
-    "scene.get": ({ assetId }) => {
-      const asset = this.#asset(assetId);
-      if (!asset.seed || asset.summary.version === null) throw new ArcueError("not-found", "No scene is loaded.");
-      return { version: asset.summary.version, scene: asset.seed.scene };
+    "scene.get": ({ assetId, version }) => this.#sceneOf(assetId, version),
+    "scene.diff": ({ assetId, from, to, distances }) => {
+      const older = this.#sceneOf(assetId, from);
+      const newer = this.#sceneOf(assetId, to);
+      const { meshes, threshold } = diffScenes(older.scene, newer.scene);
+      return {
+        from: older.version,
+        to: newer.version,
+        threshold,
+        meshes: meshes.map(({ older, newer, ...mesh }) => (distances ? { ...mesh, older, newer } : mesh)),
+      };
     },
     "scene.parts": ({ assetId }) => {
       const asset = this.#asset(assetId);

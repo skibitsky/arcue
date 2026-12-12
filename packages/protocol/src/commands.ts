@@ -404,6 +404,13 @@ export const commands = {
     input: z.object({ ...assetRef, pane: indexSchema.optional() }),
     output: z.void(),
   }),
+  "view.compare": command({
+    description:
+      "Show an earlier version of the model, one asset.list names in earlierVersions, beside the version on screen: two panes side by side with one camera, clip and frame, the earlier on the left. heatmap tints where they differ at rest, as scene.diff measures; it starts on. A null version goes back to one view, as does any other layout.",
+    runsIn: "view",
+    input: z.object({ ...assetRef, version: versionIdSchema.nullable(), heatmap: z.boolean().optional() }),
+    output: z.void(),
+  }),
   "view.frame": command({
     description:
       "Fit the model in the view, or a comment's target when commentId is given, in the focused pane of a split view.",

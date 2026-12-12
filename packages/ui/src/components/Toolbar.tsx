@@ -12,6 +12,7 @@ import { useSelect } from "../store/observable";
 import { hasOutline, lodOptions, lodShown, visibilityChanged } from "../store/outline";
 import { slotLabel } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
+import { CompareMenu } from "./Compare";
 import { IconButton, SegmentThumb, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 import { outlineButtonDomId } from "./Outline";
@@ -78,6 +79,7 @@ export function Toolbar({ store, session }: { store: WorkspaceStore; session: As
       <SkeletonButton session={session} />
       <LodSwitch session={session} />
       <span className="tb-sep" />
+      <CompareMenu session={session} />
       <LayoutMenu session={session} />
       <IconButton
         icon="frame"
@@ -187,10 +189,16 @@ function LayoutMenu({ session }: { session: AssetSession }) {
 /** Split right, split down and close, for the focused pane or the given one. */
 export function SplitItems({ session, pane }: { session: AssetSession; pane?: number }) {
   const split = useSelect(session.state, (state) => state.paneCount > 1);
+  const comparing = useSelect(session.state, (state) => state.compare !== null);
   const items: { label: string; shortcut: string; run: () => unknown; shown: boolean }[] = [
     { label: "Split right", shortcut: "D", run: () => session.split("right", pane), shown: true },
     { label: "Split down", shortcut: shiftShortcut("D"), run: () => session.split("down", pane), shown: true },
-    { label: "Close view", shortcut: shiftShortcut("W"), run: () => session.closePane(pane), shown: split },
+    {
+      label: comparing ? "Stop comparing" : "Close view",
+      shortcut: shiftShortcut("W"),
+      run: () => session.closePane(pane),
+      shown: split,
+    },
   ];
   return items
     .filter((item) => item.shown)

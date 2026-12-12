@@ -9,6 +9,7 @@ import { useSelect } from "../store/observable";
 import { offersAnimation } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { CommentBoxLayer } from "./CommentBox";
+import { CompareBar, CompareCaption } from "./Compare";
 import { IconButton } from "./controls";
 import { Icon } from "./Icon";
 import { OutlineDrawer } from "./Outline";
@@ -62,7 +63,10 @@ export function Stage({
           <ViewportHost session={session} active={active} createViewport={createViewport} />
           <ViewportStatus session={session} since={store.openedSince(session.assetId)} />
           <PaneGizmos session={session} />
-          <RelinkOffer session={session} />
+          <div className="float-bars">
+            <RelinkOffer session={session} />
+            <CompareBar session={session} />
+          </div>
           <CommentBoxLayer session={session} />
           {active ? <DropMenu store={store} assetId={session.assetId} /> : null}
         </section>
@@ -182,15 +186,30 @@ function overlayKey(overlay: HTMLElement): string {
 
 /**
  * An axis gizmo in the corner of each pane, in the elements the view keeps over its panes. They are read again on each
- * focus change, which every layout change makes.
+ * focus change, which every layout change makes. While two versions are compared, one camera shows both, so only the
+ * version on screen has a gizmo, and each pane names its version.
  */
 function PaneGizmos({ session }: { session: AssetSession }) {
   const ready = useSelect(session.state, (state) => state.viewportReady);
   const count = useSelect(session.state, (state) => state.paneCount);
+  const comparing = useSelect(session.state, (state) => state.compare !== null);
   useSelect(session.camera, (camera) => camera.focuses);
-  const overlays = ready ? (session.viewport?.paneOverlays() ?? []) : [];
+  const viewport = ready ? session.viewport : null;
+  const overlays = viewport?.paneOverlays() ?? [];
+  const compared = comparing ? (viewport?.getLayout().compared ?? null) : null;
   return overlays.map((overlay, pane) =>
-    createPortal(<ViewGizmo session={session} pane={pane} count={count} />, overlay, overlayKey(overlay)),
+    createPortal(
+      compared === null ? (
+        <ViewGizmo session={session} pane={pane} count={count} />
+      ) : (
+        <>
+          {pane === compared ? null : <ViewGizmo session={session} pane={pane} count={1} />}
+          <CompareCaption session={session} earlier={pane === compared} />
+        </>
+      ),
+      overlay,
+      overlayKey(overlay),
+    ),
   );
 }
 

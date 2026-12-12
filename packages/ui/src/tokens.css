@@ -11,6 +11,7 @@
   --palette-charcoal-raised: #292725;
   --palette-charcoal-strong: #363430;
   --palette-stone: #b6b1a8;
+  --palette-blue: #7fa7d9;
 
   /* Neutrals: warm charcoal surfaces, lines and text. */
   --surface-desk: #121110;
@@ -48,6 +49,9 @@
   /* Warnings and errors. */
   --alert: var(--palette-sand);
   --alert-soft: rgba(235, 183, 115, 0.14);
+
+  /* What changed between two versions: the heatmap's tint and its legend. */
+  --change: var(--palette-blue);
 
   /* The status bar's dot for a watched file whose latest export is on screen. */
   --live: #93bd8c;

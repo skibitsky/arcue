@@ -11,6 +11,7 @@ export interface Palette {
   feedbackResolvedInk: string;
   feedbackRing: string;
   alert: string;
+  change: string;
   viewportGlow: string;
   viewportEdge: string;
   surfaceDesk: string;
@@ -29,6 +30,7 @@ export const DEFAULT_PALETTE: Palette = {
   feedbackResolvedInk: "#b6b1a8",
   feedbackRing: "rgba(221, 101, 61, 0.35)",
   alert: "#ebb773",
+  change: "#7fa7d9",
   viewportGlow: "#2d2b28",
   viewportEdge: "#1a1917",
   surfaceDesk: "#121110",
@@ -47,6 +49,7 @@ const TOKENS: Record<keyof Palette, string> = {
   feedbackResolvedInk: "--feedback-resolved-ink",
   feedbackRing: "--feedback-ring",
   alert: "--alert",
+  change: "--change",
   viewportGlow: "--viewport-glow",
   viewportEdge: "--viewport-edge",
   surfaceDesk: "--surface-desk",

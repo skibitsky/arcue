@@ -17,6 +17,33 @@ const assetRef = { assetId: assetIdSchema };
 /** Not validated: a scene is large typed data that the core itself produced. */
 export const sceneDescriptionSchema = z.custom<SceneDescription>();
 
+const versionIdSchema = z.string().min(1);
+
+/** Numbers the transports carry as a Float32Array. */
+export const float32Schema = z.custom<Float32Array>((value) => value instanceof Float32Array, "Expected numbers.");
+
+/** How one mesh changed between two versions, as `scene.diff` lists it. */
+export const meshDiffSchema = z.object({
+  /** The mesh's node path; a mesh from another file of a composition has that file as a prefix. */
+  mesh: z.string().min(1),
+  change: z.enum(["same", "moved", "remeshed", "added", "removed"]),
+  /** Source vertices of the newer mesh, or of the older one when it was removed. */
+  vertices: z.int().nonnegative(),
+  /**
+   * Vertices that moved: of the newer mesh while it keeps its triangles; of either version, off the other's surface,
+   * when it was remeshed; all of an added or removed mesh's.
+   */
+  moved: z.int().nonnegative(),
+  /** The farthest a vertex moved, in meters; 0 for an added or removed mesh. */
+  maxDistance: z.number().nonnegative(),
+  /**
+   * With `distances`: how far each source vertex of the older mesh is from the newer mesh, and each of the newer from
+   * the older; null for the side without the mesh.
+   */
+  older: float32Schema.nullable().optional(),
+  newer: float32Schema.nullable().optional(),
+});
+
 /** A material's texture slot as `scene.materials` lists it. */
 export const materialSlotSchema = z.object({
   slot: textureSlotSchema,
@@ -66,9 +93,27 @@ export const queries = {
     output: settingsSchema,
   }),
   "scene.get": query({
-    description: "Get the parsed scene of the asset version on screen, with that version's id.",
-    input: z.object(assetRef),
+    description:
+      "Get the parsed scene of the asset version on screen, with that version's id, or of an earlier version asset.list names in earlierVersions.",
+    input: z.object({ ...assetRef, version: versionIdSchema.optional() }),
     output: z.object({ version: z.string().min(1), scene: sceneDescriptionSchema }),
+  }),
+  "scene.diff": query({
+    description:
+      "Tell what changed at rest between an earlier version of the asset, one asset.list names in earlierVersions, and the version on screen or another held version: each mesh by node path, whether it is the same, moved, remeshed, added or removed, how many of its vertices moved and how far the farthest moved, in meters. A remeshed mesh is measured to the other version's surface. distances adds each vertex's distance, for drawing.",
+    input: z.object({
+      ...assetRef,
+      from: versionIdSchema,
+      to: versionIdSchema.optional(),
+      distances: z.boolean().optional(),
+    }),
+    output: z.object({
+      from: versionIdSchema,
+      to: versionIdSchema,
+      /** Distances up to this many meters count as unmoved. */
+      threshold: z.number().nonnegative(),
+      meshes: z.array(meshDiffSchema),
+    }),
   }),
   "scene.parts": query({
     description:

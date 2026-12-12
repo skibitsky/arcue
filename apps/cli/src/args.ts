@@ -2,7 +2,7 @@
 export const DEFAULT_SERVE_PORT = 4530;
 
 export type Command =
-  | { command: "open"; path: string; clip?: string; frame?: number; view?: string; move?: boolean }
+  | { command: "open"; path: string; clip?: string; frame?: number; view?: string; move?: boolean; compare?: boolean }
   | { command: "inspect"; path: string; json: boolean }
   | { command: "serve"; port?: number; detach?: boolean; idleStopMs?: number }
   | { command: "stop" }
@@ -12,7 +12,7 @@ export type Command =
   | { command: "help" };
 
 export const USAGE = `Usage:
-  arcue open <file> [--clip <name>] [--frame <number>] [--view <name>] [--move]
+  arcue open <file> [--clip <name>] [--frame <number>] [--view <name>] [--move] [--compare]
       Opens a model in Arcue. The model loads with the files its composition lists. Run by an agent, it shows the
       model in that agent session's view: the page of Arcue in the browser whose address "arcue status" prints, which
       holds the model until that page is open. Without Arcue in the browser, the desktop app shows it in its window,
@@ -24,6 +24,9 @@ export const USAGE = `Usage:
       --view names the session, in place of ARCUE_VIEW, CLAUDE_CODE_SESSION_ID, CODEX_SESSION_ID or CODEX_THREAD_ID,
       the first of which that is set names it otherwise.
       --move takes the model into this session's view when another view shows it. Unsaved comment text keeps it there.
+      --compare reads the file again, then shows the version before it beside it, with one camera, and prints what
+      moved at rest. Arcue holds the last versions it loaded while the model was open, until it stops, so open the
+      model before changing it. Exits with 1 when it holds none.
   arcue inspect <file> [--json]
       Imports a model without the app and summarizes its meshes, parts, bones, materials, clips and warnings,
       composed with the files its composition lists, as opening it would.
@@ -86,6 +89,7 @@ export function parseArgs(args: readonly string[]): Command {
   let frame: number | undefined;
   let view: string | undefined;
   let move = false;
+  let compare = false;
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index] ?? "";
     const [flag, inline] = arg.startsWith("--") && arg.includes("=") ? splitOnce(arg, "=") : [arg, undefined];
@@ -97,6 +101,8 @@ export function parseArgs(args: readonly string[]): Command {
       else frame = parseFrame(value);
     } else if (arg === "--move") {
       move = true;
+    } else if (arg === "--compare") {
+      compare = true;
     } else if (arg.startsWith("--")) {
       throw new UsageError(`Unknown option "${arg}".`);
     } else if (path === undefined) {
@@ -113,6 +119,7 @@ export function parseArgs(args: readonly string[]): Command {
     ...(frame !== undefined ? { frame } : {}),
     ...(view !== undefined ? { view } : {}),
     ...(move ? { move } : {}),
+    ...(compare ? { compare } : {}),
   };
 }
 

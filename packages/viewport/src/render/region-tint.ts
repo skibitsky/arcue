@@ -41,10 +41,32 @@ export class RegionTint {
     }
   }
 
+  /** Tints one triangle. */
+  set(triangle: number, rgba: readonly [number, number, number, number]): void {
+    if (triangle < 0 || triangle >= this.triangleCount) return;
+    this.data.set(rgba, triangle * 4);
+    this.empty = false;
+  }
+
   /** Tints every triangle. */
   fill(rgba: readonly [number, number, number, number]): void {
     for (let triangle = 0; triangle < this.triangleCount; triangle++) this.data.set(rgba, triangle * 4);
     this.empty = this.triangleCount === 0;
+  }
+
+  /** A copy of the tints for `restore`, or null when nothing is tinted. */
+  snapshot(): Uint8Array | null {
+    return this.empty ? null : this.data.slice();
+  }
+
+  /** Puts back the tints of a `snapshot`. */
+  restore(snapshot: Uint8Array | null): void {
+    if (!snapshot || snapshot.length !== this.data.length) {
+      this.clear();
+      return;
+    }
+    this.data.set(snapshot);
+    this.empty = false;
   }
 
   upload(): void {

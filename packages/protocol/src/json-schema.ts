@@ -2,7 +2,7 @@ import { z } from "zod";
 import { bytesSchema } from "./assets";
 import { commands } from "./commands";
 import type { CommandDefinition, QueryDefinition } from "./definitions";
-import { queries, sceneDescriptionSchema } from "./queries";
+import { float32Schema, queries, sceneDescriptionSchema } from "./queries";
 
 export type JsonSchema = z.core.JSONSchema.BaseSchema;
 
@@ -16,7 +16,8 @@ export interface JsonSchemaEntry {
 /**
  * JSON Schemas for every command and query that the command line and MCP may call, which leaves out internal commands.
  * The MessagePort and Worker transports carry bytes as Uint8Array; over JSON, bytes are base64 strings and a void
- * result is null, and the bridge converts values the same way. Scene data has no JSON form.
+ * result is null, and the bridge converts values the same way. Scene data and the distances for drawing have no JSON
+ * form.
  */
 export function protocolJsonSchemas(): Record<string, JsonSchemaEntry> {
   const entries: Record<string, JsonSchemaEntry> = {};
@@ -45,6 +46,7 @@ function toJsonSchema(schema: z.ZodType, io: "input" | "output"): JsonSchema {
     unrepresentable: ({ zodSchema }) => {
       if (zodSchema === bytesSchema) return { type: "string", contentEncoding: "base64" };
       if (zodSchema === sceneDescriptionSchema) return { type: "object", description: "Scene data; no JSON form." };
+      if (zodSchema === float32Schema) return { type: "object", description: "Numbers for drawing; no JSON form." };
       if (zodSchema._zod.def.type === "void") return { type: "null" };
       return "throw";
     },

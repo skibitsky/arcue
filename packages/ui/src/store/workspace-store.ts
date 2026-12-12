@@ -83,6 +83,7 @@ export const VIEW_COMMANDS = [
   "view.setLayout",
   "view.split",
   "view.closePane",
+  "view.compare",
   "view.frame",
   "view.setDisplayMode",
   "view.setSkeleton",
@@ -549,6 +550,8 @@ export class WorkspaceStore {
       const session = this.#requireView(assetId, pane);
       if (!session.closePane(pane)) throw new ArcueError("invalid-input", "The view has one pane.");
     },
+    "view.compare": ({ assetId, version, heatmap }) =>
+      this.#require(assetId).compare(version, heatmap === undefined ? {} : { heatmap }),
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),
     "view.setSkeleton": ({ assetId, visible }) => this.#require(assetId).setSkeleton(visible),

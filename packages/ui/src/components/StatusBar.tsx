@@ -3,6 +3,7 @@ import { DropdownMenu } from "radix-ui";
 import { useMemo } from "react";
 import { formatClock, formatCount, formatHeight, plural, sceneStats } from "../format";
 import type { AssetSession } from "../store/asset-session";
+import { versionExportedAt } from "../store/compare";
 import { useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { Tip, useQuietFocusReturn } from "./controls";
@@ -115,7 +116,7 @@ export function StatusBar({
   const review = useSelect(session.state, (state) => state.review);
   const scene = useSelect(session.state, (state) => state.scene);
   const parts = useSelect(session.state, (state) => state.parts);
-  const exportedAt = review?.versions.find((version) => version.id === summary.version)?.fileModifiedAt ?? null;
+  const exportedAt = summary.version ? versionExportedAt(summary.version, summary.exportedAt, review) : null;
   const watch = watchState(connection, summary.status, summary.version, exportedAt, summary.error, reconnectingTip);
   const stats = useMemo(() => (scene ? sceneStats(scene, parts) : null), [scene, parts]);
   const usual = useMemo(() => (scene ? sceneStats(scene) : null), [scene]);

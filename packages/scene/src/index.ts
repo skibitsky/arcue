@@ -11,6 +11,8 @@ export type { Clip, Interpolation, Track, TrackProperty } from "./clip";
 export { cleanClipName, clipNames, displayNames, UNNAMED_CLIP } from "./clip";
 export type { Composition, CompositionAttachment, CompositionMember, CompositionTexture } from "./composition";
 export { composeScene, findNode, MEMBER_SEPARATOR, memberPath, splitMemberPath } from "./composition";
+export type { MeshChange, MeshDiff, SceneDiff } from "./diff";
+export { diffScenes, MOVED_SHARE } from "./diff";
 export type { TopologyFingerprint, TopologyInput } from "./fingerprint";
 export { sameTopology, topologyFingerprint } from "./fingerprint";
 export type { Barycentric, NearestVertex, SurfacePoint } from "./geometry";

@@ -161,7 +161,14 @@ export {
 export type { PartSummary } from "./parts";
 export { partSummarySchema } from "./parts";
 export type { Queries, QueryArgs, QueryInput, QueryName, QueryOutput } from "./queries";
-export { isQueryName, materialSlotSchema, materialSlotsSchema, queries, sceneDescriptionSchema } from "./queries";
+export {
+  isQueryName,
+  materialSlotSchema,
+  materialSlotsSchema,
+  meshDiffSchema,
+  queries,
+  sceneDescriptionSchema,
+} from "./queries";
 export type { RelinkMatch, ReviewCandidate } from "./relink";
 export { relinkMatchSchema, reviewCandidateSchema } from "./relink";
 export type {
@@ -218,6 +225,7 @@ export { ReconnectingClient } from "./transport/reconnecting-client";
 export type { RemoteClientOptions } from "./transport/remote-client";
 export { createRemoteClient } from "./transport/remote-client";
 export type {
+  CompareView,
   DisplayMode,
   PaneSplit,
   PaneTree,
@@ -231,6 +239,7 @@ export type {
   WindowTabs,
 } from "./view-state";
 export {
+  compareViewSchema,
   displayModeSchema,
   isPaneSplit,
   MAX_PANES,

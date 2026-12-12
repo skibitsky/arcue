@@ -1,6 +1,7 @@
 import type { AssetStatus, AssetSummary, Comment, ReviewCandidate, ReviewFile, ViewState } from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
-import type { SceneDescription } from "@arcue/scene";
+import type { SceneDescription, SceneDiff } from "@arcue/scene";
+import { diffScenes } from "@arcue/scene";
 import type { FileStats } from "./composition-load";
 import type { ImportFiles } from "./import-files";
 import { basename, dirname } from "./paths";
@@ -24,6 +25,9 @@ export interface Retry {
   cancel: () => void;
   delayMs: number;
 }
+
+/** How many earlier versions an asset keeps for `view.compare`, besides the one on screen. */
+export const HELD_VERSIONS = 3;
 
 /** Where to show an asset in its tab, as `asset.open` asks. */
 export interface ShowAt {
@@ -65,6 +69,10 @@ export class OpenAsset {
   status: AssetStatus = "loading";
   version: string | null = null;
   scene: SceneDescription | null = null;
+  /** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
+  readonly held = new Map<string, SceneDescription>();
+  readonly #diffs = new Map<string, { from: string; to: string; diff: SceneDiff }>();
+  readonly #exportedAt = new Map<string, string>();
   error: string | null = null;
   viewState: ViewState | null = null;
   /** The connection of the window that shows the asset. */
@@ -159,7 +167,66 @@ export class OpenAsset {
       error: this.error,
     };
     if (this.composition !== null) summary.composition = this.composition;
+    if (this.held.size > 0) {
+      summary.earlierVersions = [...this.held.keys()].reverse();
+      summary.exportedAt = Object.fromEntries(this.#exportedAt);
+    }
     return summary;
+  }
+
+  /**
+   * Puts a new version on screen, holding the one it replaces for `view.compare`. Images that did not change keep one
+   * copy of their bytes. `exportedAt` is when the model file was written, as this load read it.
+   */
+  show(version: string, scene: SceneDescription, exportedAt: string): void {
+    if (this.version !== null && this.scene !== null && this.version !== version) {
+      shareTextures(scene, [this.scene, ...this.held.values()]);
+      this.held.delete(version);
+      this.held.delete(this.version);
+      this.held.set(this.version, this.scene);
+      for (const id of this.held.keys()) {
+        if (this.held.size <= HELD_VERSIONS) break;
+        this.held.delete(id);
+      }
+    }
+    this.held.delete(version);
+    this.version = version;
+    this.scene = scene;
+    this.#exportedAt.set(version, exportedAt);
+    for (const id of this.#exportedAt.keys()) if (!this.#holds(id)) this.#exportedAt.delete(id);
+    for (const [key, entry] of this.#diffs) {
+      if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
+    }
+  }
+
+  /** What changed from one version on screen or held to another, measured once per pair. */
+  diffOf(from: string, to: string | undefined): { from: string; to: string; diff: SceneDiff } {
+    const older = this.sceneOf(from);
+    const newer = this.sceneOf(to);
+    const key = `${older.version} ${newer.version}`;
+    const known = this.#diffs.get(key);
+    if (known) return known;
+    const entry = { from: older.version, to: newer.version, diff: diffScenes(older.scene, newer.scene) };
+    this.#diffs.set(key, entry);
+    return entry;
+  }
+
+  #holds(version: string): boolean {
+    return version === this.version || this.held.has(version);
+  }
+
+  /** The scene of the version on screen or of a held one. */
+  sceneOf(version: string | undefined): { scene: SceneDescription; version: string } {
+    const loaded = this.loaded();
+    if (version === undefined || version === loaded.version) return loaded;
+    const scene = this.held.get(version);
+    if (!scene) {
+      throw new ArcueError(
+        "not-found",
+        `Arcue no longer holds version ${version} of ${this.name}. It keeps the last ${HELD_VERSIONS} versions it loaded while the model was open.`,
+      );
+    }
+    return { scene, version };
   }
 
   loaded(): { scene: SceneDescription; version: string } {
@@ -189,4 +256,25 @@ export function findComment(review: ReviewFile, commentId: string): Comment {
   const comment = review.comments.find((entry) => entry.id === commentId);
   if (!comment) throw new ArcueError("not-found", `There is no comment ${commentId}.`);
   return comment;
+}
+
+/** Points each image of the scene whose bytes another scene has at those bytes, so that the versions share them. */
+export function shareTextures(scene: SceneDescription, others: readonly SceneDescription[]): void {
+  for (const texture of scene.textures) {
+    for (const other of others) {
+      const same = other.textures.find(
+        (candidate) => candidate.mimeType === texture.mimeType && sameBytes(candidate.bytes, texture.bytes),
+      );
+      if (!same) continue;
+      texture.bytes = same.bytes;
+      break;
+    }
+  }
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+  return true;
 }

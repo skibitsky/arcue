@@ -38,6 +38,8 @@ export class ToolSocket extends EventTarget {
   readyState: WebSocket["readyState"] = WebSocket.CONNECTING;
   /** Whether no later `open_model` showed the view's model, as `open` answered; null until it answers. */
   latest: boolean | null = null;
+  /** Whether no view opened a channel for the view's `shownAt` before, as `open` answered; null until it answers. */
+  fresh: boolean | null = null;
   readonly #options: ToolSocketOptions;
   readonly #setTimer: NonNullable<ToolSocketOptions["setTimer"]>;
   #channel: string | null = null;
@@ -88,6 +90,7 @@ export class ToolSocket extends EventTarget {
     }
     this.#channel = output.channel;
     this.latest = output.latest ?? true;
+    this.fresh = output.fresh ?? true;
     this.readyState = WebSocket.OPEN;
     this.dispatchEvent(new Event("open"));
     void this.#receiveAll(output.channel);

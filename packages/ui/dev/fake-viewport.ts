@@ -12,6 +12,7 @@ import type {
 import { countInRanges } from "@arcue/scene";
 import type {
   CommentOverlay,
+  Heatmap,
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
@@ -498,6 +499,9 @@ export class FakeViewport implements Viewport {
   #brushRadius = 22;
   #camera: CameraAnchor = DEFAULT_CAMERA;
   #panes: { tree: PaneTree<CameraAnchor>; focused: number } = { tree: DEFAULT_CAMERA, focused: 0 };
+  /** The earlier version shown in the left pane while comparing. */
+  compared: SceneDescription | null = null;
+  heatmap: Heatmap | null = null;
   #overlays: readonly CommentOverlay[] = [];
   highlighted: readonly string[] = [];
   #stroke: Vec3[] = [];
@@ -617,6 +621,7 @@ export class FakeViewport implements Viewport {
 
   /** Keeps every pane's camera, but draws only the focused pane's. */
   setLayout(layout: ViewLayout): void {
+    this.compared = null;
     const sides: Record<ViewLayout, (ViewSide | null)[]> = {
       single: [null],
       columns: [null, "front"],
@@ -628,12 +633,14 @@ export class FakeViewport implements Viewport {
   }
 
   setPanes(panes: PaneTree<CameraAnchor>, options?: { focused?: number }): void {
+    this.compared = null;
     const count = paneLeaves(panes).length;
     const asked = options?.focused ?? 0;
     this.#showPanes(structuredClone(panes), Number.isInteger(asked) && asked >= 0 && asked < count ? asked : 0);
   }
 
   splitPane(split: SplitAxis, pane = this.#panes.focused): boolean {
+    if (this.compared) return false;
     const tree = this.#tree();
     const cameras = paneLeaves(tree);
     if (cameras.length >= MAX_PANES || pane < 0 || pane >= cameras.length) return false;
@@ -644,6 +651,10 @@ export class FakeViewport implements Viewport {
   }
 
   closePane(pane = this.#panes.focused): boolean {
+    if (this.compared) {
+      void this.setCompare(null);
+      return true;
+    }
     const removed = removePaneAt(this.#tree(), pane);
     if (!removed) return false;
     this.#showPanes(removed.tree, removed.beside);
@@ -654,6 +665,22 @@ export class FakeViewport implements Viewport {
     for (const split of paneSplits(this.#panes.tree)) split.share = evenShare(split);
   }
 
+  /** Shows the earlier version's pane left of the focused one, with its camera; the figure looks the same in both. */
+  async setCompare(scene: SceneDescription | null): Promise<void> {
+    const was = this.compared !== null;
+    this.compared = scene;
+    if (scene && !was) {
+      const camera = this.getCamera();
+      this.#showPanes({ split: "columns", share: 0.5, first: structuredClone(camera), second: camera }, 1);
+    } else if (!scene && was) {
+      this.#showPanes(this.getCamera(), 0);
+    }
+  }
+
+  setHeatmap(heatmap: Heatmap | null): void {
+    this.heatmap = heatmap;
+  }
+
   #sideView(side: ViewSide | null): CameraAnchor {
     return structuredClone(
       side ? { ...sideCamera(this.#camera, side), projection: "orthographic" as const } : this.#camera,
@@ -662,7 +689,9 @@ export class FakeViewport implements Viewport {
 
   #tree(): PaneTree<CameraAnchor> {
     const camera = this.getCamera();
-    return mapPanes(this.#panes.tree, (pane, index) => (index === this.#panes.focused ? camera : pane));
+    return mapPanes(this.#panes.tree, (pane, index) =>
+      index === this.#panes.focused || this.compared ? structuredClone(camera) : pane,
+    );
   }
 
   #showPanes(tree: PaneTree<CameraAnchor>, focused: number): void {
@@ -688,6 +717,7 @@ export class FakeViewport implements Viewport {
     const tree = this.#tree();
     const cameras = paneLeaves(tree);
     if (pane === this.#panes.focused || pane < 0 || pane >= cameras.length) return;
+    if (this.compared && pane === 0) return;
     this.#panes = { tree, focused: pane };
     this.#cameraTween = null;
     this.#camera = structuredClone(cameras[pane] ?? this.#camera);
@@ -698,7 +728,7 @@ export class FakeViewport implements Viewport {
 
   getLayout(): PaneLayout {
     const panes = structuredClone(this.#tree());
-    return { panes, cameras: paneLeaves(panes), focused: this.#panes.focused };
+    return { panes, cameras: paneLeaves(panes), focused: this.#panes.focused, compared: this.compared ? 0 : null };
   }
 
   paneSize(): { width: number; height: number } {

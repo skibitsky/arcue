@@ -59,10 +59,21 @@ export class Pane {
   moving = false;
   /** Looks from its side but waits for the model and a size to fit it. */
   unframed = false;
+  /** Shows the earlier version while comparing: it only looks, with the camera of the pane beside it. */
+  earlier = false;
+  /** The camera revision the comparison last matched with the pane beside it. */
+  linkedRevision = -1;
 
-  constructor(root: HTMLElement, renderer: WebGLRenderer, side: ViewSide | null, callbacks: PaneCallbacks) {
+  constructor(
+    root: HTMLElement,
+    renderer: WebGLRenderer,
+    side: ViewSide | null,
+    earlier: boolean,
+    callbacks: PaneCallbacks,
+  ) {
     const document = root.ownerDocument;
     this.side = side;
+    this.earlier = earlier;
     this.element = document.createElement("div");
     this.element.className = "arcue-vp-pane";
     this.surface = document.createElement("div");

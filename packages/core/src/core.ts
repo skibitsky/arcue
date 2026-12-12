@@ -360,7 +360,23 @@ export class ArcueCore {
       registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review),
       registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })),
       registry.handleQuery("viewState.get", (args) => this.#asset(args.assetId).viewState),
-      registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).loaded()),
+      registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).sceneOf(args.version)),
+      registry.handleQuery("scene.diff", (args) => {
+        const { from, to, diff } = this.#asset(args.assetId).diffOf(args.from, args.to);
+        return {
+          from,
+          to,
+          threshold: diff.threshold,
+          meshes: diff.meshes.map(({ mesh, change, vertices, moved, maxDistance, older, newer }) => ({
+            mesh,
+            change,
+            vertices,
+            moved,
+            maxDistance,
+            ...(args.distances ? { older, newer } : {}),
+          })),
+        };
+      }),
       registry.handleQuery("scene.parts", (args) => ({ parts: partsOf(this.#asset(args.assetId).loaded().scene) })),
       registry.handleQuery("scene.materials", (args) => ({
         materials: materialSlots(this.#asset(args.assetId).loaded().scene).map(({ material, slots }) => ({
@@ -1220,8 +1236,7 @@ export class ArcueCore {
           result: "recorded" as const,
           apply: () => {
             asset.session.history.mapComments((comment) => reanchorer.reanchor(comment));
-            asset.scene = scene;
-            asset.version = versionId;
+            asset.show(versionId, scene, new Date(files.model.modifiedMs).toISOString());
             asset.identity = { hash: files.model.hash, size: files.model.size };
             asset.composition = files.composition?.file.path ?? null;
             asset.status = "ready";
