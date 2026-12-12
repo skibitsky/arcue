@@ -50,6 +50,6 @@ A round folder holds `prompt.md`, the prompt as copied; `round.json`; and `<comm
 - The screenshot, camera, bones, pose, `position` and `centroid` are from `madeOnVersion`, when the comment was made. On a reopened comment they show the problem before the earlier fix. `earlierMessages` holds what it said in earlier rounds; `text` is the latest.
 - `camera.projection` is `orthographic` when the reviewer looked without perspective, as from a side view; it is absent for perspective. An orthographic view shows what the perspective camera would show at `target`.
 - `parts` appears when the reviewer's view differed from the default: the LOD shown and the parts hidden, shown or isolated.
-- `ghosts` appears when the screenshot shows the clip's poses at other frames as see-through ghosts: `before` lists the teal ones' frames and `after` the lilac ones'.
+- `ghosts` appears when the screenshot shows the clip's poses at other frames as see-through ghosts: `before` lists the teal ones' frames and `after` the lilac ones'. In a looping clip or a range they wrap around, so a frame before can have a higher number.
 - `warning` marks a comment made from an import warning, with its code, subject, file and detail.
 - In a composition, `asset.files` lists each file with its version.

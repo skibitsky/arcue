@@ -1650,7 +1650,7 @@ export class ArcueCore {
       };
       const parts = storedPartView(scene, args.parts);
       if (parts) comment.parts = parts;
-      const ghosts = slot ? storedGhosts(args.ghosts) : undefined;
+      const ghosts = slot ? storedGhosts(scene, time, args.ghosts) : undefined;
       if (ghosts) comment.ghosts = ghosts;
       if (author) comment.author = author;
       const next: ReviewFile = { ...review, comments: [...review.comments, comment], queue: [...review.queue, id] };
@@ -1699,7 +1699,7 @@ export class ArcueCore {
       const screenshot = args.screenshot === undefined ? comment.context.screenshot : (slot?.relative ?? null);
       updated.context = { ...(args.context ?? comment.context), screenshot };
       if (args.screenshot !== undefined) {
-        const ghosts = slot ? storedGhosts(args.ghosts ?? undefined) : undefined;
+        const ghosts = slot ? storedGhosts(asset.loaded().scene, updated.time, args.ghosts) : undefined;
         if (ghosts) updated.ghosts = ghosts;
         else delete updated.ghosts;
       }

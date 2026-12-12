@@ -338,6 +338,7 @@ export function buildHierarchy(scene: SceneDescription, root: Object3D) {
 export const MODEL_STENCIL = 1;
 
 function markModelStencil(material: Material): void {
+  if (material.transparent) return;
   material.stencilWrite = true;
   material.stencilRef = MODEL_STENCIL;
   material.stencilZPass = ReplaceStencilOp;

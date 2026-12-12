@@ -44,9 +44,9 @@ describe("ghostFrames around the frame", () => {
     expect(frames({ frame: 3, loop: true })).toEqual([53, 48, 8, 13]);
   });
 
-  it("stays inside the selected range, wrapping in it while looping", () => {
+  it("stays inside the selected range and wraps in it, as playback always loops there", () => {
     const range = { start: 10, end: 30 };
-    expect(frames({ frame: 12, range })).toEqual([17, 22]);
+    expect(frames({ frame: 12, range })).toEqual([28, 23, 17, 22]);
     expect(frames({ frame: 12, range, loop: true })).toEqual([28, 23, 17, 22]);
   });
 

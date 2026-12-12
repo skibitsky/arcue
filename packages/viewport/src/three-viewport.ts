@@ -1951,6 +1951,10 @@ export class ThreeViewport implements Viewport {
     this.skeleton?.dispose();
     this.compared?.dispose();
     this.comparedSkeleton?.dispose();
+    this.ghosts?.dispose();
+    this.comparedGhosts?.dispose();
+    this.ghosts = null;
+    this.comparedGhosts = null;
     this.model = null;
     this.skeleton = null;
     this.compared = null;

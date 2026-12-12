@@ -282,6 +282,7 @@ function GhostsControl({ session, clip }: { session: AssetSession; clip: Clip | 
         <Popover.Portal>
           <Popover.Content
             className="popover ghost-pop"
+            aria-label="Ghost settings"
             side="top"
             align="start"
             sideOffset={8}
@@ -307,7 +308,7 @@ function GhostSettings({ session, clip, ghosts }: { session: AssetSession; clip:
         <strong>Ghosts</strong>
         <kbd>G</kbd>
       </div>
-      <fieldset className="gp-mode" aria-label="Ghosts show">
+      <fieldset className="gp-mode" aria-label="Ghost mode">
         <button type="button" aria-pressed={!across} onClick={() => change({ mode: "around" })}>
           Around frame
         </button>
@@ -398,8 +399,7 @@ function Stepper({
   onChange: (value: number) => void;
 }) {
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a fieldset can't lay out its legend in a row.
-    <div className="gp-row" role="group" aria-label={label}>
+    <fieldset className="gp-row" aria-label={label}>
       <span className="gp-label">
         {side ? <span className={`gp-dot is-${side}`} /> : null}
         {label}
@@ -409,22 +409,20 @@ function Stepper({
           icon="minus"
           label={less}
           small
-          disabled={value <= min}
-          onClick={() => onChange(Math.max(min, value - 1))}
+          unavailable={value <= min ? "Already the lowest" : undefined}
+          onClick={() => onChange(value - 1)}
         />
-        <output className="gp-value" aria-label={label}>
-          {value}
-        </output>
+        <output className="gp-value">{value}</output>
         <IconButton
           icon="plus"
           label={more}
           small
-          disabled={value >= max}
-          onClick={() => onChange(Math.min(max, value + 1))}
+          unavailable={value >= max ? "Already the highest" : undefined}
+          onClick={() => onChange(value + 1)}
         />
       </span>
       <span className="gp-unit">{unit}</span>
-    </div>
+    </fieldset>
   );
 }
 

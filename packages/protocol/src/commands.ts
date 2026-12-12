@@ -129,7 +129,11 @@ export const commands = {
           (input.time === undefined && input.target === undefined) ||
           (input.context !== undefined && input.screenshot !== undefined && input.version !== undefined),
         { message: "A new time or target needs a new context, screenshot and version.", path: ["context"] },
-      ),
+      )
+      .refine((input) => input.ghosts === undefined || input.screenshot !== undefined, {
+        message: "Ghost frames come with the screenshot that shows them.",
+        path: ["ghosts"],
+      }),
     output: z.void(),
   }),
   "comment.delete": command({

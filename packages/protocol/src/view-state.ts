@@ -137,7 +137,10 @@ export const ghostViewSchema = ghostSettingsSchema.extend({ shown: z.boolean() }
 export const DEFAULT_GHOSTS: GhostView = { shown: false, mode: "around", before: 2, after: 2, step: null, poses: 5 };
 
 /** The frames ghosts showed, ascending: those before the frame on screen and those after it. */
-export const ghostFramesSchema = z.object({ before: z.array(indexSchema), after: z.array(indexSchema) });
+export const ghostFramesSchema = z.object({
+  before: z.array(indexSchema).max(MAX_GHOST_POSES),
+  after: z.array(indexSchema).max(MAX_GHOST_POSES),
+});
 
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 export const viewStateSchema = z.object({

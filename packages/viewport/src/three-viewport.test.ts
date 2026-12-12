@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import type { PaneTree } from "@arcue/protocol";
 import { DEFAULT_GHOSTS } from "@arcue/protocol";
-import type { CameraAnchor, RegionAnchor, SceneDescription, SurfaceAnchor } from "@arcue/scene";
+import type {
+  CameraAnchor,
+  RegionAnchor,
+  SceneDescription,
+  Material as SceneMaterial,
+  SurfaceAnchor,
+} from "@arcue/scene";
 import { defaultPartView, diffScenes } from "@arcue/scene";
-import { type Object3D, Points } from "three";
+import { type Material, Mesh, type Object3D, Points } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
 import { stripScene } from "./math/test-fixture";
@@ -509,6 +515,46 @@ describe("ghosts", () => {
     view.setGhosts(DEFAULT_GHOSTS);
     runFrames();
     expect(drawn.at(-1)).toBe(0);
+  });
+
+  it("leaves out of each ghost what the model does not draw, and keeps see-through surfaces out of the stencil", async () => {
+    const glass: SceneMaterial = {
+      name: "Glass",
+      baseColor: [1, 1, 1, 0],
+      baseColorTexture: null,
+      metallic: 0,
+      roughness: 0.5,
+      metallicRoughnessTexture: null,
+      roughnessTexture: null,
+      metalnessTexture: null,
+      normalTexture: null,
+      normalScale: 1,
+      occlusionTexture: null,
+      emissive: [0, 0, 0],
+      emissiveTexture: null,
+      alphaMode: "blend",
+      alphaCutoff: 0.5,
+      doubleSided: false,
+    };
+    await view.setScene({ ...stripScene(), materials: [glass] });
+    view.setClip(BEND);
+    view.setGhosts({ ...DEFAULT_GHOSTS, shown: true, before: 1, after: 0 });
+    const ghostMaterials: Material[] = [];
+    const render = vi.spyOn(fake.renderer, "render") as unknown as {
+      mockImplementation(draw: (scene: Object3D) => void): void;
+    };
+    render.mockImplementation((scene) => {
+      scene.getObjectByName("ghosts")?.traverse((object) => {
+        if (object instanceof Mesh) ghostMaterials.push(...[object.material].flat());
+      });
+    });
+    view.setTime(0.5);
+    runFrames();
+    expect(ghostMaterials.length).toBeGreaterThan(0);
+    expect(ghostMaterials.every((material) => !material.visible)).toBe(true);
+    await view.setScene({ ...stripScene(), materials: [{ ...glass, baseColor: [1, 1, 1, 0.3] }] });
+    expect(models.at(-1)?.meshes[0]?.lit.map((material) => material.stencilWrite)).toEqual([false]);
+    expect(models.at(-1)?.meshes[0]?.clay.stencilWrite).toBe(true);
   });
 
   it("names a screenshot's ghosts, wrapping around a looping clip, and draws them only for the screenshot", async () => {

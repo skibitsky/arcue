@@ -664,7 +664,15 @@ export class AssetSession {
 
   /** Shows or hides the ghosts, or changes which frames they show. */
   setGhosts(patch: Partial<GhostView>): void {
-    const ghosts = { ...this.state.get().ghosts, ...patch };
+    const current = this.state.get().ghosts;
+    const ghosts: GhostView = {
+      shown: patch.shown ?? current.shown,
+      mode: patch.mode ?? current.mode,
+      before: patch.before ?? current.before,
+      after: patch.after ?? current.after,
+      step: patch.step === undefined ? current.step : patch.step,
+      poses: patch.poses ?? current.poses,
+    };
     this.state.patch({ ghosts });
     this.#viewport?.setGhosts(ghosts);
     this.#scheduleReport();

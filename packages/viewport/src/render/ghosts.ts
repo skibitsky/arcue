@@ -8,12 +8,13 @@ import {
   MeshLambertMaterial,
   NotEqualStencilFunc,
   SkinnedMesh,
+  Texture,
   Mesh as ThreeMesh,
   Vector3,
 } from "three";
 import type { Pose } from "../math/pose";
 import { createPose, poseAt } from "../math/pose";
-import { patchShaders } from "./materials";
+import { patchShaders, pickAlphaTest } from "./materials";
 import type { MeshRuntime, Model } from "./model";
 import { buildHierarchy, MODEL_STENCIL, poseObjects } from "./model";
 import { colorBytes } from "./palette";
@@ -56,6 +57,7 @@ interface GhostUniforms {
 function behindModel<T extends Material>(material: T): T {
   material.transparent = true;
   material.side = DoubleSide;
+  material.forceSinglePass = true;
   material.polygonOffset = true;
   material.polygonOffsetFactor = 2;
   material.polygonOffsetUnits = 8;
@@ -82,6 +84,30 @@ function depthMaterial(): MeshBasicMaterial {
   return behindModel(new MeshBasicMaterial({ colorWrite: false }));
 }
 
+interface GhostMaterials {
+  fill: Material;
+  depth: Material;
+}
+
+/**
+ * Takes over what a lit material leaves out: the triangles it does not draw, and the texels the ID pass cuts out of
+ * it, so a ghost of a card or a mask shows the same shape as the model.
+ */
+function cutLike<T extends MeshLambertMaterial | MeshBasicMaterial>(material: T, lit: Material): T {
+  material.visible = lit.visible;
+  const alphaTest = pickAlphaTest(lit);
+  if (lit.visible && alphaTest > 0 && "map" in lit && lit.map instanceof Texture) {
+    material.map = lit.map;
+    material.alphaTest = alphaTest;
+  }
+  return material;
+}
+
+/** Whether a lit material draws whole triangles, so a ghost can draw them with plain materials. */
+function drawsWhole(lit: Material): boolean {
+  return lit.visible && pickAlphaTest(lit) === 0;
+}
+
 interface GhostDraw {
   runtime: MeshRuntime;
   depth: ThreeMesh;
@@ -105,37 +131,52 @@ class Ghost {
     this.pose = createPose(scene);
     const { objects, skeletons } = buildHierarchy(scene, this.root);
     this.objects = objects;
-    let shared: { fill: Material; depth: Material } | null = null;
+    let shared: GhostMaterials | null = null;
     for (const runtime of meshes) {
       const parent = objects[runtime.node];
       if (!parent) continue;
-      const weights = runtime.morphs ? runtime.morphs.createWeights() : null;
-      let materials: { fill: Material; depth: Material };
-      if (runtime.morphs && weights) {
-        materials = { fill: fillMaterial(this.uniforms), depth: depthMaterial() };
-        runtime.morphs.patch(materials.fill, weights);
-        runtime.morphs.patch(materials.depth, weights);
-        this.materials.push(materials.fill, materials.depth);
-      } else {
-        if (!shared) {
-          shared = { fill: fillMaterial(this.uniforms), depth: depthMaterial() };
-          this.materials.push(shared.fill, shared.depth);
+      const morphs = runtime.morphs;
+      const weights = morphs ? morphs.createWeights() : null;
+      const make = (lit: Material | null): GhostMaterials => {
+        const fill = fillMaterial(this.uniforms);
+        const depth = depthMaterial();
+        if (lit) {
+          cutLike(fill, lit);
+          cutLike(depth, lit);
         }
-        materials = shared;
+        if (morphs && weights) {
+          morphs.patch(fill, weights);
+          morphs.patch(depth, weights);
+        }
+        this.materials.push(fill, depth);
+        return { fill, depth };
+      };
+      const plain = (): GhostMaterials => {
+        if (weights) return make(null);
+        shared ??= make(null);
+        return shared;
+      };
+      let materials: { fill: Material | Material[]; depth: Material | Material[] };
+      if (runtime.lit.every(drawsWhole)) {
+        materials = plain();
+      } else {
+        const whole = plain();
+        const groups = runtime.lit.map((lit) => (drawsWhole(lit) ? whole : make(lit)));
+        materials = { fill: groups.map((group) => group.fill), depth: groups.map((group) => group.depth) };
       }
       const source = runtime.display;
       const skeletonIndex = runtime.data.skeleton;
       const skeleton = skeletonIndex === null ? undefined : skeletons[skeletonIndex];
-      const create = (material: Material): ThreeMesh => {
+      const create = (material: Material | Material[]): ThreeMesh => {
         if (source instanceof SkinnedMesh && skeleton) {
           const skinned = new SkinnedMesh(source.geometry, material);
           skinned.bind(skeleton, source.bindMatrix);
           skinned.frustumCulled = false;
           return skinned;
         }
-        const plain = new ThreeMesh(source.geometry, material);
-        plain.frustumCulled = source.frustumCulled;
-        return plain;
+        const rigid = new ThreeMesh(source.geometry, material);
+        rigid.frustumCulled = source.frustumCulled;
+        return rigid;
       };
       const depth = create(materials.depth);
       const fill = create(materials.fill);
@@ -202,15 +243,17 @@ export class GhostLayer {
   /** Shows a ghost for each pose; later poses draw over earlier ones. */
   set(poses: readonly GhostPose[], clip: Clip | null): void {
     while (this.ghosts.length < poses.length) {
-      const ghost = new Ghost(this.model.scene, this.model.meshes);
-      this.ghosts.push(ghost);
-      this.root.add(ghost.root);
+      this.ghosts.push(new Ghost(this.model.scene, this.model.meshes));
     }
     this.shown = poses.length;
     this.ghosts.forEach((ghost, index) => {
       const pose = poses[index];
-      ghost.root.visible = pose !== undefined;
-      if (pose) ghost.apply(clip, pose, index);
+      if (!pose) {
+        ghost.root.removeFromParent();
+        return;
+      }
+      if (ghost.root.parent !== this.root) this.root.add(ghost.root);
+      ghost.apply(clip, pose, index);
     });
   }
 
@@ -224,7 +267,8 @@ export class GhostLayer {
    * model's own markers, which is where the ghost stands out from the model the most. `project` gives a point's place
    * on screen, or null when it is off screen.
    */
-  labelPoints(project: (point: Vector3) => { x: number; y: number } | null): Vector3[] {
+  labelPoints(project: (point: Vector3) => { x: number; y: number } | null): (Vector3 | null)[] {
+    if (this.shown === 0) return [];
     const worlds = this.model.worlds;
     const point = new Vector3();
     const onModel = this.markers.flatMap((node) => {
@@ -234,7 +278,7 @@ export class GhostLayer {
       return projected ? [projected] : [];
     });
     return this.ghosts.slice(0, this.shown).map((ghost) => {
-      const best = new Vector3();
+      let best: Vector3 | null = null;
       let farthest = -1;
       for (const node of this.markers) {
         const object = ghost.objects[node];
@@ -248,7 +292,7 @@ export class GhostLayer {
         }
         if (nearest > farthest) {
           farthest = nearest;
-          best.copy(point);
+          best = point.clone();
         }
       }
       return best;

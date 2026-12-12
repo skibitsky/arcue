@@ -17,7 +17,7 @@ export interface GhostFrameInput {
   frame: number;
   /** The frames playback loops in, when a range is selected. */
   range: { start: number; end: number } | null;
-  /** Playback loops, so ghosts around a frame near an end wrap around to the other end. */
+  /** Playback loops, so ghosts around a frame near an end wrap around to the other end, as they do inside a range. */
   loop: boolean;
 }
 
@@ -28,7 +28,7 @@ export function ghostStep(settings: Pick<GhostSettings, "step">, fps: number): n
 
 /**
  * The frames to draw ghosts at. "around" steps back and forward from the frame on screen, inside the range it plays in,
- * wrapping around while playback loops and stopping at the ends otherwise. "across" spreads the poses evenly over the
+ * wrapping around as playback does: always inside a range, in the clip only while it loops. "across" spreads the poses evenly over the
  * range, or the whole clip. A ghost never sits on the frame on screen, and no frame is drawn twice.
  */
 export function ghostFrames({ settings, last, fps, frame, range, loop }: GhostFrameInput): GhostFrame[] {
@@ -57,7 +57,7 @@ export function ghostFrames({ settings, last, fps, frame, range, loop }: GhostFr
     const at = (offset: number): number | null => {
       const candidate = frame + offset;
       if (candidate >= start && candidate <= end) return candidate;
-      if (!loop || Math.abs(offset) >= span) return null;
+      if (!(loop || inRange) || Math.abs(offset) >= span) return null;
       return start + ((((candidate - start) % span) + span) % span);
     };
     for (let index = 1; index <= settings.before; index++) add(at(-index * step), "before");

@@ -556,10 +556,7 @@ export class WorkspaceStore {
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),
     "view.setSkeleton": ({ assetId, visible }) => this.#require(assetId).setSkeleton(visible),
-    "view.setGhosts": ({ assetId, ...ghosts }) =>
-      this.#require(assetId).setGhosts(
-        Object.fromEntries(Object.entries(ghosts).filter(([, value]) => value !== undefined)),
-      ),
+    "view.setGhosts": ({ assetId, ...ghosts }) => this.#require(assetId).setGhosts(ghosts),
     "view.setPartVisible": ({ assetId, part, visible }) => this.#require(assetId).setPartVisible(part, visible),
     "view.isolatePart": ({ assetId, part }) => this.#require(assetId).isolatePart(part),
     "view.setLod": ({ assetId, level }) => this.#require(assetId).setLod(level),

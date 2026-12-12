@@ -220,14 +220,18 @@ describe("ghosts", () => {
     await test.core.client.execute("comment.update", { assetId, commentId: withGhosts, text: "Still again." });
     expect((await ghostsOf())[0]).toEqual({ before: [28, 31], after: [37] });
     const { version } = test;
-    const update = { assetId, commentId: withGhosts, version, time: { kind: "none" as const }, context: pinContext };
-    await test.core.client.execute("comment.update", {
-      ...update,
-      screenshot: png,
-      ghosts: { before: [], after: [3] },
-    });
+    const time = { kind: "frame" as const, clip: "Armature|Charge", frame: 34 };
+    const update = { assetId, commentId: withGhosts, version, time, context: pinContext };
+    const ghosts = { before: [], after: [3, 9999] };
+    await test.core.client.execute("comment.update", { ...update, screenshot: png, ghosts });
     expect((await ghostsOf())[0]).toEqual({ before: [], after: [3] });
+    await expect(
+      test.core.client.execute("comment.update", { assetId, commentId: withGhosts, ghosts }),
+    ).rejects.toMatchObject({ code: "invalid-input" });
     await test.core.client.execute("comment.update", { ...update, screenshot: png });
+    expect((await ghostsOf())[0]).toBeUndefined();
+    await test.core.client.execute("comment.update", { ...update, screenshot: png, ghosts });
+    await test.core.client.execute("comment.update", { ...update, time: { kind: "none" }, screenshot: png, ghosts });
     expect((await ghostsOf())[0]).toBeUndefined();
   });
 });

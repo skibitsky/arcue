@@ -119,10 +119,20 @@ export function storedPartView(scene: SceneDescription, view: PartView | undefin
   return isDefaultPartView(stored) ? undefined : stored;
 }
 
-/** Ghost frames as a comment stores them: each side ascending, once each. Undefined when there are none. */
-export function storedGhosts(ghosts: GhostFrames | undefined): GhostFrames | undefined {
-  if (!ghosts) return undefined;
-  const sorted = (frames: readonly number[]) => [...new Set(frames)].sort((a, b) => a - b);
+/**
+ * Ghost frames as a comment stores them: each side ascending, once each, inside the comment's clip. Undefined when there
+ * are none, as for a comment on the rest pose.
+ */
+export function storedGhosts(
+  scene: SceneDescription,
+  time: TimeAnchor,
+  ghosts: GhostFrames | null | undefined,
+): GhostFrames | undefined {
+  if (!ghosts || time.kind === "none") return undefined;
+  const clip = findClip(scene, time.clip);
+  const last = clip ? lastFrame(clip) : Number.POSITIVE_INFINITY;
+  const sorted = (frames: readonly number[]) =>
+    [...new Set(frames)].filter((frame) => frame <= last).sort((a, b) => a - b);
   const stored = { before: sorted(ghosts.before), after: sorted(ghosts.after) };
   return stored.before.length + stored.after.length === 0 ? undefined : stored;
 }

@@ -63,7 +63,7 @@ export class SkeletonOverlay {
     );
     for (const object of [this.lines, this.dots]) {
       object.frustumCulled = false;
-      object.renderOrder = 20;
+      object.renderOrder = 100;
     }
     this.object.add(this.lines, this.dots);
     this.object.visible = false;
