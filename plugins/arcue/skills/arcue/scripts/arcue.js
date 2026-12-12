@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { C as readLastCore, D as readBridgeInfo, E as connectToCore, O as runningCore, S as waitForStarts, T as blockingCore, a as inBrowser, b as claimStart, d as WindowPresence, f as NodePlatform, g as ArcueCore, h as fromNativePath, i as doesNotAnswer, l as inspectFile, m as startNodeImportWorker, n as import_websocket_server, o as bundledImportWorker, p as systemClock, r as connectForOpen, s as formatInspection, u as userDataDir, v as startBridgeServer, w as isRunning, x as recordLastCore, y as CoreRunningError } from "./arcue-CEPUoWO8.js";
-import { A as viewNameSchema, Bt as ArcueError, Et as bridgeAuthorization, It as framedEndpoint, Lt as messageChannel, Nt as sharesReviews, Pt as MAX_FRAME_BYTES, St as LOCAL_PAGE_OWNER, k as viewAddress, n as binaryFrameCodec, wt as SERVE_STOPPED_CLOSE_CODE } from "./arcue-PVHOqF7E.js";
+import { A as blockingCore, C as startBridgeServer, D as waitForStarts, E as recordLastCore, M as readBridgeInfo, N as runningCore, O as readLastCore, T as claimStart, _ as NodePlatform, a as inBrowser, b as fromNativePath, d as compareInView, g as WindowPresence, h as userDataDir, i as doesNotAnswer, j as connectToCore, k as isRunning, l as inspectFile, m as versionBefore, n as import_websocket_server, o as bundledImportWorker, r as connectForOpen, s as formatInspection, v as systemClock, w as CoreRunningError, x as ArcueCore, y as startNodeImportWorker } from "./arcue-CnS8N0x_.js";
+import { A as viewNameSchema, Bt as ArcueError, Et as bridgeAuthorization, It as framedEndpoint, Lt as messageChannel, Nt as sharesReviews, Pt as MAX_FRAME_BYTES, St as LOCAL_PAGE_OWNER, k as viewAddress, n as binaryFrameCodec, wt as SERVE_STOPPED_CLOSE_CODE } from "./arcue-Ceb_HUZh.js";
 import { mkdir, readFile, realpath, rename, stat } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { dirname, extname, join, parse, resolve, sep } from "node:path";
@@ -28,7 +28,7 @@ function armHardExit(ms, { exit = exitProcess, setTimer = unrefTimer, err = (tex
 	}).unref();
 }
 var USAGE = `Usage:
-  arcue open <file> [--clip <name>] [--frame <number>] [--view <name>] [--move]
+  arcue open <file> [--clip <name>] [--frame <number>] [--view <name>] [--move] [--compare]
       Opens a model in Arcue. The model loads with the files its composition lists. Run by an agent, it shows the
       model in that agent session's view: the page of Arcue in the browser whose address "arcue status" prints, which
       holds the model until that page is open. Without Arcue in the browser, the desktop app shows it in its window,
@@ -40,6 +40,9 @@ var USAGE = `Usage:
       --view names the session, in place of ARCUE_VIEW, CLAUDE_CODE_SESSION_ID, CODEX_SESSION_ID or CODEX_THREAD_ID,
       the first of which that is set names it otherwise.
       --move takes the model into this session's view when another view shows it. Unsaved comment text keeps it there.
+      --compare reads the file again, then shows the version before it beside it, with one camera, and prints what
+      moved at rest. Arcue holds the last versions it loaded while the model was open, until it stops, so open the
+      model before changing it. Exits with 1 when it holds none.
   arcue inspect <file> [--json]
       Imports a model without the app and summarizes its meshes, parts, bones, materials, clips and warnings,
       composed with the files its composition lists, as opening it would.
@@ -98,6 +101,7 @@ function parseArgs(args) {
 	let frame;
 	let view;
 	let move = false;
+	let compare = false;
 	for (let index = 0; index < rest.length; index++) {
 		const arg = rest[index] ?? "";
 		const [flag, inline] = arg.startsWith("--") && arg.includes("=") ? splitOnce(arg, "=") : [arg, void 0];
@@ -108,6 +112,7 @@ function parseArgs(args) {
 			else if (flag === "--view") view = value;
 			else frame = parseFrame(value);
 		} else if (arg === "--move") move = true;
+		else if (arg === "--compare") compare = true;
 		else if (arg.startsWith("--")) throw new UsageError(`Unknown option "${arg}".`);
 		else if (path === void 0) path = arg;
 		else throw new UsageError(`"arcue open" takes one file, got "${path}" and "${arg}".`);
@@ -119,7 +124,8 @@ function parseArgs(args) {
 		...clip !== void 0 ? { clip } : {},
 		...frame !== void 0 ? { frame } : {},
 		...view !== void 0 ? { view } : {},
-		...move ? { move } : {}
+		...move ? { move } : {},
+		...compare ? { compare } : {}
 	};
 }
 function parseStatus(args) {
@@ -1298,14 +1304,20 @@ async function open(command, env, cwd, output, platform) {
 		if (view === null) {
 			const { assetId } = await connection.client.execute("asset.open", at);
 			output.out(`Opened ${path} in Arcue as ${assetId}.\n`);
+			if (command.compare) output.out(`${await compareLatest(connection.client, assetId)}\n`);
 			return 0;
 		}
-		const { text, shown } = openedInView(path, await connection.client.execute("asset.openInView", {
+		const opened = await connection.client.execute("asset.openInView", {
 			...at,
 			view,
 			move: command.move ?? false
-		}), url ? viewAddress(url, view) : null, url);
+		});
+		const { text, shown } = openedInView(path, opened, url ? viewAddress(url, view) : null, url);
 		output.out(`${text}\n`);
+		if (shown && command.compare) {
+			const showing = opened.shown === "view" || opened.shown === "window";
+			output.out(showing ? `${await compareLatest(connection.client, opened.assetId)}\n` : "Run arcue open --compare again once the page shows it.\n");
+		}
 		return shown ? 0 : 1;
 	} catch (error) {
 		if (!(error instanceof ArcueError)) throw error;
@@ -1316,6 +1328,18 @@ async function open(command, env, cwd, output, platform) {
 		throw error;
 	} finally {
 		connection.close();
+	}
+}
+/**
+* Reads the model's file again and shows the version before it beside it, for `arcue open --compare`. Its errors skip
+* the advice `open` gives for its own.
+*/
+async function compareLatest(client, assetId) {
+	try {
+		const { asset, version } = await versionBefore(client, assetId);
+		return await compareInView(client, asset, version);
+	} catch (error) {
+		throw error instanceof ArcueError ? new Error(error.message) : error;
 	}
 }
 /** What `arcue open` says when the running core predates agent sessions' views. */
@@ -1373,7 +1397,7 @@ async function mcp(command, env, cwd, options) {
 		if (failure?.includes(" is in use.")) failure = await detach(await anyFreePort());
 		if (failure !== null) throw new Error(failure);
 	};
-	const { bundledCardPage, bundledViewPage, serveMcp } = await import("./arcue-B4td-b4D.js");
+	const { bundledCardPage, bundledViewPage, serveMcp } = await import("./arcue-BxQ2wgiB.js");
 	const page = (path, name) => readFile(path, "utf8").catch((error) => {
 		if (!isMissing(error)) throw error;
 		throw new Error(`Arcue's ${name} page is missing from ${path}. Reinstall Arcue.`);

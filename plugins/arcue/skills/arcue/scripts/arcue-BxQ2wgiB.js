@@ -1,5 +1,5 @@
-import { D as readBridgeInfo, E as connectToCore, _ as warningPrompt, c as formatLabel, h as fromNativePath, l as inspectFile, p as systemClock, r as connectForOpen, s as formatInspection, t as import_websocket } from "./arcue-CEPUoWO8.js";
-import { $t as intersection, Bt as ArcueError, Ct as SERVE_CORE_PATH, Et as bridgeAuthorization, Gt as _enum, Ht as date, I as MODEL_FILE_EXTENSIONS, Jt as array, Kt as _null, O as VIEW_PARAMETER, Pt as MAX_FRAME_BYTES, Qt as int, Ut as datetime, Vt as COMMENT_ID_PATTERN, Wt as ZodNumber, Xt as discriminatedUnion, Yt as boolean, Zt as email, a as MAX_PIECE_BYTES, an as optional, c as WINDOW_CHANNEL_META_KEY, cn as string, dn as url, en as lazy, fn as safeParse, hn as NEVER, in as object, k as viewAddress, l as WINDOW_CHANNEL_TOOL, ln as union, mn as _coercedNumber, nn as looseObject, o as MCP_VIEW_META_KEY, on as preprocess, pn as toJSONSchema, qt as any, rn as number$1, s as MCP_VIEW_URI, sn as record, tn as literal, u as windowChannelInputSchema, un as unknown } from "./arcue-PVHOqF7E.js";
+import { M as readBridgeInfo, S as warningPrompt, b as fromNativePath, c as formatLabel, d as compareInView, f as describeChange, j as connectToCore, l as inspectFile, m as versionBefore, p as noEarlierVersion, r as connectForOpen, s as formatInspection, t as import_websocket, u as compareFailure, v as systemClock } from "./arcue-CnS8N0x_.js";
+import { $t as intersection, Bt as ArcueError, Ct as SERVE_CORE_PATH, Et as bridgeAuthorization, Gt as _enum, Ht as date, I as MODEL_FILE_EXTENSIONS, Jt as array, Kt as _null, O as VIEW_PARAMETER, Pt as MAX_FRAME_BYTES, Qt as int, Ut as datetime, Vt as COMMENT_ID_PATTERN, Wt as ZodNumber, Xt as discriminatedUnion, Yt as boolean, Zt as email, a as MAX_PIECE_BYTES, an as optional, c as WINDOW_CHANNEL_META_KEY, cn as string, dn as url, en as lazy, fn as safeParse, hn as NEVER, in as object, k as viewAddress, l as WINDOW_CHANNEL_TOOL, ln as union, mn as _coercedNumber, nn as looseObject, o as MCP_VIEW_META_KEY, on as preprocess, pn as toJSONSchema, qt as any, rn as number$1, s as MCP_VIEW_URI, sn as record, tn as literal, u as windowChannelInputSchema, un as unknown } from "./arcue-Ceb_HUZh.js";
 import { realpath, stat } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -17715,6 +17715,7 @@ function createArcueMcpServer(given) {
 	const leases = /* @__PURE__ */ new Map();
 	/** When `open_model` last showed each model, by its path, so a view of an earlier one can tell. */
 	const shownAt = /* @__PURE__ */ new Map();
+	const opened = /* @__PURE__ */ new Set();
 	let lastShown = 0;
 	const openWindow = options.openWindow ?? openWindowSocket;
 	/** Why Arcue in the browser last failed to start for a view, so views that call again soon do not start it again. */
@@ -17833,7 +17834,8 @@ function createArcueMcpServer(given) {
 			path: pathInput,
 			clip: clipInput.optional(),
 			frame: frameInput.optional(),
-			move: boolean().default(false).describe("Take the model from another session's view when one shows it.")
+			move: boolean().default(false).describe("Take the model from another session's view when one shows it."),
+			compare: boolean().default(false).describe("Read the file again and show the version before it beside it, with one camera; the result says what moved at rest. Arcue holds earlier versions of a model only while it stays open, so open it before changing it.")
 		}),
 		annotations: {
 			readOnlyHint: false,
@@ -17842,12 +17844,20 @@ function createArcueMcpServer(given) {
 			openWorldHint: false
 		},
 		_meta: { ui: { resourceUri: MCP_VIEW_URI } }
-	}, async ({ path, clip, frame, move }, { mcpReq: { signal } }) => {
+	}, async ({ path, clip, frame, move, compare }, { mcpReq: { signal } }) => {
 		const file = await modelFile(options.cwd, path);
 		const here = showsViews();
 		if (here) await relay.sweep();
 		return withCore(options, (core) => leased(leases, core, file, true, async () => {
 			const open = await openAsset(core, file);
+			let before = null;
+			let compared = null;
+			if (compare) try {
+				if (!open) throw noEarlierVersion(basename(file));
+				before = await versionBefore(core.client, open.assetId);
+			} catch (error) {
+				compared = compareFailure(error);
+			}
 			const at = open?.path ?? file;
 			let named = clip;
 			if (clip !== void 0) {
@@ -17876,13 +17886,16 @@ function createArcueMcpServer(given) {
 				const shownPath = assets.find((asset) => asset.assetId === assetId)?.path ?? fromNativePath(file);
 				lastShown = Math.max(Date.now(), lastShown + 1);
 				shownAt.set(shownPath, lastShown);
+				const shownLine = `Arcue shows ${name} as ${assetId} in its view in this conversation.`;
+				if (before !== null) compared = await describeChange(core.client, before.asset, before.version).catch(compareFailure);
 				return viewResult({
 					path: shownPath,
 					assetId,
 					shownAt: lastShown,
 					...named !== void 0 ? { clip: named } : {},
-					...frame !== void 0 ? { frame } : {}
-				}, text(`Arcue shows ${name} as ${assetId} in its view in this conversation.`));
+					...frame !== void 0 ? { frame } : {},
+					...before !== null ? { compare: before.version } : {}
+				}, text(compared === null ? shownLine : `${shownLine}\n${compared}`));
 			}
 			const lines = startedLine(core);
 			if (shown === "view") lines.push(`Arcue shows ${name} in this session's page as ${assetId}.`);
@@ -17890,6 +17903,9 @@ function createArcueMcpServer(given) {
 			else if (shown === "window") lines.push(`Arcue shows ${name} in the Arcue app as ${assetId}.`);
 			else if (core.page !== null) lines.push(`Arcue holds ${name} as ${assetId} until this session's page opens: ${core.page}`);
 			else lines.push(`Arcue holds ${name} as ${assetId} until one of its windows opens.`);
+			if (before !== null && shown !== "held") compared = await compareInView(core.client, before.asset, before.version).catch(compareFailure);
+			else if (before !== null) compared = "Call open_model with compare again once a window shows it.";
+			if (compared !== null) lines.push(compared);
 			return result(text(lines.join("\n")));
 		}), here ? "serve" : "open");
 	});
@@ -17911,9 +17927,15 @@ function createArcueMcpServer(given) {
 			const id = await relay.open();
 			const latest = isLatest();
 			if (path !== void 0 && at !== void 0 && latest && (shownAt.has(path) || shownAt.size < MAX_SHOWN)) shownAt.set(path, at);
+			const fresh = at === void 0 || !opened.has(at);
+			if (at !== void 0 && fresh) {
+				opened.add(at);
+				if (opened.size > MAX_SHOWN) opened.delete(opened.values().next().value ?? at);
+			}
 			return channelResult({
 				channel: id,
-				latest
+				latest,
+				fresh
 			});
 		}
 		if (channel === void 0) throw new Error(`${op} needs the channel.`);

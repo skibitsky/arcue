@@ -6192,7 +6192,17 @@ var assetSummarySchema = object({
 	/** Why the latest load failed; the previous version stays on screen. */
 	error: string().nullable(),
 	/** Absolute path of the model's composition file while the version on screen applies it. */
-	composition: string().min(1).optional()
+	composition: string().min(1).optional(),
+	/**
+	* Ids of other versions the core still holds from this run, latest shown first, which view.compare can show beside
+	* the version on screen. Absent when there is none.
+	*/
+	earlierVersions: array(string().min(1)).optional(),
+	/**
+	* With `earlierVersions`: when the model file was last written for the version on screen and each earlier version, as
+	* the core read it while loading that version in this run, by version id.
+	*/
+	exportedAt: record(string().min(1), datetime()).optional()
 });
 //#endregion
 //#region ../../packages/protocol/src/author.ts
@@ -8069,6 +8079,14 @@ var splitViewSchema = object({
 	}, cameraSplitSchema),
 	focused: indexSchema
 }).refine((split) => paneLeaves(split.panes).length <= 8, `A view has at most 8 panes.`).refine((split) => split.focused < paneLeaves(split.panes).length, "The focused pane must be one of the panes.");
+/**
+* An earlier version shown beside the version on screen, in two panes side by side with one camera, the earlier on
+* the left. `heatmap` tints where the versions differ.
+*/
+var compareViewSchema = object({
+	version: string().min(1),
+	heatmap: boolean()
+});
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 var viewStateSchema = object({
 	camera: cameraAnchorSchema,
@@ -8095,7 +8113,9 @@ var viewStateSchema = object({
 	/** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
 	note: string().max(1e5).optional(),
 	/** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
-	split: splitViewSchema.optional().catch(void 0)
+	split: splitViewSchema.optional().catch(void 0),
+	/** The earlier version shown beside this one. It lasts only while the core holds that version. */
+	compare: compareViewSchema.optional().catch(void 0)
 });
 object({
 	tabs: array(object({
@@ -8441,7 +8461,7 @@ var commentRef = {
 var commentTextSchema = string().trim().min(1);
 /** A clip's name in the file, such as "Armature|Charge". */
 var clipNameSchema = string().min(1);
-var versionIdSchema = string().min(1);
+var versionIdSchema$1 = string().min(1);
 /** An absolute path, or one relative to the model's folder. */
 var compositionMemberSchema = string().min(1);
 var compositionOutput = object({ 
@@ -8508,7 +8528,7 @@ var commands = {
 			...assetRef$1,
 			text: commentTextSchema,
 			/** The asset version the target and time were picked on. The core rejects a version that is no longer current. */
-			version: versionIdSchema,
+			version: versionIdSchema$1,
 			time: timeSelectionSchema,
 			target: spatialAnchorSchema.nullable(),
 			camera: cameraAnchorSchema,
@@ -8525,7 +8545,7 @@ var commands = {
 		input: object({
 			...commentRef,
 			text: commentTextSchema.optional(),
-			version: versionIdSchema.optional(),
+			version: versionIdSchema$1.optional(),
 			time: timeSelectionSchema.optional(),
 			target: spatialAnchorSchema.nullable().optional(),
 			camera: cameraAnchorSchema.optional(),
@@ -8850,6 +8870,16 @@ var commands = {
 		input: object({
 			...assetRef$1,
 			pane: indexSchema.optional()
+		}),
+		output: _void()
+	}),
+	"view.compare": command({
+		description: "Show an earlier version of the model, one asset.list names in earlierVersions, beside the version on screen: two panes side by side with one camera, clip and frame, the earlier on the left. heatmap tints where they differ at rest, as scene.diff measures; it starts on. A null version goes back to one view, as does any other layout.",
+		runsIn: "view",
+		input: object({
+			...assetRef$1,
+			version: versionIdSchema$1.nullable(),
+			heatmap: boolean().optional()
 		}),
 		output: _void()
 	}),
@@ -9509,6 +9539,36 @@ var assetInspectionSchema = object({
 var assetRef = { assetId: assetIdSchema };
 /** Not validated: a scene is large typed data that the core itself produced. */
 var sceneDescriptionSchema = custom();
+var versionIdSchema = string().min(1);
+/** Numbers the transports carry as a Float32Array. */
+var float32Schema = custom((value) => value instanceof Float32Array, "Expected numbers.");
+/** How one mesh changed between two versions, as `scene.diff` lists it. */
+var meshDiffSchema = object({
+	/** The mesh's node path; a mesh from another file of a composition has that file as a prefix. */
+	mesh: string().min(1),
+	change: _enum([
+		"same",
+		"moved",
+		"remeshed",
+		"added",
+		"removed"
+	]),
+	/** Source vertices of the newer mesh, or of the older one when it was removed. */
+	vertices: int().nonnegative(),
+	/**
+	* Vertices that moved: of the newer mesh while it keeps its triangles; of either version, off the other's surface,
+	* when it was remeshed; all of an added or removed mesh's.
+	*/
+	moved: int().nonnegative(),
+	/** The farthest a vertex moved, in meters; 0 for an added or removed mesh. */
+	maxDistance: number().nonnegative(),
+	/**
+	* With `distances`: how far each source vertex of the older mesh is from the newer mesh, and each of the newer from
+	* the older; null for the side without the mesh.
+	*/
+	older: float32Schema.nullable().optional(),
+	newer: float32Schema.nullable().optional()
+});
 /** A material's texture slot as `scene.materials` lists it. */
 var materialSlotSchema = object({
 	slot: textureSlotSchema,
@@ -9562,11 +9622,30 @@ var queries = {
 		output: settingsSchema
 	}),
 	"scene.get": query({
-		description: "Get the parsed scene of the asset version on screen, with that version's id.",
-		input: object(assetRef),
+		description: "Get the parsed scene of the asset version on screen, with that version's id, or of an earlier version asset.list names in earlierVersions.",
+		input: object({
+			...assetRef,
+			version: versionIdSchema.optional()
+		}),
 		output: object({
 			version: string().min(1),
 			scene: sceneDescriptionSchema
+		})
+	}),
+	"scene.diff": query({
+		description: "Tell what changed at rest between an earlier version of the asset, one asset.list names in earlierVersions, and the version on screen or another held version: each mesh by node path, whether it is the same, moved, remeshed, added or removed, how many of its vertices moved and how far the farthest moved, in meters. A remeshed mesh is measured to the other version's surface. distances adds each vertex's distance, for drawing.",
+		input: object({
+			...assetRef,
+			from: versionIdSchema,
+			to: versionIdSchema.optional(),
+			distances: boolean().optional()
+		}),
+		output: object({
+			from: versionIdSchema,
+			to: versionIdSchema,
+			/** Distances up to this many meters count as unmoved. */
+			threshold: number().nonnegative(),
+			meshes: array(meshDiffSchema)
 		})
 	}),
 	"scene.parts": query({
@@ -9664,7 +9743,9 @@ object({
 	shownAt: int().min(0),
 	/** The clip and frame it was shown at, which the view shows again when it opens the model again. */
 	clip: string().min(1).optional(),
-	frame: int().min(0).max(4294967295).optional()
+	frame: int().min(0).max(4294967295).optional(),
+	/** An earlier version the view shows beside the model when it first shows it, as view.compare does. */
+	compare: string().min(1).optional()
 });
 var channelPieceSchema = object({
 	data: string().max(Math.ceil(MAX_PIECE_BYTES / 3) * 4).regex(/^[A-Za-z0-9+/]*={0,2}$/, "Expected base64."),
@@ -9694,6 +9775,7 @@ var windowChannelInputSchema = object({
 object({
 	channel: channelIdSchema.optional(),
 	latest: boolean().optional(),
+	fresh: boolean().optional(),
 	next: int().min(0).optional(),
 	from: int().min(0).optional(),
 	pieces: array(channelPieceSchema).optional(),

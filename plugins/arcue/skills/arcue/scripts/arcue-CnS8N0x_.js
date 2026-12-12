@@ -1,4 +1,4 @@
-import { $ as parseStoredPath, A as viewNameSchema, At as coreKindOf, B as keysModelBones, Bt as ArcueError, C as isEnvelope, D as isCommandName, Dt as bridgeInfoFile, E as commands, F as IMAGE_FILE_EXTENSIONS, Ft as framedChannel, H as viewStateSchema, I as MODEL_FILE_EXTENSIONS, J as countInRanges, K as lastFrame, L as animatesModel, M as warningId, Mt as launchInfoSchema, N as screenshotOwner, Nt as sharesReviews, Ot as bridgeInfoSchema, P as COMPOSITION_FILE_NAME, Q as materialSlots, R as compositionFileSchema, Rt as callEach, S as withTransfer, T as reviewFormat, Tt as acceptBridge, V as memberRoles, Vt as COMMENT_ID_PATTERN, X as encodeRanges, Y as decodeRanges, Z as rangesWithin, _ as importFindFileInputSchema, _t as TEXTURE_SLOTS, at as findNode, bt as LAST_CORE_FILE, ct as describeTextureUses, d as LOCKS_FOLDER, et as fileNameOf, f as START_LOCK_FILE, ft as isDefaultPartView, g as queries, gt as TEXTURE_REF_NAMES, h as isQueryName, ht as TEXTURE_REF_KEYS, i as roundDataSchema, it as composeScene, j as settingsSchema, jt as lastCoreSchema, kt as connectBridge, lt as importWarning, m as lockWaitingSchema, mt as shownByDefault, nt as sameTopology, ot as memberPath, p as lockRecordSchema, pt as knownPartView, r as jsonFrameCodec, st as splitMemberPath, t as portEndpoint, tt as imageMimeType, v as importReadFileInputSchema, w as reviewFileSchema, x as createPeer, xt as LAUNCH_INFO_FILE, y as importRequests, yt as HANDSHAKE_MAX_FRAME_BYTES, z as joinsByName, zt as reportListenerError } from "./arcue-PVHOqF7E.js";
+import { $ as parseStoredPath, A as viewNameSchema, At as coreKindOf, B as keysModelBones, Bt as ArcueError, C as isEnvelope, D as isCommandName, Dt as bridgeInfoFile, E as commands, F as IMAGE_FILE_EXTENSIONS, Ft as framedChannel, H as viewStateSchema, I as MODEL_FILE_EXTENSIONS, J as countInRanges, K as lastFrame, L as animatesModel, M as warningId, Mt as launchInfoSchema, N as screenshotOwner, Nt as sharesReviews, Ot as bridgeInfoSchema, P as COMPOSITION_FILE_NAME, Q as materialSlots, R as compositionFileSchema, Rt as callEach, S as withTransfer, T as reviewFormat, Tt as acceptBridge, V as memberRoles, Vt as COMMENT_ID_PATTERN, X as encodeRanges, Y as decodeRanges, Z as rangesWithin, _ as importFindFileInputSchema, _t as TEXTURE_SLOTS, at as findNode, bt as LAST_CORE_FILE, ct as describeTextureUses, d as LOCKS_FOLDER, et as fileNameOf, f as START_LOCK_FILE, ft as isDefaultPartView, g as queries, gt as TEXTURE_REF_NAMES, h as isQueryName, ht as TEXTURE_REF_KEYS, i as roundDataSchema, it as composeScene, j as settingsSchema, jt as lastCoreSchema, kt as connectBridge, lt as importWarning, m as lockWaitingSchema, mt as shownByDefault, nt as sameTopology, ot as memberPath, p as lockRecordSchema, pt as knownPartView, r as jsonFrameCodec, st as splitMemberPath, t as portEndpoint, tt as imageMimeType, v as importReadFileInputSchema, w as reviewFileSchema, x as createPeer, xt as LAUNCH_INFO_FILE, y as importRequests, yt as HANDSHAKE_MAX_FRAME_BYTES, z as joinsByName, zt as reportListenerError } from "./arcue-Ceb_HUZh.js";
 import { createRequire } from "node:module";
 import * as fs from "node:fs/promises";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
@@ -190,6 +190,243 @@ function closestWeights(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, out) {
 	return assign(out, 1 - v - w, v, w);
 }
 //#endregion
+//#region ../../packages/scene/src/triangle-tree.ts
+var LEAF_SIZE$1 = 4;
+/** A triangle whose corners lie this close to a line, relative to its edges, is measured as its edges. */
+var FLAT = 1e-12;
+/**
+* A bounding volume hierarchy over a mesh's triangles that finds the exact distance from a point to the nearest point
+* of the surface.
+*/
+var TriangleTree = class {
+	/** Per node: min x, y, z, then max x, y, z. */
+	#bounds;
+	/** Per node: its first child, or for a leaf the start of its triangles in `#order`, as `-start - 1`. */
+	#first;
+	/** Per node: how many triangles a leaf holds; 0 for an inner node. */
+	#count;
+	#order;
+	/** Each triangle's corners, nine coordinates, in the order of `#order`. */
+	#corners;
+	#stack;
+	/** The triangle nearest the last point asked about, whose distance bounds the next search. */
+	#last = 0;
+	/** `triangles` holds three vertex numbers per triangle, into `positions` with three coordinates per vertex. */
+	constructor(positions, triangles) {
+		const count = Math.floor(triangles.length / 3);
+		const capacity = Math.max(1, 2 * count);
+		this.#bounds = new Float32Array(capacity * 6);
+		this.#first = new Int32Array(capacity);
+		this.#count = new Uint32Array(capacity);
+		this.#order = new Uint32Array(count);
+		const boxes = new Float32Array(count * 6);
+		const centers = new Float32Array(count * 3);
+		for (let triangle = 0; triangle < count; triangle++) {
+			this.#order[triangle] = triangle;
+			for (let axis = 0; axis < 3; axis++) {
+				const a = positions[(triangles[triangle * 3] ?? 0) * 3 + axis] ?? 0;
+				const b = positions[(triangles[triangle * 3 + 1] ?? 0) * 3 + axis] ?? 0;
+				const c = positions[(triangles[triangle * 3 + 2] ?? 0) * 3 + axis] ?? 0;
+				boxes[triangle * 6 + axis] = Math.min(a, b, c);
+				boxes[triangle * 6 + 3 + axis] = Math.max(a, b, c);
+				centers[triangle * 3 + axis] = (a + b + c) / 3;
+			}
+		}
+		let used = 1;
+		const spread = /* @__PURE__ */ new Float64Array(6);
+		const work = [[
+			0,
+			0,
+			count
+		]];
+		for (let item = work.pop(); item; item = work.pop()) {
+			const [node, start, end] = item;
+			this.#fitNode(node, start, end, boxes, centers, spread);
+			if (end - start <= LEAF_SIZE$1) {
+				this.#first[node] = -start - 1;
+				this.#count[node] = end - start;
+				continue;
+			}
+			let axis = 0;
+			for (let candidate = 1; candidate < 3; candidate++) if ((spread[3 + candidate] ?? 0) - (spread[candidate] ?? 0) > (spread[3 + axis] ?? 0) - (spread[axis] ?? 0)) axis = candidate;
+			const cut = ((spread[axis] ?? 0) + (spread[3 + axis] ?? 0)) / 2;
+			let middle = partition(this.#order, centers, axis, cut, start, end);
+			if (middle === start || middle === end) middle = start + end >> 1;
+			const left = used;
+			used += 2;
+			this.#first[node] = left;
+			this.#count[node] = 0;
+			work.push([
+				left,
+				start,
+				middle
+			], [
+				left + 1,
+				middle,
+				end
+			]);
+		}
+		this.#stack = new Int32Array(Math.max(64, used));
+		this.#corners = new Float32Array(count * 9);
+		for (let slot = 0; slot < count; slot++) {
+			const triangle = this.#order[slot] ?? 0;
+			for (let corner = 0; corner < 3; corner++) {
+				const vertex = (triangles[triangle * 3 + corner] ?? 0) * 3;
+				this.#corners.set(positions.subarray(vertex, vertex + 3), slot * 9 + corner * 3);
+			}
+		}
+	}
+	/** The distance from the point to the nearest point of the surface; Infinity for a mesh without triangles. */
+	distance(x, y, z) {
+		if (this.#order.length === 0) return Number.POSITIVE_INFINITY;
+		let best = this.#triangleDistance(this.#last, x, y, z);
+		const stack = this.#stack;
+		let top = 0;
+		stack[top++] = 0;
+		while (top > 0) {
+			const node = stack[--top] ?? 0;
+			if (this.#boxDistance(node, x, y, z) >= best) continue;
+			const first = this.#first[node] ?? 0;
+			if (first < 0) {
+				const start = -first - 1;
+				const end = start + (this.#count[node] ?? 0);
+				for (let slot = start; slot < end; slot++) {
+					const squared = this.#triangleDistance(slot, x, y, z);
+					if (squared < best) {
+						best = squared;
+						this.#last = slot;
+					}
+				}
+				continue;
+			}
+			const near = this.#boxDistance(first, x, y, z);
+			const far = this.#boxDistance(first + 1, x, y, z);
+			if (near <= far) {
+				if (far < best) stack[top++] = first + 1;
+				if (near < best) stack[top++] = first;
+			} else {
+				if (near < best) stack[top++] = first;
+				if (far < best) stack[top++] = first + 1;
+			}
+		}
+		return Math.sqrt(best);
+	}
+	/** Sets the node's box from its triangles', and `spread` to the box of their centers. */
+	#fitNode(node, start, end, boxes, centers, spread) {
+		const box = [
+			Number.POSITIVE_INFINITY,
+			Number.POSITIVE_INFINITY,
+			Number.POSITIVE_INFINITY,
+			Number.NEGATIVE_INFINITY,
+			Number.NEGATIVE_INFINITY,
+			Number.NEGATIVE_INFINITY
+		];
+		spread.set(box);
+		for (let slot = start; slot < end; slot++) {
+			const triangle = this.#order[slot] ?? 0;
+			for (let axis = 0; axis < 3; axis++) {
+				const low = boxes[triangle * 6 + axis] ?? 0;
+				const high = boxes[triangle * 6 + 3 + axis] ?? 0;
+				const center = centers[triangle * 3 + axis] ?? 0;
+				if (low < (box[axis] ?? 0)) box[axis] = low;
+				if (high > (box[axis + 3] ?? 0)) box[axis + 3] = high;
+				if (center < (spread[axis] ?? 0)) spread[axis] = center;
+				if (center > (spread[axis + 3] ?? 0)) spread[axis + 3] = center;
+			}
+		}
+		this.#bounds.set(box, node * 6);
+	}
+	/** The squared distance from the point to the node's box. */
+	#boxDistance(node, x, y, z) {
+		const at = node * 6;
+		const b = this.#bounds;
+		const dx = Math.max((b[at] ?? 0) - x, 0, x - (b[at + 3] ?? 0));
+		const dy = Math.max((b[at + 1] ?? 0) - y, 0, y - (b[at + 4] ?? 0));
+		const dz = Math.max((b[at + 2] ?? 0) - z, 0, z - (b[at + 5] ?? 0));
+		return dx * dx + dy * dy + dz * dz;
+	}
+	/** The squared distance from the point to the triangle in a slot, after Ericson's closest point on a triangle. */
+	#triangleDistance(slot, px, py, pz) {
+		const c = this.#corners;
+		const at = slot * 9;
+		const ax = c[at] ?? 0;
+		const ay = c[at + 1] ?? 0;
+		const az = c[at + 2] ?? 0;
+		const bx = c[at + 3] ?? 0;
+		const by = c[at + 4] ?? 0;
+		const bz = c[at + 5] ?? 0;
+		const cx = c[at + 6] ?? 0;
+		const cy = c[at + 7] ?? 0;
+		const cz = c[at + 8] ?? 0;
+		const abx = bx - ax;
+		const aby = by - ay;
+		const abz = bz - az;
+		const acx = cx - ax;
+		const acy = cy - ay;
+		const acz = cz - az;
+		const apx = px - ax;
+		const apy = py - ay;
+		const apz = pz - az;
+		const bcx = cx - bx;
+		const bcy = cy - by;
+		const bcz = cz - bz;
+		const nx = aby * acz - abz * acy;
+		const ny = abz * acx - abx * acz;
+		const nz = abx * acy - aby * acx;
+		if (nx * nx + ny * ny + nz * nz <= FLAT * (abx * abx + aby * aby + abz * abz) * (acx * acx + acy * acy + acz * acz)) return Math.min(segmentDistance(apx, apy, apz, abx, aby, abz), segmentDistance(apx, apy, apz, acx, acy, acz), segmentDistance(px - bx, py - by, pz - bz, bcx, bcy, bcz));
+		const d1 = abx * apx + aby * apy + abz * apz;
+		const d2 = acx * apx + acy * apy + acz * apz;
+		if (d1 <= 0 && d2 <= 0) return squared(apx, apy, apz);
+		const bpx = px - bx;
+		const bpy = py - by;
+		const bpz = pz - bz;
+		const d3 = abx * bpx + aby * bpy + abz * bpz;
+		const d4 = acx * bpx + acy * bpy + acz * bpz;
+		if (d3 >= 0 && d4 <= d3) return squared(bpx, bpy, bpz);
+		const vc = d1 * d4 - d3 * d2;
+		if (vc <= 0 && d1 >= 0 && d3 <= 0) return segmentDistance(apx, apy, apz, abx, aby, abz);
+		const cpx = px - cx;
+		const cpy = py - cy;
+		const cpz = pz - cz;
+		const d5 = abx * cpx + aby * cpy + abz * cpz;
+		const d6 = acx * cpx + acy * cpy + acz * cpz;
+		if (d6 >= 0 && d5 <= d6) return squared(cpx, cpy, cpz);
+		const vb = d5 * d2 - d1 * d6;
+		if (vb <= 0 && d2 >= 0 && d6 <= 0) return segmentDistance(apx, apy, apz, acx, acy, acz);
+		const va = d3 * d6 - d5 * d4;
+		if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return segmentDistance(bpx, bpy, bpz, bcx, bcy, bcz);
+		const denominator = va + vb + vc;
+		const v = vb / denominator;
+		const w = vc / denominator;
+		return squared(apx - abx * v - acx * w, apy - aby * v - acy * w, apz - abz * v - acz * w);
+	}
+};
+function squared(x, y, z) {
+	return x * x + y * y + z * z;
+}
+/** The squared distance from a point to a segment, both from the segment's start; a segment of no length is a point. */
+function segmentDistance(px, py, pz, ex, ey, ez) {
+	const length = ex * ex + ey * ey + ez * ez;
+	const t = length > 0 ? Math.min(1, Math.max(0, (px * ex + py * ey + pz * ez) / length)) : 0;
+	return squared(px - t * ex, py - t * ey, pz - t * ez);
+}
+/** Moves the triangles whose centers lie below `cut` on `axis` to the front of `order[start..end)`; returns where the rest begin. */
+function partition(order, centers, axis, cut, start, end) {
+	let low = start;
+	let high = end - 1;
+	while (low <= high) {
+		const triangle = order[low] ?? 0;
+		if ((centers[triangle * 3 + axis] ?? 0) < cut) {
+			low++;
+			continue;
+		}
+		order[low] = order[high] ?? 0;
+		order[high] = triangle;
+		high--;
+	}
+	return low;
+}
+//#endregion
 //#region ../../packages/scene/src/vertex-index.ts
 var LEAF_SIZE = 16;
 /** Exact nearest vertices of fixed positions, preserving source indices and choosing the lowest index on ties. */
@@ -299,6 +536,129 @@ function boxDistance(node, point) {
 		squared += delta * delta;
 	}
 	return squared;
+}
+//#endregion
+//#region ../../packages/scene/src/diff.ts
+/** A vertex counts as moved when it moved farther than this share of the model's size. */
+var MOVED_SHARE = 1e-5;
+/** Float noise grows with the distance from the origin: no vertex counts as moved by less than this share of it. */
+var NOISE_SHARE = 1e-6;
+/**
+* What changed between two versions of a model at rest, mesh by mesh, matched by node path. Each source vertex gets
+* its distance from the other version: to the same vertex while the mesh keeps its triangles, otherwise to the nearest
+* point of the other version's surface. A mesh without vertices in one version counts as added or removed.
+*/
+function diffScenes(older, newer) {
+	const threshold = Math.max(MOVED_SHARE * Math.max(sizeOf(newer), sizeOf(older), .001), NOISE_SHARE * Math.max(reachOf(newer), reachOf(older)));
+	const before = meshesByPath(older);
+	const after = meshesByPath(newer);
+	const meshes = [];
+	let maxDistance = 0;
+	const whole = (path, mesh, change) => {
+		const vertices = mesh.sourceVertexCount;
+		return {
+			mesh: path,
+			change,
+			vertices,
+			moved: vertices,
+			maxDistance: 0,
+			older: null,
+			newer: null
+		};
+	};
+	for (const [path, mesh] of after) {
+		const previous = before.get(path);
+		if (!previous || previous.sourceVertexCount === 0) {
+			meshes.push(whole(path, mesh, "added"));
+			continue;
+		}
+		if (mesh.sourceVertexCount === 0) {
+			meshes.push(whole(path, previous, "removed"));
+			continue;
+		}
+		const diff = diffMesh(path, previous, mesh, threshold);
+		maxDistance = Math.max(maxDistance, diff.maxDistance);
+		meshes.push(diff);
+	}
+	for (const [path, mesh] of before) if (!after.has(path)) meshes.push(whole(path, mesh, "removed"));
+	return {
+		meshes,
+		maxDistance,
+		threshold
+	};
+}
+function diffMesh(path, older, newer, threshold) {
+	const kept = sameTopology(older.topology, newer.topology);
+	const newerDistances = kept ? vertexDistances(older.restPositions, newer.restPositions) : surfaceDistances(newer.restPositions, older);
+	const olderDistances = kept ? newerDistances : surfaceDistances(older.restPositions, newer);
+	let moved = 0;
+	let maxDistance = 0;
+	for (const distance of newerDistances) {
+		if (distance > threshold) moved++;
+		if (distance > maxDistance) maxDistance = distance;
+	}
+	if (!kept) for (const distance of olderDistances) {
+		if (distance > threshold) moved++;
+		if (distance > maxDistance) maxDistance = distance;
+	}
+	return {
+		mesh: path,
+		change: !kept ? "remeshed" : moved > 0 ? "moved" : "same",
+		vertices: newer.sourceVertexCount,
+		moved,
+		maxDistance,
+		older: olderDistances,
+		newer: newerDistances
+	};
+}
+function vertexDistances(from, to) {
+	const count = Math.min(from.length, to.length) / 3;
+	const distances = new Float32Array(to.length / 3);
+	for (let vertex = 0; vertex < count; vertex++) {
+		const at = vertex * 3;
+		distances[vertex] = Math.hypot((to[at] ?? 0) - (from[at] ?? 0), (to[at + 1] ?? 0) - (from[at + 1] ?? 0), (to[at + 2] ?? 0) - (from[at + 2] ?? 0));
+	}
+	return distances;
+}
+/**
+* Each point's distance to the nearest point of `surface`, or to its nearest vertex when it has no triangles.
+*/
+function surfaceDistances(points, surface) {
+	const count = Math.floor(points.length / 3);
+	const distances = new Float32Array(count);
+	const triangles = sourceIndices(surface.indices, surface.sourceVertex);
+	const tree = triangles.length >= 3 ? new TriangleTree(surface.restPositions, triangles) : null;
+	const index = tree ? null : new VertexIndex(surface.restPositions);
+	for (let vertex = 0; vertex < count; vertex++) {
+		const x = points[vertex * 3] ?? 0;
+		const y = points[vertex * 3 + 1] ?? 0;
+		const z = points[vertex * 3 + 2] ?? 0;
+		const distance = tree ? tree.distance(x, y, z) : index?.nearest([
+			x,
+			y,
+			z
+		])?.distance ?? 0;
+		distances[vertex] = Number.isFinite(distance) ? distance : 0;
+	}
+	return distances;
+}
+function meshesByPath(scene) {
+	const meshes = /* @__PURE__ */ new Map();
+	for (const node of scene.nodes) {
+		const mesh = node.mesh === null ? void 0 : scene.meshes[node.mesh];
+		if (mesh && !meshes.has(node.path)) meshes.set(node.path, mesh);
+	}
+	return meshes;
+}
+function sizeOf(scene) {
+	const { min, max } = scene.bounds;
+	const size = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+	return Number.isFinite(size) ? size : 0;
+}
+/** The farthest any corner of the scene's bounds is from the origin along an axis. */
+function reachOf(scene) {
+	const reach = Math.max(...scene.bounds.min.map(Math.abs), ...scene.bounds.max.map(Math.abs));
+	return Number.isFinite(reach) ? reach : 0;
 }
 //#endregion
 //#region ../../packages/protocol/src/transport/remote-client.ts
@@ -3274,6 +3634,10 @@ var OpenAsset = class {
 	status = "loading";
 	version = null;
 	scene = null;
+	/** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
+	held = /* @__PURE__ */ new Map();
+	#diffs = /* @__PURE__ */ new Map();
+	#exportedAt = /* @__PURE__ */ new Map();
 	error = null;
 	viewState = null;
 	/** The connection of the window that shows the asset. */
@@ -3361,7 +3725,62 @@ var OpenAsset = class {
 			error: this.error
 		};
 		if (this.composition !== null) summary.composition = this.composition;
+		if (this.held.size > 0) {
+			summary.earlierVersions = [...this.held.keys()].reverse();
+			summary.exportedAt = Object.fromEntries(this.#exportedAt);
+		}
 		return summary;
+	}
+	/**
+	* Puts a new version on screen, holding the one it replaces for `view.compare`. Images that did not change keep one
+	* copy of their bytes. `exportedAt` is when the model file was written, as this load read it.
+	*/
+	show(version, scene, exportedAt) {
+		if (this.version !== null && this.scene !== null && this.version !== version) {
+			shareTextures(scene, [this.scene, ...this.held.values()]);
+			this.held.delete(version);
+			this.held.delete(this.version);
+			this.held.set(this.version, this.scene);
+			for (const id of this.held.keys()) {
+				if (this.held.size <= 3) break;
+				this.held.delete(id);
+			}
+		}
+		this.held.delete(version);
+		this.version = version;
+		this.scene = scene;
+		this.#exportedAt.set(version, exportedAt);
+		for (const id of this.#exportedAt.keys()) if (!this.#holds(id)) this.#exportedAt.delete(id);
+		for (const [key, entry] of this.#diffs) if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
+	}
+	/** What changed from one version on screen or held to another, measured once per pair. */
+	diffOf(from, to) {
+		const older = this.sceneOf(from);
+		const newer = this.sceneOf(to);
+		const key = `${older.version} ${newer.version}`;
+		const known = this.#diffs.get(key);
+		if (known) return known;
+		const entry = {
+			from: older.version,
+			to: newer.version,
+			diff: diffScenes(older.scene, newer.scene)
+		};
+		this.#diffs.set(key, entry);
+		return entry;
+	}
+	#holds(version) {
+		return version === this.version || this.held.has(version);
+	}
+	/** The scene of the version on screen or of a held one. */
+	sceneOf(version) {
+		const loaded = this.loaded();
+		if (version === void 0 || version === loaded.version) return loaded;
+		const scene = this.held.get(version);
+		if (!scene) throw new ArcueError("not-found", `Arcue no longer holds version ${version} of ${this.name}. It keeps the last 3 versions it loaded while the model was open.`);
+		return {
+			scene,
+			version
+		};
 	}
 	loaded() {
 		if (!this.scene || this.version === null) throw new ArcueError("unavailable", `${this.name} has not loaded yet.`);
@@ -3385,6 +3804,21 @@ function findComment(review, commentId) {
 	const comment = review.comments.find((entry) => entry.id === commentId);
 	if (!comment) throw new ArcueError("not-found", `There is no comment ${commentId}.`);
 	return comment;
+}
+/** Points each image of the scene whose bytes another scene has at those bytes, so that the versions share them. */
+function shareTextures(scene, others) {
+	for (const texture of scene.textures) for (const other of others) {
+		const same = other.textures.find((candidate) => candidate.mimeType === texture.mimeType && sameBytes(candidate.bytes, texture.bytes));
+		if (!same) continue;
+		texture.bytes = same.bytes;
+		break;
+	}
+}
+function sameBytes(a, b) {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+	return true;
 }
 //#endregion
 //#region ../../packages/core/src/warnings.ts
@@ -4916,7 +5350,25 @@ var ArcueCore = class ArcueCore {
 				view: this.#ownerOf(asset),
 				window: null
 			}, args, false);
-		})), registry.handleQuery("asset.list", () => ({ assets: [...this.#assets.values()].map((asset) => asset.summary) })), registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review), registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })), registry.handleQuery("viewState.get", (args) => this.#asset(args.assetId).viewState), registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).loaded()), registry.handleQuery("scene.parts", (args) => ({ parts: partsOf(this.#asset(args.assetId).loaded().scene) })), registry.handleQuery("scene.materials", (args) => ({ materials: materialSlots(this.#asset(args.assetId).loaded().scene).map(({ material, slots }) => ({
+		})), registry.handleQuery("asset.list", () => ({ assets: [...this.#assets.values()].map((asset) => asset.summary) })), registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review), registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })), registry.handleQuery("viewState.get", (args) => this.#asset(args.assetId).viewState), registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).sceneOf(args.version)), registry.handleQuery("scene.diff", (args) => {
+			const { from, to, diff } = this.#asset(args.assetId).diffOf(args.from, args.to);
+			return {
+				from,
+				to,
+				threshold: diff.threshold,
+				meshes: diff.meshes.map(({ mesh, change, vertices, moved, maxDistance, older, newer }) => ({
+					mesh,
+					change,
+					vertices,
+					moved,
+					maxDistance,
+					...args.distances ? {
+						older,
+						newer
+					} : {}
+				}))
+			};
+		}), registry.handleQuery("scene.parts", (args) => ({ parts: partsOf(this.#asset(args.assetId).loaded().scene) })), registry.handleQuery("scene.materials", (args) => ({ materials: materialSlots(this.#asset(args.assetId).loaded().scene).map(({ material, slots }) => ({
 			material,
 			slots: slots.map(({ slot, state, path, overridden }) => ({
 				slot,
@@ -5715,8 +6167,7 @@ var ArcueCore = class ArcueCore {
 					result: "recorded",
 					apply: () => {
 						asset.session.history.mapComments((comment) => reanchorer.reanchor(comment));
-						asset.scene = scene;
-						asset.version = versionId;
+						asset.show(versionId, scene, new Date(files.model.modifiedMs).toISOString());
 						asset.identity = {
 							hash: files.model.hash,
 							size: files.model.size
@@ -7181,6 +7632,77 @@ async function waitForApp(userData, { timeoutMs = 3e4, pollMs = 200, handshakeMs
 		throw lastError instanceof ArcueError ? new ArcueError(lastError.code, message, { cause: lastError }) : new Error(message, { cause: lastError });
 	}
 	throw new Error(didNotStart(timeoutMs));
+}
+//#endregion
+//#region src/compare.ts
+/**
+* Reads an open model's file again, so that its latest export is on screen, and returns the model and the latest
+* version before it that Arcue still holds. Fails, without reading it, for a model that is still loading for the first
+* time, and when Arcue holds no earlier version.
+*/
+async function versionBefore(client, assetId) {
+	const summary = async () => {
+		const { assets } = await client.query("asset.list", {});
+		const asset = assets.find((entry) => entry.assetId === assetId);
+		if (!asset) throw new Error("Arcue closed the model.");
+		return asset;
+	};
+	const before = await summary();
+	if (before.version !== null) await client.execute("asset.reload", { assetId });
+	const asset = before.version === null ? before : await summary();
+	return {
+		asset,
+		version: earlierVersion(asset)
+	};
+}
+/** The latest version before the one on screen that Arcue still holds. */
+function earlierVersion(asset) {
+	const version = asset.earlierVersions?.[0];
+	if (version === void 0) throw noEarlierVersion(asset.name);
+	return version;
+}
+function noEarlierVersion(name) {
+	return /* @__PURE__ */ new Error(`Arcue holds no earlier version of ${name}. It keeps the versions it loads while the model is open, until it stops: open the model before changing it, then export again and compare.`);
+}
+/** Shows the version beside the one on screen, and says what changed at rest. */
+async function compareInView(client, asset, version) {
+	await client.execute("view.compare", {
+		assetId: asset.assetId,
+		version
+	});
+	return describeChange(client, asset, version);
+}
+/** What changed at rest from the version to the one `asset` has on screen. */
+async function describeChange(client, asset, version) {
+	const shown = asset.version ?? void 0;
+	return describeDiff(await client.query("scene.diff", {
+		assetId: asset.assetId,
+		from: version,
+		...shown ? { to: shown } : {}
+	}));
+}
+/** Why a comparison failed, for a result that still shows the model. */
+function compareFailure(error) {
+	return error instanceof Error ? error.message : String(error);
+}
+/** What changed at rest from one version to the other, a line per mesh that changed. */
+function describeDiff(diff) {
+	const lines = diff.meshes.flatMap((mesh) => {
+		const moved = `${mesh.moved.toLocaleString("en-US")} of ${mesh.vertices.toLocaleString("en-US")} vertices`;
+		const distance = formatDistance(mesh.maxDistance);
+		if (mesh.change === "added") return [`  ${mesh.mesh}: added`];
+		if (mesh.change === "removed") return [`  ${mesh.mesh}: removed`];
+		if (mesh.change === "moved") return [`  ${mesh.mesh}: ${moved} moved, up to ${distance}`];
+		if (mesh.change === "remeshed") return [`  ${mesh.mesh}: remeshed${mesh.moved > 0 ? `, ${mesh.moved.toLocaleString("en-US")} vertices of either version off the other's surface, up to ${distance}` : ""}`];
+		return [];
+	});
+	const head = `Beside it, the earlier version ${diff.from}.`;
+	return lines.length === 0 ? `${head} Nothing moved at rest.` : [`${head} Changed at rest:`, ...lines].join("\n");
+}
+function formatDistance(meters) {
+	if (meters >= 1) return `${Number(meters.toPrecision(3))} m`;
+	if (meters >= .01) return `${Number((meters * 100).toPrecision(3))} cm`;
+	return `${Number((meters * 1e3).toPrecision(3))} mm`;
 }
 //#endregion
 //#region src/inspect.ts
@@ -10942,4 +11464,4 @@ require_subprotocol();
 var import_websocket = /* @__PURE__ */ __toESM(require_websocket(), 1);
 var import_websocket_server = /* @__PURE__ */ __toESM(require_websocket_server(), 1);
 //#endregion
-export { readLastCore as C, readBridgeInfo as D, connectToCore as E, runningCore as O, waitForStarts as S, blockingCore as T, warningPrompt as _, inBrowser as a, claimStart as b, formatLabel as c, WindowPresence as d, NodePlatform as f, ArcueCore as g, fromNativePath as h, doesNotAnswer as i, inspectFile as l, startNodeImportWorker as m, import_websocket_server as n, bundledImportWorker as o, systemClock as p, connectForOpen as r, formatInspection as s, import_websocket as t, userDataDir as u, startBridgeServer as v, isRunning as w, recordLastCore as x, CoreRunningError as y };
+export { blockingCore as A, startBridgeServer as C, waitForStarts as D, recordLastCore as E, readBridgeInfo as M, runningCore as N, readLastCore as O, warningPrompt as S, claimStart as T, NodePlatform as _, inBrowser as a, fromNativePath as b, formatLabel as c, compareInView as d, describeChange as f, WindowPresence as g, userDataDir as h, doesNotAnswer as i, connectToCore as j, isRunning as k, inspectFile as l, versionBefore as m, import_websocket_server as n, bundledImportWorker as o, noEarlierVersion as p, connectForOpen as r, formatInspection as s, import_websocket as t, compareFailure as u, systemClock as v, CoreRunningError as w, ArcueCore as x, startNodeImportWorker as y };
