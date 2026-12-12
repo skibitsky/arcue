@@ -372,15 +372,17 @@ describe("Workspace", () => {
     expect(document.activeElement).toBe(center);
   });
 
-  it("moves the focus to the gizmo's center when an axis pressed from the keyboard turns the view along it", async () => {
+  it("moves the focus to the gizmo's center when an axis pressed from the keyboard turns the view along it, without tooltips", async () => {
     const { viewport } = await renderStone();
     const user = userEvent.setup();
     const gizmo = within(screen.getByRole("group", { name: "View orientation" }));
-    gizmo.getByRole("button", { name: "Top" }).focus();
+    act(() => gizmo.getByRole("button", { name: "Top" }).focus());
+    expect(screen.queryByRole("tooltip")).toBeNull();
     await user.keyboard("{Enter}");
     const top = viewport()?.camera;
     expect(top && top.position[1] - top.target[1]).toBeGreaterThan(0);
     expect(document.activeElement).toBe(gizmo.getByRole("button", { name: "Orthographic" }));
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("splits the view from the split view menu, and toggles four views with Ctrl+Alt+Q", async () => {
