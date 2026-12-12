@@ -9,7 +9,7 @@ import { useSelect } from "../store/observable";
 import { offersAnimation } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { CommentBoxLayer } from "./CommentBox";
-import { CompareCaption } from "./Compare";
+import { CompareBar, CompareCaption } from "./Compare";
 import { IconButton } from "./controls";
 import { Icon } from "./Icon";
 import { OutlineDrawer } from "./Outline";
@@ -63,7 +63,10 @@ export function Stage({
           <ViewportHost session={session} active={active} createViewport={createViewport} />
           <ViewportStatus session={session} since={store.openedSince(session.assetId)} />
           <PaneGizmos session={session} />
-          <RelinkOffer session={session} />
+          <div className="float-bars">
+            <RelinkOffer session={session} />
+            <CompareBar session={session} />
+          </div>
           <CommentBoxLayer session={session} />
           {active ? <DropMenu store={store} assetId={session.assetId} /> : null}
         </section>

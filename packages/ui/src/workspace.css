@@ -1031,16 +1031,26 @@
   pointer-events: none;
 }
 
-.offer {
+.float-bars {
   position: absolute;
   left: 50%;
   bottom: var(--space-16);
   z-index: 4;
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-8);
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+
+.offer {
+  display: flex;
   align-items: center;
   gap: var(--space-6);
-  max-width: calc(100% - 24px);
+  max-width: 100%;
+  pointer-events: auto;
   padding: var(--space-4) var(--space-4) var(--space-4) var(--space-16);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-full);
@@ -1069,6 +1079,78 @@
   margin-left: var(--space-6);
   padding: 0 var(--space-10);
   border-radius: var(--radius-full);
+}
+
+.cmp-bar {
+  padding-left: var(--space-12);
+}
+
+.cmp-bar-icon {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.cmp-bar-label {
+  color: var(--text-faint);
+  font-weight: var(--weight-regular);
+}
+
+.cmp-version,
+.cmp-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-6);
+  height: 26px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cmp-version {
+  margin-left: calc(-1 * var(--space-4));
+}
+
+.cmp-version:hover,
+.cmp-version[aria-expanded="true"],
+.cmp-toggle:hover {
+  background: var(--surface-raised);
+}
+
+.cmp-toggle {
+  color: var(--text-muted);
+}
+
+.cmp-toggle[aria-pressed="true"] {
+  background: var(--surface-raised-strong);
+  color: var(--text);
+}
+
+.cmp-dot {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--change);
+  border-radius: var(--radius-full);
+}
+
+.cmp-toggle[aria-pressed="true"] .cmp-dot {
+  background: var(--change);
+}
+
+.cmp-toggle kbd {
+  color: var(--text-faint);
+  font: var(--weight-medium) var(--text-marker) var(--font-mono);
+}
+
+.cmp-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--line-strong);
 }
 
 .box-layer {
