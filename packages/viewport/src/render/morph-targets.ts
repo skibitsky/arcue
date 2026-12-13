@@ -79,20 +79,29 @@ export class MorphTargets {
   }
 
   /** Sets the weight of each target, in the order of the mesh's morph targets. A weight that is not finite counts as 0. */
-  setWeights(weights: ArrayLike<number>): void {
-    for (let target = 0; target < this.weights.length; target++) {
+  setWeights(weights: ArrayLike<number>, into: Float32Array = this.weights): void {
+    for (let target = 0; target < into.length; target++) {
       const weight = weights[target] ?? 0;
-      this.weights[target] = Number.isFinite(weight) ? weight : 0;
+      into[target] = Number.isFinite(weight) ? weight : 0;
     }
   }
 
-  /** Makes the material add the weighted offsets to each vertex's position, and to its normal where they have one. */
-  patch(material: Material): void {
+  /** Weights of the size the shaders read, for a material that poses the targets on its own. */
+  createWeights(): Float32Array {
+    return new Float32Array(this.weights.length);
+  }
+
+  /**
+   * Makes the material add the weighted offsets to each vertex's position, and to its normal where they have one. With
+   * `weights`, from `createWeights`, the material reads its own weights instead of the mesh's.
+   */
+  patch(material: Material, weights: Float32Array = this.weights): void {
     const vectors = this.weights.length / 4;
     const texelsPerVertex = this.normals ? 2 : 1;
+    const morphWeights = weights === this.weights ? this.uniforms.morphWeights : { value: weights };
     patchShaders(material, this.key, (shader) => {
       shader.uniforms.morphOffsets = this.uniforms.morphOffsets;
-      shader.uniforms.morphWeights = this.uniforms.morphWeights;
+      shader.uniforms.morphWeights = morphWeights;
       const pars = `#define MORPH_WEIGHT_VECTORS ${vectors}\n#define MORPH_TEXELS_PER_VERTEX ${texelsPerVertex}\n${VERTEX_PARS}`;
       shader.vertexShader = shader.vertexShader
         .replace("#include <morphtarget_pars_vertex>", pars)

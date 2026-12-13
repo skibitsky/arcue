@@ -1,6 +1,10 @@
+import type { FrameRange, GhostView } from "@arcue/protocol";
+import { MAX_GHOST_POSES, MAX_GHOST_STEP, MAX_GHOSTS } from "@arcue/protocol";
 import type { Clip } from "@arcue/scene";
 import { lastFrame } from "@arcue/scene";
-import { DropdownMenu } from "radix-ui";
+import type { GhostFrame } from "@arcue/viewport";
+import { ghostFrames, ghostStep } from "@arcue/viewport";
+import { DropdownMenu, Popover } from "radix-ui";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatSeconds, rangeLabel } from "../format";
@@ -68,6 +72,7 @@ export function Timeline({ store, session }: { store: WorkspaceStore; session: A
           disabled={!playable}
           onClick={() => session.setLoop(!loop)}
         />
+        <GhostsControl session={session} clip={clip} />
         <SpeedMenu session={session} disabled={!playable} />
         {range ? (
           <span className="chip range-chip">
@@ -244,6 +249,183 @@ function SpeedMenu({ session, disabled }: { session: AssetSession; disabled: boo
   );
 }
 
+/** The ghosts' toggle and, beside it, their settings, which are there also while the ghosts are off. */
+function GhostsControl({ session, clip }: { session: AssetSession; clip: Clip | null }) {
+  const ghosts = useSelect(session.state, (state) => state.ghosts);
+  const available = clip !== null && lastFrame(clip) > 0;
+  const unavailable = available ? undefined : clip ? "The clip has one frame" : "Pick a clip to see ghosts";
+  const quietReturn = useQuietFocusReturn();
+  return (
+    <span className="tl-ghosts">
+      <IconButton
+        icon="ghosts"
+        label="Ghosts"
+        shortcut="G"
+        pressed={available && ghosts.shown}
+        unavailable={unavailable}
+        onClick={() => session.setGhosts({ shown: !ghosts.shown })}
+      />
+      <Popover.Root>
+        <Tip label="Ghost settings">
+          <Popover.Trigger asChild>
+            <button
+              type="button"
+              className="ibtn tl-ghosts-more"
+              aria-label="Ghost settings"
+              disabled={!available}
+              onFocus={quietReturn.onFocus}
+            >
+              <Icon name="chevronUp" />
+            </button>
+          </Popover.Trigger>
+        </Tip>
+        <Popover.Portal>
+          <Popover.Content
+            className="popover ghost-pop"
+            aria-label="Ghost settings"
+            side="top"
+            align="start"
+            sideOffset={8}
+            collisionPadding={8}
+            onCloseAutoFocus={quietReturn.onCloseAutoFocus}
+          >
+            {clip ? <GhostSettings session={session} clip={clip} ghosts={ghosts} /> : null}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </span>
+  );
+}
+
+function GhostSettings({ session, clip, ghosts }: { session: AssetSession; clip: Clip; ghosts: GhostView }) {
+  const range = usePlaybackRange(session);
+  const change = (patch: Partial<GhostView>) => session.setGhosts({ ...patch, shown: true });
+  const across = ghosts.mode === "across";
+  const span = range ? "range" : "clip";
+  return (
+    <div className="gp">
+      <div className="gp-head">
+        <strong>Ghosts</strong>
+        <kbd>G</kbd>
+      </div>
+      <fieldset className="gp-mode" aria-label="Ghost mode">
+        <button type="button" aria-pressed={!across} onClick={() => change({ mode: "around" })}>
+          Around frame
+        </button>
+        <button type="button" aria-pressed={across} onClick={() => change({ mode: "across" })}>
+          Across {span}
+        </button>
+      </fieldset>
+      {across ? (
+        <Stepper
+          label="Poses"
+          less="Fewer poses"
+          more="More poses"
+          value={ghosts.poses}
+          min={2}
+          max={MAX_GHOST_POSES}
+          onChange={(poses) => change({ poses })}
+        />
+      ) : (
+        <>
+          <Stepper
+            label="Before"
+            less="Fewer ghosts before"
+            more="More ghosts before"
+            side="before"
+            value={ghosts.before}
+            min={0}
+            max={MAX_GHOSTS}
+            onChange={(before) => change({ before })}
+          />
+          <Stepper
+            label="After"
+            less="Fewer ghosts after"
+            more="More ghosts after"
+            side="after"
+            value={ghosts.after}
+            min={0}
+            max={MAX_GHOSTS}
+            onChange={(after) => change({ after })}
+          />
+          <Stepper
+            label="Every"
+            less="Fewer frames apart"
+            more="More frames apart"
+            unit="frames"
+            value={ghostStep(ghosts, clip.fps)}
+            min={1}
+            max={MAX_GHOST_STEP}
+            onChange={(step) => change({ step })}
+          />
+        </>
+      )}
+      {across ? (
+        <p className="gp-legend">
+          <span className="gp-dot is-before" />
+          Before
+          <span className="gp-dot is-after" />
+          After
+        </p>
+      ) : null}
+      <p className="gp-hint">
+        {across
+          ? `Poses spread over the ${span}. They stay while it plays.`
+          : "Poses before and after the frame. They hide while the clip plays."}
+      </p>
+    </div>
+  );
+}
+
+function Stepper({
+  label,
+  less,
+  more,
+  side,
+  unit,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  less: string;
+  more: string;
+  side?: GhostFrame["side"];
+  unit?: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <fieldset className="gp-row" aria-label={label}>
+      <span className="gp-label">
+        {side ? <span className={`gp-dot is-${side}`} /> : null}
+        {label}
+      </span>
+      <span className="gp-stepper">
+        <IconButton
+          icon="minus"
+          label={less}
+          small
+          unavailable={value <= min ? "Already the lowest" : undefined}
+          onClick={() => onChange(value - 1)}
+        />
+        <output className="gp-value">{value}</output>
+        <IconButton
+          icon="plus"
+          label={more}
+          small
+          unavailable={value >= max ? "Already the highest" : undefined}
+          onClick={() => onChange(value + 1)}
+        />
+      </span>
+      <span className="gp-unit">{unit}</span>
+    </fieldset>
+  );
+}
+
 function FrameCounter({ session, clip }: { session: AssetSession; clip: Clip | null }) {
   const frame = useSelect(session.time, () => session.currentFrame());
   if (!clip) {
@@ -353,9 +535,33 @@ function useStripHandler(
   };
 }
 
+/** The range playback loops in: the one picked on the timeline, else the selected comment's. */
+function usePlaybackRange(session: AssetSession): FrameRange | null {
+  const start = useSelect(session.state, () => session.playbackRange()?.start ?? null);
+  const end = useSelect(session.state, () => session.playbackRange()?.end ?? null);
+  return useMemo(() => (start === null || end === null ? null : { start, end }), [start, end]);
+}
+
+/** The frames of the ghosts on screen, as the 3D view picks them. */
+function useGhostFrames(session: AssetSession, clip: Clip): GhostFrame[] {
+  const ghosts = useSelect(session.state, (state) => state.ghosts);
+  const range = usePlaybackRange(session);
+  const loop = useSelect(session.state, (state) => state.loop);
+  const frame = useSelect(session.time, () => session.currentFrame());
+  const playing = useSelect(session.time, (state) => state.playing);
+  return useMemo(
+    () =>
+      !ghosts.shown || (playing && ghosts.mode === "around")
+        ? []
+        : ghostFrames({ settings: ghosts, last: lastFrame(clip), fps: clip.fps, frame, range, loop }),
+    [ghosts, clip, frame, range, loop, playing],
+  );
+}
+
 function Ruler({ session, clip, width }: { session: AssetSession; clip: Clip; width: number }) {
   const last = lastFrame(clip);
   const ruler = useMemo(() => rulerTicks(last, width, keyFrames(clip)), [last, width, clip]);
+  const ghosts = useGhostFrames(session, clip);
   const wasPlaying = useRef(false);
   const onPointerDown = useStripHandler(
     clip,
@@ -393,6 +599,15 @@ function Ruler({ session, clip, width }: { session: AssetSession; clip: Clip; wi
           >
             {frame}
           </text>
+        ))}
+        {ghosts.map((ghost) => (
+          <circle
+            key={ghost.frame}
+            cx={`${((ghost.frame / last) * 100).toFixed(3)}%`}
+            cy={baseline - 2.5}
+            r={2.5}
+            className={`tk-ghost is-${ghost.side}`}
+          />
         ))}
       </svg>
     </div>

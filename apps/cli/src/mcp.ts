@@ -3,7 +3,7 @@ import { basename, extname, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { warningPrompt } from "@arcue/core";
+import { ghostFramesText, warningPrompt } from "@arcue/core";
 import { connectToCore, fromNativePath, readBridgeInfo, systemClock } from "@arcue/platform-node";
 import type {
   AssetInspection,
@@ -446,7 +446,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
     {
       title: "Read a model's comments",
       description:
-        "List the review comments on a model, with their screenshots: each comment's id, status, rounds, messages, clip and frame, the mesh, vertices and bones it points at, and the camera. A draft waits in the reviewer's queue, sent went to the agent in a round, and resolved was fixed. Opens the model in Arcue when it is not open.",
+        "List the review comments on a model, with their screenshots: each comment's id, status, rounds, messages, clip and frame, the mesh, vertices and bones it points at, the camera, and the frames of any ghosts in its screenshot. A draft waits in the reviewer's queue, sent went to the agent in a round, and resolved was fixed. Opens the model in Arcue when it is not open.",
       inputSchema: z.object({
         path: pathInput,
         status: z
@@ -607,10 +607,16 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
         frame: frameInput.optional(),
         width: z.int().min(16).max(2048).default(1280),
         height: z.int().min(16).max(2048).default(720),
+        ghosts: z
+          .enum(["around", "across", "none"])
+          .optional()
+          .describe(
+            "Draw the clip's poses at other frames as see-through ghosts, teal before the frame and lilac after it: around the frame, or across the clip or its range. Left out, draws the ghosts the view shows.",
+          ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ path, comment, clip, frame, width, height }, { mcpReq: { signal } }) => {
+    async ({ path, comment, clip, frame, width, height, ghosts }, { mcpReq: { signal } }) => {
       const file = await modelFile(options.cwd, path);
       return withCore(options, (core) =>
         leased(leases, core, file, true, async () => {
@@ -642,9 +648,18 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
             height,
             ...(time !== undefined ? { time } : {}),
             ...(camera !== undefined ? { camera } : {}),
+            ...(ghosts !== undefined ? { ghosts: ghosts === "none" ? null : { mode: ghosts } } : {}),
           };
-          const png = await screenshotWhenReady(core, asset.name, input, signal);
-          return result(text([...staleLine(current), `${asset.name}${timeLabel(time)}:`].join("\n")), image(png));
+          const shot = await screenshotWhenReady(core, asset.name, input, signal);
+          const ghostLine = shot.ghosts ? ghostFramesText(shot.ghosts) : null;
+          const asked = ghosts === "around" || ghosts === "across";
+          const lines = [
+            ...staleLine(current),
+            ...(ghostLine ? [`Ghosts, the clip's poses at other frames: ${ghostLine}.`] : []),
+            ...(asked && !ghostLine ? ["No ghosts: no other frames of a clip to draw."] : []),
+            `${asset.name}${timeLabel(time)}:`,
+          ];
+          return result(text(lines.join("\n")), image(shot.png));
         }),
       );
     },
@@ -851,11 +866,11 @@ async function screenshotWhenReady(
   name: string,
   input: CommandInput<"view.screenshot">,
   signal: AbortSignal,
-): Promise<Uint8Array> {
+): Promise<CommandOutput<"view.screenshot">> {
   const deadline = Date.now() + VIEW_READY_MS;
   for (;;) {
     try {
-      return (await core.client.execute("view.screenshot", input)).png;
+      return await core.client.execute("view.screenshot", input);
     } catch (error) {
       if (!(error instanceof ArcueError) || error.code !== "unavailable") throw error;
       if (error.message.endsWith("is not ready.") && Date.now() < deadline) {
@@ -958,6 +973,7 @@ function commentEntry(comment: Comment) {
     view: context.viewLabel,
     camera: comment.camera,
     screenshot: context.screenshot !== null,
+    ...(comment.ghosts ? { ghosts: comment.ghosts } : {}),
     ...(comment.parts ? { parts: comment.parts } : {}),
     ...(comment.warning ? { warning: comment.warning } : {}),
   };

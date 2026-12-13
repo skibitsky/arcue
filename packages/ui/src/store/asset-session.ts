@@ -7,6 +7,7 @@ import type {
   CoreClient,
   DisplayMode,
   FrameRange,
+  GhostView,
   PartView,
   QueryOutput,
   ReviewCandidate,
@@ -17,7 +18,7 @@ import type {
   ViewState,
   WarningSubject,
 } from "@arcue/protocol";
-import { ArcueError, isPaneSplit } from "@arcue/protocol";
+import { ArcueError, DEFAULT_GHOSTS, isPaneSplit } from "@arcue/protocol";
 import type { CameraAnchor, Clip, SceneDescription, SpatialAnchor, TimeAnchor } from "@arcue/scene";
 import {
   defaultPartView,
@@ -137,6 +138,8 @@ export interface SessionState {
   tool: ToolId;
   displayMode: DisplayMode;
   skeleton: boolean;
+  /** Whether the view draws the clip's poses at other frames as ghosts, and which frames. */
+  ghosts: GhostView;
   /** Which parts the view draws: hidden and shown parts, an isolated part and the LOD level. */
   parts: PartView;
   /** The outline drawer is open; it shows only when `hasOutline` holds for the scene. */
@@ -248,6 +251,7 @@ export class AssetSession {
       tool: "view",
       displayMode: "lit",
       skeleton: false,
+      ghosts: DEFAULT_GHOSTS,
       parts: defaultPartView(),
       outlineOpen: false,
       layout: "single",
@@ -448,10 +452,11 @@ export class AssetSession {
     this.#comparedOnViewport = null;
     this.#sceneShown = null;
     this.#overlayKey = [];
-    const { tool, displayMode, skeleton, parts, brushSize, speed, loop } = this.state.get();
+    const { tool, displayMode, skeleton, ghosts, parts, brushSize, speed, loop } = this.state.get();
     viewport.setTool(tool);
     viewport.setDisplayMode(displayMode);
     viewport.setSkeletonVisible(skeleton);
+    viewport.setGhosts(ghosts);
     viewport.setPartView(parts);
     viewport.setBrushSize(brushSize);
     viewport.setSpeed(speed);
@@ -548,6 +553,7 @@ export class AssetSession {
       viewport.setCamera(saved.camera, { animate: false });
       this.setDisplayMode(saved.display.mode);
       this.setSkeleton(saved.display.skeleton);
+      if (saved.ghosts) this.setGhosts(saved.ghosts);
       this.setPartView(saved.parts);
       this.setOutlineOpen(saved.outlineOpen);
     }
@@ -647,6 +653,28 @@ export class AssetSession {
   setSkeleton(skeleton: boolean): void {
     this.state.patch({ skeleton });
     this.#viewport?.setSkeletonVisible(skeleton);
+    this.#scheduleReport();
+  }
+
+  /** Whether the clip on screen has other frames to show as ghosts. */
+  ghostsAvailable(): boolean {
+    const clip = this.clipInfo();
+    return clip !== null && lastFrame(clip) > 0;
+  }
+
+  /** Shows or hides the ghosts, or changes which frames they show. */
+  setGhosts(patch: Partial<GhostView>): void {
+    const current = this.state.get().ghosts;
+    const ghosts: GhostView = {
+      shown: patch.shown ?? current.shown,
+      mode: patch.mode ?? current.mode,
+      before: patch.before ?? current.before,
+      after: patch.after ?? current.after,
+      step: patch.step === undefined ? current.step : patch.step,
+      poses: patch.poses ?? current.poses,
+    };
+    this.state.patch({ ghosts });
+    this.#viewport?.setGhosts(ghosts);
     this.#scheduleReport();
   }
 
@@ -949,7 +977,7 @@ export class AssetSession {
   /** False for the rest pose, and for a clip or playback range of one or two frames. */
   canPlay(): boolean {
     const clip = this.clipInfo();
-    return clip !== null && isPlayable(clip, this.#playbackRange());
+    return clip !== null && isPlayable(clip, this.playbackRange());
   }
 
   /**
@@ -961,7 +989,7 @@ export class AssetSession {
     if (playing && !this.canPlay()) return;
     if (playing && clip) {
       const { loop } = this.state.get();
-      const range = this.#playbackRange();
+      const range = this.playbackRange();
       const frame = this.currentFrame();
       const start = range?.start ?? 0;
       const end = range?.end ?? lastFrame(clip);
@@ -1012,7 +1040,7 @@ export class AssetSession {
   }
 
   /** Playback loops in the range picked on the timeline, else in the range of the selected comment. */
-  #playbackRange(): FrameRange | null {
+  playbackRange(): FrameRange | null {
     const { range, selection } = this.state.get();
     if (range) return range;
     const clip = this.clipInfo();
@@ -1023,7 +1051,7 @@ export class AssetSession {
 
   #syncPlaybackRange(): void {
     const clip = this.clipInfo();
-    const range = this.#playbackRange();
+    const range = this.playbackRange();
     this.#viewport?.setPlaybackRange(
       range && clip ? { start: frameToSeconds(range.start, clip.fps), end: frameToSeconds(range.end, clip.fps) } : null,
     );
@@ -1455,6 +1483,7 @@ export class AssetSession {
     if (!viewport) throw new ArcueError("unavailable", "The 3D view is not ready yet.");
     const camera = viewport.getCamera();
     const context = viewport.computeContext(target, time);
+    const ghosts = target ? viewport.ghostFrames({ time }) : null;
     const screenshot = target
       ? await viewport.screenshot({
           ...this.#screenshotSize(),
@@ -1463,7 +1492,12 @@ export class AssetSession {
           overlays: [{ id: NEW_COMMENT_OVERLAY, number: null, state: "draft", anchor: target, selected: false }],
         })
       : null;
-    return { camera, context, screenshot };
+    return {
+      camera,
+      context,
+      screenshot,
+      ...(ghosts && ghosts.before.length + ghosts.after.length > 0 ? { ghosts } : {}),
+    };
   }
 
   #screenshotSize(): { width: number; height: number } {
@@ -1800,7 +1834,7 @@ export class AssetSession {
   viewState(): ViewState | null {
     const viewport = this.#viewport;
     if (!viewport || !this.#initialViewApplied) return null;
-    const { clip, range, displayMode, skeleton, parts, outlineOpen, box, note, compare } = this.state.get();
+    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, box, note, compare } = this.state.get();
     const panes = viewport.getLayout();
     return {
       camera: viewport.getCamera(),
@@ -1808,6 +1842,7 @@ export class AssetSession {
       frame: this.currentFrame(),
       range,
       display: { mode: displayMode, skeleton },
+      ...(sameGhosts(ghosts, DEFAULT_GHOSTS) ? {} : { ghosts }),
       parts,
       outlineOpen,
       ...(this.#offerDismissed ? { relinkOfferDismissed: true } : {}),
@@ -1858,6 +1893,17 @@ export function sameTime(a: TimeSelection, b: TimeAnchor | TimeSelection): boole
   if (a.kind === "frame" && b.kind === "frame") return a.clip === b.clip && a.frame === b.frame;
   if (a.kind === "range" && b.kind === "range") return a.clip === b.clip && a.start === b.start && a.end === b.end;
   return a.kind === "none";
+}
+
+function sameGhosts(a: GhostView, b: GhostView): boolean {
+  return (
+    a.shown === b.shown &&
+    a.mode === b.mode &&
+    a.before === b.before &&
+    a.after === b.after &&
+    a.step === b.step &&
+    a.poses === b.poses
+  );
 }
 
 function samePartView(a: PartView, b: PartView): boolean {

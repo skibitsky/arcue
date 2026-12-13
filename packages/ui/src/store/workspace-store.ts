@@ -87,6 +87,7 @@ export const VIEW_COMMANDS = [
   "view.frame",
   "view.setDisplayMode",
   "view.setSkeleton",
+  "view.setGhosts",
   "view.setPartVisible",
   "view.isolatePart",
   "view.setLod",
@@ -555,6 +556,7 @@ export class WorkspaceStore {
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),
     "view.setSkeleton": ({ assetId, visible }) => this.#require(assetId).setSkeleton(visible),
+    "view.setGhosts": ({ assetId, ...ghosts }) => this.#require(assetId).setGhosts(ghosts),
     "view.setPartVisible": ({ assetId, part, visible }) => this.#require(assetId).setPartVisible(part, visible),
     "view.isolatePart": ({ assetId, part }) => this.#require(assetId).isolatePart(part),
     "view.setLod": ({ assetId, level }) => this.#require(assetId).setLod(level),
@@ -569,7 +571,7 @@ export class WorkspaceStore {
       if (result === "not-found") throw new ArcueError("not-found", `No comment ${commentId}.`);
       if (result === "refused") throw new ArcueError("conflict", "The comment box has unsaved text.");
     },
-    "view.screenshot": async ({ assetId, width, height, time, camera, drawComments }) => {
+    "view.screenshot": async ({ assetId, width, height, time, camera, drawComments, ghosts }) => {
       const session = this.#require(assetId);
       const viewport = this.#requireViewport(assetId);
       if (!session.showsCurrentScene()) {
@@ -581,14 +583,11 @@ export class WorkspaceStore {
             .filter((overlay) => overlay.id !== NEW_COMMENT_OVERLAY)
             .map((overlay) => ({ ...overlay, number: null, selected: false }))
         : [];
-      const png = await viewport.screenshot({
-        width,
-        height,
-        overlays,
-        ...(time ? { time } : {}),
-        ...(camera ? { camera } : {}),
-      });
-      return withTransfer({ png }, [png.buffer]);
+      const still = { ...(time ? { time } : {}), ...(ghosts !== undefined ? { ghosts } : {}) };
+      const frames = viewport.ghostFrames(still);
+      const png = await viewport.screenshot({ width, height, overlays, ...still, ...(camera ? { camera } : {}) });
+      const shown = frames.before.length + frames.after.length > 0;
+      return withTransfer({ png, ...(shown ? { ghosts: frames } : {}) }, [png.buffer]);
     },
   };
 

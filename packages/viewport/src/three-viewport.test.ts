@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import type { PaneTree } from "@arcue/protocol";
-import type { CameraAnchor, RegionAnchor, SceneDescription, SurfaceAnchor } from "@arcue/scene";
+import { DEFAULT_GHOSTS } from "@arcue/protocol";
+import type {
+  CameraAnchor,
+  RegionAnchor,
+  SceneDescription,
+  Material as SceneMaterial,
+  SurfaceAnchor,
+} from "@arcue/scene";
 import { defaultPartView, diffScenes } from "@arcue/scene";
-import { type Object3D, Points } from "three";
+import { type Material, Mesh, type Object3D, Points } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
 import { stripScene } from "./math/test-fixture";
@@ -465,6 +472,111 @@ describe("screenshots", () => {
     expect(applyPose).toHaveBeenLastCalledWith(expect.objectContaining({ name: BEND }), 0.5);
     expect([fake.renderer.width, fake.renderer.height]).toEqual([400, 300]);
     expect(tintAlpha(0)).toBe(0);
+  });
+});
+
+describe("ghosts", () => {
+  /** The number of ghosts each render draws. */
+  function watchGhosts(): number[] {
+    const drawn: number[] = [];
+    const render = vi.spyOn(fake.renderer, "render") as unknown as {
+      mockImplementation(draw: (scene: Object3D) => void): void;
+    };
+    render.mockImplementation((scene) => {
+      const layer = scene.getObjectByName("ghosts");
+      drawn.push(layer?.visible ? layer.children.filter((ghost) => ghost.visible).length : 0);
+    });
+    return drawn;
+  }
+
+  function labels(): string[] {
+    return [...container.querySelectorAll<HTMLElement>(".arcue-vp-ghost-label:not([hidden])")]
+      .map((label) => label.textContent ?? "")
+      .sort();
+  }
+
+  it("draws poses around the frame, hidden while playing, or across the clip, with their frames", async () => {
+    await view.setScene(stripScene());
+    view.setClip(BEND);
+    view.setTime(0.5);
+    const drawn = watchGhosts();
+    view.setGhosts({ ...DEFAULT_GHOSTS, shown: true });
+    runFrames();
+    expect(drawn.at(-1)).toBe(4);
+    expect(labels()).toEqual(["f12", "f18", "f21", "f9"]);
+    view.setPlaying(true);
+    runFrames();
+    expect(drawn.at(-1)).toBe(0);
+    expect(labels()).toEqual([]);
+    view.setGhosts({ ...DEFAULT_GHOSTS, shown: true, mode: "across", poses: 3 });
+    runFrames();
+    expect(drawn.at(-1)).toBe(2);
+    view.setPlaying(false);
+    view.setGhosts(DEFAULT_GHOSTS);
+    runFrames();
+    expect(drawn.at(-1)).toBe(0);
+  });
+
+  it("leaves out of each ghost what the model does not draw, and keeps see-through surfaces out of the stencil", async () => {
+    const glass: SceneMaterial = {
+      name: "Glass",
+      baseColor: [1, 1, 1, 0],
+      baseColorTexture: null,
+      metallic: 0,
+      roughness: 0.5,
+      metallicRoughnessTexture: null,
+      roughnessTexture: null,
+      metalnessTexture: null,
+      normalTexture: null,
+      normalScale: 1,
+      occlusionTexture: null,
+      emissive: [0, 0, 0],
+      emissiveTexture: null,
+      alphaMode: "blend",
+      alphaCutoff: 0.5,
+      doubleSided: false,
+    };
+    await view.setScene({ ...stripScene(), materials: [glass] });
+    view.setClip(BEND);
+    view.setGhosts({ ...DEFAULT_GHOSTS, shown: true, before: 1, after: 0 });
+    const ghostMaterials: Material[] = [];
+    const render = vi.spyOn(fake.renderer, "render") as unknown as {
+      mockImplementation(draw: (scene: Object3D) => void): void;
+    };
+    render.mockImplementation((scene) => {
+      scene.getObjectByName("ghosts")?.traverse((object) => {
+        if (object instanceof Mesh) ghostMaterials.push(...[object.material].flat());
+      });
+    });
+    view.setTime(0.5);
+    runFrames();
+    expect(ghostMaterials.length).toBeGreaterThan(0);
+    expect(ghostMaterials.every((material) => !material.visible)).toBe(true);
+    await view.setScene({ ...stripScene(), materials: [{ ...glass, baseColor: [1, 1, 1, 0.3] }] });
+    expect(models.at(-1)?.meshes[0]?.lit.map((material) => material.stencilWrite)).toEqual([false]);
+    expect(models.at(-1)?.meshes[0]?.clay.stencilWrite).toBe(true);
+  });
+
+  it("names a screenshot's ghosts, wrapping around a looping clip, and draws them only for the screenshot", async () => {
+    await view.setScene(stripScene());
+    view.setClip(BEND);
+    runFrames();
+    const time = { kind: "frame" as const, clip: BEND, frame: 0 };
+    expect(view.ghostFrames({ time })).toEqual({ before: [], after: [] });
+    expect(view.ghostFrames({ time, ghosts: {} })).toEqual({ before: [25, 28], after: [3, 6] });
+    view.setLoop(false);
+    expect(view.ghostFrames({ time, ghosts: { before: 1 } })).toEqual({ before: [], after: [3, 6] });
+    view.setGhosts({ ...DEFAULT_GHOSTS, shown: true });
+    expect(view.ghostFrames({ time, ghosts: null })).toEqual({ before: [], after: [] });
+    expect(
+      view.ghostFrames({ time: { kind: "range", clip: BEND, start: 10, end: 20 }, ghosts: { mode: "across" } }),
+    ).toEqual({ before: [], after: [13, 15, 18, 20] });
+    view.setGhosts(DEFAULT_GHOSTS);
+    runFrames();
+    const drawn = watchGhosts();
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    await view.screenshot({ width: 64, height: 48, time, ghosts: { after: 1 } });
+    expect(drawn).toEqual([1, 0]);
   });
 });
 

@@ -11,13 +11,13 @@ import { commentIdSchema } from "./assets";
 import { authorSchema } from "./author";
 import { commentContextSchema, screenshotOwner } from "./context";
 import { commentWarningSchema, warningIdSchema } from "./import-warning";
-import { partViewSchema } from "./view-state";
+import { ghostFramesSchema, partViewSchema } from "./view-state";
 
 /**
  * The newest `review.json` format this build knows. Raise it whenever review.json gains a field: a build refuses to
  * save over a review in a newer format than its own, since saving would drop the fields it does not know.
  */
-export const REVIEW_FORMAT = 2;
+export const REVIEW_FORMAT = 3;
 
 const timestampSchema = z.iso.datetime();
 const roundNumberSchema = z.int().positive();
@@ -69,6 +69,8 @@ export const commentSchema = z
     reopenedFrom: z.enum(["sent", "resolved"]).nullable(),
     /** The parts the view showed when the comment was made, present only when that differs from the default view. */
     parts: partViewSchema.optional(),
+    /** The frames of the ghosts in the comment's screenshot, present only when it shows some. */
+    ghosts: ghostFramesSchema.optional(),
     /** The import warning the comment was made from, if any. */
     warning: commentWarningSchema.optional(),
     /** Who made the comment, when the caller named someone. */

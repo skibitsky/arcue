@@ -111,6 +111,37 @@ export const compareViewSchema = z.object({
   heatmap: z.boolean(),
 });
 
+/** The most ghosts on each side of the frame on screen. */
+export const MAX_GHOSTS = 8;
+/** The most poses spread across a range. */
+export const MAX_GHOST_POSES = 12;
+export const MAX_GHOST_STEP = 60;
+
+/**
+ * Ghosts: see-through poses of the clip at other frames, earlier ones teal and later ones lilac. "around" draws `before`
+ * poses before the frame on screen and `after` poses after it, `step` frames apart, and hides them while the clip
+ * plays; a null step is about a tenth of a second at the clip's frame rate. "across" spreads `poses` poses evenly over
+ * the selected range, or the whole clip, and keeps them while it plays.
+ */
+export const ghostSettingsSchema = z.object({
+  mode: z.enum(["around", "across"]),
+  before: z.int().min(0).max(MAX_GHOSTS),
+  after: z.int().min(0).max(MAX_GHOSTS),
+  step: z.int().min(1).max(MAX_GHOST_STEP).nullable(),
+  poses: z.int().min(2).max(MAX_GHOST_POSES),
+});
+
+/** The ghost settings of a view, and whether it shows them. */
+export const ghostViewSchema = ghostSettingsSchema.extend({ shown: z.boolean() });
+
+export const DEFAULT_GHOSTS: GhostView = { shown: false, mode: "around", before: 2, after: 2, step: null, poses: 5 };
+
+/** The frames ghosts showed, ascending: those before the frame on screen and those after it. */
+export const ghostFramesSchema = z.object({
+  before: z.array(indexSchema).max(MAX_GHOST_POSES),
+  after: z.array(indexSchema).max(MAX_GHOST_POSES),
+});
+
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 export const viewStateSchema = z.object({
   camera: cameraAnchorSchema,
@@ -135,6 +166,8 @@ export const viewStateSchema = z.object({
   split: splitViewSchema.optional().catch(undefined),
   /** The earlier version shown beside this one. It lasts only while the core holds that version. */
   compare: compareViewSchema.optional().catch(undefined),
+  /** The ghosts and their settings. Absent is `DEFAULT_GHOSTS`. */
+  ghosts: ghostViewSchema.optional().catch(undefined),
 });
 
 const pathSchema = z.string().min(1).max(4096);
@@ -156,6 +189,9 @@ export type ViewLayout = z.output<typeof viewLayoutSchema>;
 export type SplitAxis = z.output<typeof splitAxisSchema>;
 export type SplitView = z.output<typeof splitViewSchema>;
 export type CompareView = z.output<typeof compareViewSchema>;
+export type GhostSettings = z.output<typeof ghostSettingsSchema>;
+export type GhostView = z.output<typeof ghostViewSchema>;
+export type GhostFrames = z.output<typeof ghostFramesSchema>;
 export type SavedBox = z.output<typeof savedBoxSchema>;
 export type PartView = z.output<typeof partViewSchema>;
 export type ViewState = z.output<typeof viewStateSchema>;

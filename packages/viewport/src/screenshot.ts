@@ -1,11 +1,13 @@
 import type { CameraAnchor, Clip } from "@arcue/scene";
 import type { Scene, Vector3, WebGLRenderer } from "three";
 import { Vector2 } from "three";
+import { LABEL_FONT_SIZE, LABEL_HEIGHT, labelWidth, spreadLabels } from "./overlay/ghost-labels";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera } from "./render/anchor-points";
 import type { IdSample } from "./render/id-pass";
 import { IdPass } from "./render/id-pass";
 import type { Palette } from "./render/palette";
+import { TOKEN_DEFAULTS } from "./render/palette";
 import { Projector } from "./render/projector";
 import type { ViewCamera } from "./render/view-camera";
 import { anchorCamera } from "./render/view-camera";
@@ -18,6 +20,13 @@ const MAX_ID_PASS_SIZE = 1024;
 export interface ScreenshotEntry {
   overlay: CommentOverlay;
   resolved: ResolvedAnchor | null;
+}
+
+/** A ghost's frame label at a point of the model. */
+export interface ScreenshotLabel {
+  text: string;
+  color: string;
+  point: Vector3;
 }
 
 export interface ScreenshotInput<Entry extends ScreenshotEntry> {
@@ -34,11 +43,13 @@ export interface ScreenshotInput<Entry extends ScreenshotEntry> {
   overlays: readonly Entry[];
   paintTint(entries: readonly Entry[]): void;
   judgeVisible(resolved: ResolvedAnchor, point: Vector3, depth: number, sample: IdSample): boolean;
+  /** The ghosts' labels, read once the pose is set, nearest ghosts first. `project` places a point on the image. */
+  labels?(project: (point: Vector3) => { x: number; y: number } | null): readonly ScreenshotLabel[];
 }
 
 /**
  * Renders the view at another size, camera and time into a 2D canvas: the viewport's background gradient, the model
- * with the given regions tinted, and a dot without a number for each pin. Everything runs in one task, so the page
+ * with the given regions tinted and its ghosts with their frames, and a dot without a number for each pin. Everything runs in one task, so the page
  * never shows the intermediate frame. The renderer's size and target are restored also when it throws; the caller
  * restores its own pose, tint and frame afterwards.
  */
@@ -66,6 +77,14 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
     if (context) {
       drawBackground(context, width, height, input.palette);
       context.drawImage(renderer.domElement, 0, 0, width, height);
+      if (input.labels) {
+        const projector = new Projector(camera, width, height);
+        const labels = input.labels((point) => {
+          const projected = projector.project(point.x, point.y, point.z);
+          return projector.onScreen(projected) ? projected : null;
+        });
+        drawLabels(context, labels, projector, input);
+      }
     }
 
     const idScale = Math.min(1, MAX_ID_PASS_SIZE / Math.max(width, height));
@@ -95,6 +114,51 @@ function drawBackground(context: CanvasRenderingContext2D, width: number, height
   gradient.addColorStop(1, palette.viewportEdge);
   context.fillStyle = gradient;
   context.fillRect(-1, -1, 2, 2);
+  context.restore();
+}
+
+function drawLabels(
+  context: CanvasRenderingContext2D,
+  labels: readonly ScreenshotLabel[],
+  projector: Projector,
+  { height, palette }: { height: number; palette: Palette },
+): void {
+  if (labels.length === 0) return;
+  const scale = Math.min(2.5, Math.max(0.6, height / REFERENCE_HEIGHT));
+  const placed = spreadLabels(
+    labels.flatMap((label) => {
+      const projected = projector.project(label.point.x, label.point.y, label.point.z);
+      if (!projector.onScreen(projected)) return [];
+      return [{ text: label.text, color: label.color, x: projected.x, y: projected.y }];
+    }),
+    scale,
+  );
+  const labelHeight = LABEL_HEIGHT * scale;
+  context.save();
+  context.font = `500 ${LABEL_FONT_SIZE * scale}px ${TOKEN_DEFAULTS["--font-mono"]}`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineWidth = Math.max(1, scale);
+  for (const label of placed) {
+    const labelWidthPx = labelWidth(label.text, scale);
+    context.beginPath();
+    context.roundRect(
+      label.x - labelWidthPx / 2,
+      label.y - labelHeight / 2,
+      labelWidthPx,
+      labelHeight,
+      labelHeight / 2,
+    );
+    context.globalAlpha = 0.72;
+    context.fillStyle = palette.surfaceDesk;
+    context.fill();
+    context.globalAlpha = 0.4;
+    context.strokeStyle = label.color;
+    context.stroke();
+    context.globalAlpha = 1;
+    context.fillStyle = label.color;
+    context.fillText(label.text, label.x, label.y + scale * 0.5);
+  }
   context.restore();
 }
 

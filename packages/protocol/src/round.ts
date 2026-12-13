@@ -4,7 +4,7 @@ import { commentIdSchema } from "./assets";
 import { boneShareSchema, jointPositionSchema } from "./context";
 import { commentWarningSchema } from "./import-warning";
 import { anchorStateSchema, versionFileSchema } from "./review";
-import { partViewSchema } from "./view-state";
+import { ghostFramesSchema, partViewSchema } from "./view-state";
 
 /** `posed` is null when the 3D view did not compute the target's position at the comment's time. */
 const restAndPosedSchema = z.object({ rest: vec3Schema, posed: vec3Schema.nullable() });
@@ -94,6 +94,11 @@ export const roundCommentSchema = z.object({
   earlierMessages: z.array(z.object({ round: z.int().positive(), text: z.string() })).default([]),
   /** The parts the view showed, by part id. Absent for the default view: LOD0, collision helpers hidden. */
   parts: partViewSchema.optional(),
+  /**
+   * The frames of the ghosts in the screenshot: see-through poses of the clip at other frames, teal before the
+   * comment's frame and lilac after it. Absent when the screenshot shows none.
+   */
+  ghosts: ghostFramesSchema.optional(),
   /** The import warning the comment was made from: its code, subject, file and detail. */
   warning: commentWarningSchema.optional(),
 });

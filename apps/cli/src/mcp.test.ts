@@ -519,6 +519,7 @@ describe("arcue mcp", () => {
       const sent = comment(SECOND, {
         createdAt: "2026-11-02T10:00:00.000Z",
         followUps: [{ text: "Still bent.", createdAt: "2026-11-02T11:00:00.000Z", afterRound: 1 }],
+        ghosts: { before: [28, 31], after: [37] },
       });
       const resolved = comment(FIRST, { status: "resolved" });
       const core = await serve({
@@ -546,6 +547,7 @@ describe("arcue mcp", () => {
           view: "palm side",
           camera: { position: [0.6, 1, 0.4], target: [0.4, 1.05, 0.07], up: [0, 1, 0], fov: 35 },
           screenshot: true,
+          ghosts: { before: [28, 31], after: [37] },
         },
         {
           id: THIRD,
@@ -1110,6 +1112,29 @@ describe("arcue mcp", () => {
         { time: { kind: "frame", clip: "Armature|Walk", frame: 20 } },
       ]);
       expect(texts(without)).toEqual(["A frame needs a clip."]);
+    });
+
+    it("draws ghosts as asked and names their frames", async () => {
+      let drawn: { before: number[]; after: number[] } | undefined = { before: [16, 19], after: [25] };
+      const core = await serve({ "view.screenshot": () => ({ png, ...(drawn ? { ghosts: drawn } : {}) }) });
+      const client = await connect();
+
+      const result = await call(client, "screenshot", { path: model, ghosts: "around" });
+      drawn = undefined;
+      const none = await call(client, "screenshot", { path: model, ghosts: "across" });
+      await call(client, "screenshot", { path: model, ghosts: "none" });
+      await call(client, "screenshot", { path: model });
+
+      expect(texts(result)).toEqual([
+        "Ghosts, the clip's poses at other frames: teal frames 16, 19 before, lilac frame 25 after.\nHero.fbx as on screen:",
+      ]);
+      expect(texts(none)).toEqual(["No ghosts: no other frames of a clip to draw.\nHero.fbx as on screen:"]);
+      expect(requestsNamed(core, "view.screenshot").map((input) => (input as { ghosts?: unknown }).ghosts)).toEqual([
+        { mode: "around" },
+        { mode: "across" },
+        null,
+        undefined,
+      ]);
     });
 
     it("says when it renders the version loaded before because the changed file failed to load", async () => {

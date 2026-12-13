@@ -1,7 +1,17 @@
-import type { ComputedContext, DisplayMode, PaneTree, SplitAxis, TimeSelection, ViewLayout } from "@arcue/protocol";
-import { ArcueError, MAX_PANES, paneLeaves } from "@arcue/protocol";
+import type {
+  ComputedContext,
+  DisplayMode,
+  GhostFrames,
+  GhostSettings,
+  GhostView,
+  PaneTree,
+  SplitAxis,
+  TimeSelection,
+  ViewLayout,
+} from "@arcue/protocol";
+import { ArcueError, DEFAULT_GHOSTS, MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
-import { defaultPartView, visibleMeshes } from "@arcue/scene";
+import { defaultPartView, frameToSeconds, lastFrame, secondsToFrame, visibleMeshes } from "@arcue/scene";
 import type { Vector3 } from "three";
 import { Emitter } from "./events";
 import type { StrokeMode } from "./interaction/paint";
@@ -9,6 +19,8 @@ import { PaintStroke } from "./interaction/paint";
 import { rayTriangleWeights, roundWeights } from "./math/barycentric";
 import { clusterPoints } from "./math/clusters";
 import { AnchorError, anchorContext, anchorVertices } from "./math/context";
+import type { GhostFrame } from "./math/ghost-frames";
+import { ghostFrames, ghostFramesBySide } from "./math/ghost-frames";
 import {
   advancePlayback,
   clampRange,
@@ -41,6 +53,8 @@ import {
 } from "./pane-tree";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera, regionRadius, resolveAnchor, triangleCorners } from "./render/anchor-points";
+import type { GhostPose } from "./render/ghosts";
+import { GhostLayer } from "./render/ghosts";
 import type { IdSample } from "./render/id-pass";
 import type { MeshRuntime } from "./render/model";
 import { Model } from "./render/model";
@@ -57,6 +71,7 @@ import type {
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
+  ScreenshotGhosts,
   ScreenshotOptions,
   ToolId,
   VersionDiff,
@@ -65,6 +80,12 @@ import type {
   ViewportEvents,
   ViewportOptions,
 } from "./viewport";
+
+/** Where a point is in a pane, or null when it is off screen. */
+function onScreen(projector: Projector, point: Vector3): { x: number; y: number } | null {
+  const projected = projector.project(point.x, point.y, point.z);
+  return projector.onScreen(projected) ? projected : null;
+}
 
 const CLICK_SLOP = 4;
 /** While playing, pins are checked for hidden surface at most this often. */
@@ -144,6 +165,13 @@ export class ThreeViewport implements Viewport {
 
   private model: Model | null = null;
   private skeleton: SkeletonOverlay | null = null;
+  private ghosts: GhostLayer | null = null;
+  private comparedGhosts: GhostLayer | null = null;
+  private ghostView: GhostView = DEFAULT_GHOSTS;
+  /** The ghosts on screen, with their frames, for their labels. */
+  private shownGhosts: readonly GhostFrame[] = [];
+  /** What the ghost layers were last posed for; cleared whenever a layer is made or posed for something else. */
+  private ghostKey = "";
   /** The earlier version shown in the left pane while comparing. Hidden except while that pane draws. */
   private compared: Model | null = null;
   private comparedSkeleton: SkeletonOverlay | null = null;
@@ -544,8 +572,11 @@ export class ThreeViewport implements Viewport {
   private replaceCompared(model: Model | null): void {
     this.compared?.dispose();
     this.comparedSkeleton?.dispose();
+    this.comparedGhosts?.dispose();
     this.compared = model;
     this.comparedSkeleton = null;
+    this.comparedGhosts = null;
+    this.ghostKey = "";
     this.comparedHeat = null;
     this.poseDirty = true;
     this.tintDirty = true;
@@ -557,6 +588,9 @@ export class ThreeViewport implements Viewport {
       this.comparedSkeleton = new SkeletonOverlay(model.scene, this.palette.text);
       this.comparedSkeleton.object.visible = false;
       this.stage.scene.add(this.comparedSkeleton.object);
+      this.comparedGhosts = new GhostLayer(model);
+      this.comparedGhosts.root.visible = false;
+      this.stage.scene.add(this.comparedGhosts.root);
     }
     this.fitStage();
   }
@@ -654,6 +688,9 @@ export class ThreeViewport implements Viewport {
     this.setHoveredOverlay(null);
     this.model?.dispose();
     this.skeleton?.dispose();
+    this.ghosts?.dispose();
+    this.ghosts = null;
+    this.ghostKey = "";
     this.model = model;
     this.skeleton = null;
     this.heatTints = null;
@@ -667,6 +704,8 @@ export class ThreeViewport implements Viewport {
       this.skeleton = new SkeletonOverlay(model.scene, this.palette.text);
       this.skeleton.object.visible = this.skeletonVisible;
       this.stage.scene.add(this.skeleton.object);
+      this.ghosts = new GhostLayer(model);
+      this.stage.scene.add(this.ghosts.root);
     } else {
       this.clip = null;
       this.time = 0;
@@ -750,12 +789,17 @@ export class ThreeViewport implements Viewport {
   setLoop(loop: boolean): void {
     if (this.disposed) return;
     this.loop = loop;
+    if (this.ghostView.shown) {
+      this.poseDirty = true;
+      this.requestRender();
+    }
   }
 
   setPlaybackRange(range: PlaybackRange | null): void {
     if (this.disposed) return;
     this.range = range ? { start: range.start, end: range.end } : null;
-    if (this.playing) this.requestRender();
+    if (this.ghostView.shown) this.poseDirty = true;
+    if (this.playing || this.ghostView.shown) this.requestRender();
   }
 
   private playbackSettings(): PlaybackSettings {
@@ -793,11 +837,13 @@ export class ThreeViewport implements Viewport {
     if (this.disposed) return;
     this.partView = { ...view, hidden: [...view.hidden], shown: [...view.shown] };
     this.compared?.setVisibleMeshes(visibleMeshes(this.compared.scene.parts, this.partView));
+    this.comparedGhosts?.syncVisibility();
     if (this.compared) this.requestRender();
     const model = this.model;
     if (!model) return;
     this.cancelGesture();
     model.setVisibleMeshes(visibleMeshes(model.scene.parts, this.partView));
+    this.ghosts?.syncVisibility();
     this.readToken++;
     this.invalidatePanes();
     this.overlays = this.overlays.map((entry) => this.resolveEntry(entry.overlay));
@@ -1041,9 +1087,11 @@ export class ThreeViewport implements Viewport {
     if (options.time && model && !time) {
       throw new ArcueError("not-found", "The screenshot's clip is not in the scene.");
     }
+    const still = this.stillGhosts(options);
     this.ensurePose();
     let canvas: HTMLCanvasElement;
     try {
+      this.poseGhostLayers(still.clip, still.frames);
       canvas = renderScreenshot({
         renderer: this.renderer,
         scene: this.stage.scene,
@@ -1060,9 +1108,21 @@ export class ThreeViewport implements Viewport {
         overlays: model ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
         paintTint: (entries) => this.paintTint(entries, null, new Set()),
         judgeVisible: (resolved, point, depth, sample) => this.judgeVisible(resolved, point, depth, sample),
+        labels: (project) => {
+          const points = this.ghosts?.labelPoints(project) ?? [];
+          return still.frames
+            .flatMap((ghost, index) => {
+              const point = points[index];
+              return point ? [{ ghost, point }] : [];
+            })
+            .sort((a, b) => a.ghost.distance - b.ghost.distance)
+            .map(({ ghost, point }) => ({ text: `f${ghost.frame}`, color: this.ghostColor(ghost), point }));
+        },
       });
     } finally {
       if (model) model.applyPose(this.clip, this.shownTime());
+      this.ghostKey = "";
+      this.poseDirty = true;
       this.tintDirty = true;
       this.renderNow();
     }
@@ -1117,6 +1177,123 @@ export class ThreeViewport implements Viewport {
         name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
       compared.applyPose(clip, clip ? clampToClip(this.shownTime(), clip) : 0);
     }
+    this.poseGhostLayers(
+      this.clip,
+      this.ghostsAt(this.clip, this.shownTime(), this.rangeFrames(), this.ghostView, this.playing),
+    );
+  }
+
+  setGhosts(ghosts: GhostView): void {
+    if (this.disposed) return;
+    this.ghostView = { ...ghosts };
+    this.poseDirty = true;
+    this.requestRender();
+  }
+
+  ghostFrames(options: ScreenshotGhosts): GhostFrames {
+    return ghostFramesBySide(this.stillGhosts(options).frames);
+  }
+
+  /**
+   * The ghosts a screenshot draws: around its frame or across its range, or the playback range when it shows the time on
+   * screen, with the view's settings unless `ghosts` changes them.
+   */
+  private stillGhosts(options: ScreenshotGhosts): {
+    clip: Clip | null;
+    frames: GhostFrame[];
+  } {
+    const settings = this.stillGhostSettings(options.ghosts);
+    const model = this.model;
+    if (!settings || !model) return { clip: null, frames: [] };
+    const selection = options.time;
+    const time = selection ? resolveTimeSelection(model.scene.clips, selection) : null;
+    const clip = selection ? (time?.clip ?? null) : this.clip;
+    if (!clip) return { clip: null, frames: [] };
+    const last = lastFrame(clip);
+    const range =
+      selection?.kind === "range"
+        ? { start: Math.min(selection.start, last), end: Math.min(selection.end, last) }
+        : selection
+          ? null
+          : this.rangeFrames();
+    const seconds = time ? time.seconds : this.shownTime();
+    return {
+      clip,
+      frames: ghostFrames({
+        settings,
+        last,
+        fps: clip.fps,
+        frame: secondsToFrame(seconds, clip.fps, !time && this.playing ? "down" : "nearest"),
+        range,
+        loop: this.loop,
+      }),
+    };
+  }
+
+  private stillGhostSettings(ghosts: Partial<GhostSettings> | null | undefined): GhostSettings | null {
+    if (ghosts === null) return null;
+    if (ghosts === undefined) return this.ghostView.shown ? this.ghostView : null;
+    return { ...this.ghostView, ...ghosts };
+  }
+
+  /**
+   * The ghosts to draw at a time of the clip on screen: around its frame or across the range, as `settings` say. While
+   * the clip plays, ghosts around the frame hide. `range` is the range ghosts stay in, in frames.
+   */
+  private ghostsAt(
+    clip: Clip | null,
+    seconds: number,
+    range: { start: number; end: number } | null,
+    settings: GhostView,
+    playing: boolean,
+  ): GhostFrame[] {
+    if (!settings.shown || !clip || (playing && settings.mode === "around")) return [];
+    return ghostFrames({
+      settings,
+      last: lastFrame(clip),
+      fps: clip.fps,
+      frame: secondsToFrame(seconds, clip.fps, playing ? "down" : "nearest"),
+      range,
+      loop: this.loop,
+    });
+  }
+
+  /** The frames of the playback range, the range ghosts stay in. */
+  private rangeFrames(): { start: number; end: number } | null {
+    const clip = this.clip;
+    const range = this.range && clip ? clampRange(this.range, clip.duration) : null;
+    if (!range || !clip) return null;
+    return { start: secondsToFrame(range.start, clip.fps), end: secondsToFrame(range.end, clip.fps) };
+  }
+
+  /** Poses the ghosts of the model on screen and of the compared version for the clip and time. */
+  private poseGhostLayers(clip: Clip | null, frames: readonly GhostFrame[]): void {
+    const key = `${clip?.name ?? ""}|${frames.map((ghost) => `${ghost.frame}${ghost.side}${ghost.distance}`).join(",")}`;
+    if (key === this.ghostKey) return;
+    this.ghostKey = key;
+    this.shownGhosts = frames;
+    const poses = frames.map((ghost) => this.ghostPose(ghost, clip));
+    this.ghosts?.set(poses, clip);
+    const compared = this.compared;
+    if (!this.comparedGhosts || !compared) return;
+    const comparedClip = clip ? (compared.scene.clips.find((candidate) => candidate.name === clip.name) ?? null) : null;
+    this.comparedGhosts.set(
+      comparedClip ? poses.map((pose) => ({ ...pose, seconds: clampToClip(pose.seconds, comparedClip) })) : [],
+      comparedClip,
+    );
+  }
+
+  /** Nearer ghosts are stronger, and later ones draw over earlier ones. */
+  private ghostPose(ghost: GhostFrame, clip: Clip | null): GhostPose {
+    return {
+      seconds: clip ? clampToClip(frameToSeconds(ghost.frame, clip.fps), clip) : 0,
+      color: this.ghostColor(ghost),
+      opacity: 0.72 - 0.32 * ghost.distance,
+    };
+  }
+
+  private ghostColor(ghost: GhostFrame): string {
+    return ghost.side === "before" ? this.palette.ghostBefore : this.palette.ghostAfter;
   }
 
   /**
@@ -1159,6 +1336,7 @@ export class ThreeViewport implements Viewport {
     }
     for (const [index, pane] of this.panes.entries()) {
       if (!pane.earlier) this.placePins(pane);
+      this.placeGhostLabels(pane);
       if (pane.rig.revision !== pane.lastCameraRevision) {
         pane.lastCameraRevision = pane.rig.revision;
         this.emitter.emit("cameraChange", { camera: pane.rig.getAnchor(), pane: index });
@@ -1171,6 +1349,8 @@ export class ThreeViewport implements Viewport {
   private showVersion(earlier: boolean): void {
     const compared = earlier && this.compared !== null;
     if (this.model) this.model.root.visible = !compared;
+    if (this.ghosts) this.ghosts.root.visible = !compared;
+    if (this.comparedGhosts) this.comparedGhosts.root.visible = compared;
     if (this.skeleton) this.skeleton.object.visible = this.skeletonVisible && !compared;
     if (this.compared) this.compared.root.visible = compared;
     if (this.comparedSkeleton) this.comparedSkeleton.object.visible = this.skeletonVisible && compared;
@@ -1338,6 +1518,24 @@ export class ThreeViewport implements Viewport {
     const state = overlay.pending ? "draft" : overlay.state;
     const level = overlay.selected ? "Selected" : overlay.id === this.hoveredOverlay ? "Hovered" : "";
     return this.tintStyles[`${state}${level}` as keyof TintStyles];
+  }
+
+  /** Labels each ghost with its frame, where it moved farthest from the model on screen, nearest ghosts first. */
+  private placeGhostLabels(pane: Pane): void {
+    const layer = pane.earlier && this.compared ? this.comparedGhosts : this.ghosts;
+    const projector = new Projector(pane.rig.view, pane.rect.width, pane.rect.height);
+    const points = layer?.labelPoints((point) => onScreen(projector, point)) ?? [];
+    const labels = this.shownGhosts
+      .flatMap((ghost, index) => {
+        const point = points[index];
+        if (!point) return [];
+        const projected = projector.project(point.x, point.y, point.z);
+        if (!projector.onScreen(projected)) return [];
+        const color = this.ghostColor(ghost);
+        return [{ text: `f${ghost.frame}`, color, x: projected.x, y: projected.y, distance: ghost.distance }];
+      })
+      .sort((a, b) => a.distance - b.distance);
+    pane.ghostLabels.place(labels);
   }
 
   private placePins(pane: Pane): void {
@@ -1753,6 +1951,10 @@ export class ThreeViewport implements Viewport {
     this.skeleton?.dispose();
     this.compared?.dispose();
     this.comparedSkeleton?.dispose();
+    this.ghosts?.dispose();
+    this.comparedGhosts?.dispose();
+    this.ghosts = null;
+    this.comparedGhosts = null;
     this.model = null;
     this.skeleton = null;
     this.compared = null;

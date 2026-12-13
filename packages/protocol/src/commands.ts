@@ -9,6 +9,11 @@ import { warningIdSchema, warningSubjectSchema } from "./import-warning";
 import { settingsSchema } from "./settings";
 import {
   displayModeSchema,
+  ghostFramesSchema,
+  ghostSettingsSchema,
+  ghostViewSchema,
+  MAX_GHOST_POSES,
+  MAX_GHOSTS,
   MAX_PANES,
   partIdSchema,
   partViewSchema,
@@ -96,6 +101,8 @@ export const commands = {
       screenshot: bytesSchema.nullable(),
       /** The parts the view showed. The core stores it only when it differs from the default view. */
       parts: partViewSchema.optional(),
+      /** The frames of the ghosts the screenshot shows; absent or empty when it shows none. */
+      ghosts: ghostFramesSchema.optional(),
     }),
     output: z.object({ commentId: commentIdSchema }),
   }),
@@ -114,13 +121,19 @@ export const commands = {
         context: computedContextSchema.optional(),
         screenshot: bytesSchema.nullable().optional(),
         parts: partViewSchema.optional(),
+        /** The frames of the ghosts the new screenshot shows; null when it shows none. */
+        ghosts: ghostFramesSchema.nullable().optional(),
       })
       .refine(
         (input) =>
           (input.time === undefined && input.target === undefined) ||
           (input.context !== undefined && input.screenshot !== undefined && input.version !== undefined),
         { message: "A new time or target needs a new context, screenshot and version.", path: ["context"] },
-      ),
+      )
+      .refine((input) => input.ghosts === undefined || input.screenshot !== undefined, {
+        message: "Ghost frames come with the screenshot that shows them.",
+        path: ["ghosts"],
+      }),
     output: z.void(),
   }),
   "comment.delete": command({
@@ -411,6 +424,12 @@ export const commands = {
     input: z.object({ ...assetRef, version: versionIdSchema.nullable(), heatmap: z.boolean().optional() }),
     output: z.void(),
   }),
+  "view.setGhosts": command({
+    description: `Show or hide ghosts: see-through poses of the clip at other frames, teal before the frame on screen and lilac after it. Fields left out keep their values. mode "around" draws before and after poses, step frames apart (null: about a tenth of a second), and hides them while the clip plays; "across" spreads poses evenly over the selected range, or the whole clip, and keeps them while it plays. Up to ${MAX_GHOSTS} on each side and ${MAX_GHOST_POSES} poses across.`,
+    runsIn: "view",
+    input: z.object({ ...assetRef, ...ghostViewSchema.partial().shape }),
+    output: z.void(),
+  }),
   "view.frame": command({
     description:
       "Fit the model in the view, or a comment's target when commentId is given, in the focused pane of a split view.",
@@ -481,8 +500,17 @@ export const commands = {
       time: timeSelectionSchema.optional(),
       camera: cameraAnchorSchema.optional(),
       drawComments: z.boolean().default(false),
+      /**
+       * Ghosts to draw, as view.setGhosts sets them, over the view's own settings; null draws none. Left out, the
+       * screenshot draws the ghosts the view shows.
+       */
+      ghosts: ghostSettingsSchema.partial().nullable().optional(),
     }),
-    output: z.object({ png: bytesSchema }),
+    output: z.object({
+      png: bytesSchema,
+      /** The frames of the ghosts the screenshot shows; absent when it shows none. */
+      ghosts: ghostFramesSchema.optional(),
+    }),
   }),
 } satisfies Record<string, CommandDefinition>;
 

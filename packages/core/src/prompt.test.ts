@@ -1,6 +1,6 @@
 import type { RoundComment, RoundData } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { renderPrompt } from "./prompt";
+import { ghostFramesText, renderPrompt } from "./prompt";
 
 const frontCamera: RoundComment["camera"] = {
   position: [0, 1, 3],
@@ -271,5 +271,24 @@ Vertex numbers follow the file's vertex order, which is Blender's order for file
     expect(prompt.split("\n\n")[1]?.split("\n")[0]).toBe(
       "1. Rest pose · no surface target · LOD2, Boulder1, Boulder2, Boulder3 and 2 more hidden, UCX_Rocks shown",
     );
+  });
+
+  it("names the ghosts a screenshot shows, by side and frame", () => {
+    const first = specRound.comments[0];
+    if (!first) throw new Error("No comment.");
+    const data: RoundData = {
+      ...specRound,
+      comments: [
+        { ...first, ghosts: { before: [28, 31], after: [37] } },
+        comment({ id: "c2", number: 2, text: "No screenshot.", ghosts: { before: [1], after: [] } }),
+      ],
+    };
+    const lines = renderPrompt({ data, assetPath: "/work/Hero.fbx", roundFolder: "/r", exportedAt: "09:00" }).split(
+      "\n",
+    );
+    expect(lines.filter((line) => line.includes("Ghosts"))).toEqual([
+      "   Ghosts in the screenshot, the clip's poses at other frames: teal frames 28, 31 before, lilac frame 37 after",
+    ]);
+    expect(ghostFramesText({ before: [], after: [] })).toBeNull();
   });
 });

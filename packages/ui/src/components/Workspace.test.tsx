@@ -893,6 +893,40 @@ describe("Workspace", () => {
     expect((await screen.findByRole("tooltip", {}, { timeout: 2000 })).textContent).toBe("This model has no skeleton");
   });
 
+  it("shows ghosts from the timeline or with G, changes them in their settings, and offers them only on a clip", async () => {
+    const { session, viewport } = await renderStone();
+    const user = userEvent.setup();
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    const buttons = () => document.querySelectorAll(".tl-bar button").length;
+    const before = buttons();
+    const ghosts = timeline.getByRole("button", { name: "Ghosts" });
+    await user.click(ghosts);
+    expect(viewport()?.ghosts.shown).toBe(true);
+    expect(ghosts.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons()).toBe(before);
+    fireEvent.keyDown(window, { key: "g", code: "KeyG" });
+    expect(viewport()?.ghosts.shown).toBe(false);
+    fireEvent.keyDown(window, { key: "g", code: "KeyG", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "g", code: "KeyG", repeat: true });
+    expect(viewport()?.ghosts.shown).toBe(false);
+
+    await user.click(timeline.getByRole("button", { name: "Ghost settings" }));
+    const settings = within(screen.getByRole("dialog"));
+    await user.click(settings.getByRole("button", { name: "More ghosts before" }));
+    expect(viewport()?.ghosts).toMatchObject({ shown: true, mode: "around", before: 3 });
+    await user.click(settings.getByRole("button", { name: "Across clip" }));
+    await user.click(settings.getByRole("button", { name: "Fewer poses" }));
+    expect(viewport()?.ghosts).toMatchObject({ shown: true, mode: "across", poses: 4 });
+    expect(document.querySelectorAll(".tk-ghost")).toHaveLength(4);
+    await user.keyboard("{Escape}");
+
+    act(() => session.setClip(null));
+    expect(ghosts.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(window, { key: "g", code: "KeyG" });
+    expect(session.state.get().ghosts.shown).toBe(true);
+    expect(buttons()).toBe(before);
+  });
+
   it("lets Space press a focused button instead of starting playback", async () => {
     const { session, viewport } = await renderStone();
     const user = userEvent.setup();

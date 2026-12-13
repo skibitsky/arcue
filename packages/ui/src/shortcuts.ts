@@ -211,6 +211,11 @@ export function handleShortcut(
       if (!session.outlineAvailable()) return false;
       session.setOutlineOpen(!session.state.get().outlineOpen);
       return true;
+    case "g":
+    case "G":
+      if (!session.ghostsAvailable()) return false;
+      if (!event.repeat) session.setGhosts({ shown: !session.state.get().ghosts.shown });
+      return true;
     case "m":
     case "M": {
       const compare = session.state.get().compare;

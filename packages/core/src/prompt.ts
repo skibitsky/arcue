@@ -1,4 +1,4 @@
-import type { BoneShare, PartView, RoundComment, RoundData } from "@arcue/protocol";
+import type { BoneShare, GhostFrames, PartView, RoundComment, RoundData } from "@arcue/protocol";
 import { COMPOSITION_FILE_NAME } from "@arcue/protocol";
 import { nameInPath } from "./scene-lookup";
 import { subjectLabel } from "./warnings";
@@ -69,6 +69,8 @@ function renderComment(comment: RoundComment, partNames: ReadonlyMap<string, str
     lines.push(`   Bones: ${bones.map((bone) => `${bone.name} ${percent(bone.share)}`).join(", ")}`);
   const view = viewLine(comment);
   if (view) lines.push(`   ${view}`);
+  const ghosts = ghostsLine(comment);
+  if (ghosts) lines.push(`   ${ghosts}`);
   for (const earlier of comment.earlierMessages) lines.push(`   Round ${earlier.round}: ${quote(earlier.text)}`);
   lines.push(`   ${quote(comment.text)}`);
   return lines.join("\n");
@@ -116,6 +118,22 @@ function viewLine(comment: RoundComment): string | null {
   if (comment.screenshot !== null)
     parts.push(parts.length > 0 ? `screenshot: ${comment.screenshot}` : `Screenshot: ${comment.screenshot}`);
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** What the see-through poses in the screenshot are, such as "Ghosts in the screenshot, …: teal frame 16 before". */
+function ghostsLine({ ghosts, screenshot }: RoundComment): string | null {
+  const frames = ghosts && screenshot !== null ? ghostFramesText(ghosts) : null;
+  return frames ? `Ghosts in the screenshot, the clip's poses at other frames: ${frames}` : null;
+}
+
+/** Ghost frames in words, such as "teal frames 16, 19 before, lilac frame 25 after"; null when there are none. */
+export function ghostFramesText(ghosts: GhostFrames): string | null {
+  const frames = (list: readonly number[]) => `${list.length === 1 ? "frame" : "frames"} ${list.join(", ")}`;
+  const sides = [
+    ...(ghosts.before.length > 0 ? [`teal ${frames(ghosts.before)} before`] : []),
+    ...(ghosts.after.length > 0 ? [`lilac ${frames(ghosts.after)} after`] : []),
+  ];
+  return sides.length > 0 ? sides.join(", ") : null;
 }
 
 /** One short clause for a view that differs from the default, such as "LOD1, Boulder2 hidden". */

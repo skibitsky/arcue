@@ -98,6 +98,13 @@ const paths = {
       <path d="M17.5 6v12" />
     </>
   ),
+  ghosts: (
+    <>
+      <circle cx="15" cy="12" r="5.5" />
+      <path d="M8.6 7a7 7 0 0 0 0 10" />
+      <path d="M4.8 8.6a5 5 0 0 0 0 6.8" />
+    </>
+  ),
   loop: (
     <>
       <path d="M17 2.5l3.5 3.5L17 9.5" />
@@ -115,7 +122,9 @@ const paths = {
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   x: <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  minus: <path d="M5 12h14" />,
   chevronDown: <path d="M6.5 9.5L12 15l5.5-5.5" />,
+  chevronUp: <path d="M6.5 14.5L12 9l5.5 5.5" />,
   chevronRight: <path d="M9.5 6.5L15 12l-5.5 5.5" />,
   trash: (
     <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.2A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.8L18 7M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" />

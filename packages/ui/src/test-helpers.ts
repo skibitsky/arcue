@@ -3,13 +3,15 @@ import type {
   CommandName,
   CommandOutput,
   ComputedContext,
+  GhostFrames,
+  GhostView,
   PaneTree,
   QueryOutput,
   SplitAxis,
   TimeSelection,
   ViewLayout,
 } from "@arcue/protocol";
-import { MAX_PANES, paneLeaves } from "@arcue/protocol";
+import { DEFAULT_GHOSTS, MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type {
   CameraAnchor,
   Material,
@@ -28,6 +30,7 @@ import type {
   PaneLayout,
   PlaybackRange,
   ScreenPosition,
+  ScreenshotGhosts,
   ScreenshotOptions,
   ToolId,
   Viewport,
@@ -76,6 +79,9 @@ export class TestViewport implements Viewport {
   brush = 0;
   displayMode = "lit";
   skeleton = false;
+  ghosts: GhostView = DEFAULT_GHOSTS;
+  /** The ghost frames `ghostFrames` answers with. */
+  stillGhosts: GhostFrames = { before: [], after: [] };
   parts: PartView | null = null;
   camera: CameraAnchor = { position: [0, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 30 };
   /** How the view is split, with the other panes' cameras; the focused pane's is `camera`. */
@@ -124,6 +130,12 @@ export class TestViewport implements Viewport {
   }
   setSkeletonVisible(visible: boolean) {
     this.skeleton = visible;
+  }
+  setGhosts(ghosts: GhostView) {
+    this.ghosts = { ...ghosts };
+  }
+  ghostFrames(_options: ScreenshotGhosts): GhostFrames {
+    return structuredClone(this.stillGhosts);
   }
   setPartView(view: PartView) {
     this.parts = structuredClone(view);

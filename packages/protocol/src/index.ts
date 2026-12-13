@@ -227,6 +227,9 @@ export { createRemoteClient } from "./transport/remote-client";
 export type {
   CompareView,
   DisplayMode,
+  GhostFrames,
+  GhostSettings,
+  GhostView,
   PaneSplit,
   PaneTree,
   PartView,
@@ -240,8 +243,15 @@ export type {
 } from "./view-state";
 export {
   compareViewSchema,
+  DEFAULT_GHOSTS,
   displayModeSchema,
+  ghostFramesSchema,
+  ghostSettingsSchema,
+  ghostViewSchema,
   isPaneSplit,
+  MAX_GHOST_POSES,
+  MAX_GHOST_STEP,
+  MAX_GHOSTS,
   MAX_PANES,
   paneLeaves,
   partIdSchema,

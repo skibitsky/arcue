@@ -102,6 +102,7 @@ function roundComment(comment: Comment, number: number, scene: SceneDescription,
     anchorVersion: comment.target ? comment.anchorVersion : null,
     earlierMessages,
     ...(comment.parts ? { parts: comment.parts } : {}),
+    ...(comment.ghosts && context.screenshot !== null ? { ghosts: comment.ghosts } : {}),
     ...(comment.warning ? { warning: comment.warning } : {}),
   } satisfies RoundComment;
 }
