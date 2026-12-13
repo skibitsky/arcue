@@ -8087,6 +8087,26 @@ var compareViewSchema = object({
 	version: string().min(1),
 	heatmap: boolean()
 });
+/**
+* Ghosts: see-through poses of the clip at other frames, earlier ones teal and later ones lilac. "around" draws `before`
+* poses before the frame on screen and `after` poses after it, `step` frames apart, and hides them while the clip
+* plays; a null step is about a tenth of a second at the clip's frame rate. "across" spreads `poses` poses evenly over
+* the selected range, or the whole clip, and keeps them while it plays.
+*/
+var ghostSettingsSchema = object({
+	mode: _enum(["around", "across"]),
+	before: int().min(0).max(8),
+	after: int().min(0).max(8),
+	step: int().min(1).max(60).nullable(),
+	poses: int().min(2).max(12)
+});
+/** The ghost settings of a view, and whether it shows them. */
+var ghostViewSchema = ghostSettingsSchema.extend({ shown: boolean() });
+/** The frames ghosts showed, ascending: those before the frame on screen and those after it. */
+var ghostFramesSchema = object({
+	before: array(indexSchema).max(12),
+	after: array(indexSchema).max(12)
+});
 /** What a window shows for one asset. The core keeps the latest report so a window can be rebuilt after a crash. */
 var viewStateSchema = object({
 	camera: cameraAnchorSchema,
@@ -8115,7 +8135,9 @@ var viewStateSchema = object({
 	/** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
 	split: splitViewSchema.optional().catch(void 0),
 	/** The earlier version shown beside this one. It lasts only while the core holds that version. */
-	compare: compareViewSchema.optional().catch(void 0)
+	compare: compareViewSchema.optional().catch(void 0),
+	/** The ghosts and their settings. Absent is `DEFAULT_GHOSTS`. */
+	ghosts: ghostViewSchema.optional().catch(void 0)
 });
 object({
 	tabs: array(object({
@@ -8535,7 +8557,9 @@ var commands = {
 			context: computedContextSchema,
 			screenshot: bytesSchema.nullable(),
 			/** The parts the view showed. The core stores it only when it differs from the default view. */
-			parts: partViewSchema.optional()
+			parts: partViewSchema.optional(),
+			/** The frames of the ghosts the screenshot shows; absent or empty when it shows none. */
+			ghosts: ghostFramesSchema.optional()
 		}),
 		output: object({ commentId: commentIdSchema })
 	}),
@@ -8551,10 +8575,15 @@ var commands = {
 			camera: cameraAnchorSchema.optional(),
 			context: computedContextSchema.optional(),
 			screenshot: bytesSchema.nullable().optional(),
-			parts: partViewSchema.optional()
+			parts: partViewSchema.optional(),
+			/** The frames of the ghosts the new screenshot shows; null when it shows none. */
+			ghosts: ghostFramesSchema.nullable().optional()
 		}).refine((input) => input.time === void 0 && input.target === void 0 || input.context !== void 0 && input.screenshot !== void 0 && input.version !== void 0, {
 			message: "A new time or target needs a new context, screenshot and version.",
 			path: ["context"]
+		}).refine((input) => input.ghosts === void 0 || input.screenshot !== void 0, {
+			message: "Ghost frames come with the screenshot that shows them.",
+			path: ["ghosts"]
 		}),
 		output: _void()
 	}),
@@ -8883,6 +8912,15 @@ var commands = {
 		}),
 		output: _void()
 	}),
+	"view.setGhosts": command({
+		description: `Show or hide ghosts: see-through poses of the clip at other frames, teal before the frame on screen and lilac after it. Fields left out keep their values. mode "around" draws before and after poses, step frames apart (null: about a tenth of a second), and hides them while the clip plays; "across" spreads poses evenly over the selected range, or the whole clip, and keeps them while it plays. Up to 8 on each side and 12 poses across.`,
+		runsIn: "view",
+		input: object({
+			...assetRef$1,
+			...ghostViewSchema.partial().shape
+		}),
+		output: _void()
+	}),
 	"view.frame": command({
 		description: "Fit the model in the view, or a comment's target when commentId is given, in the focused pane of a split view.",
 		runsIn: "view",
@@ -8974,9 +9012,18 @@ var commands = {
 			height: int().min(16).max(4096).default(720),
 			time: timeSelectionSchema.optional(),
 			camera: cameraAnchorSchema.optional(),
-			drawComments: boolean().default(false)
+			drawComments: boolean().default(false),
+			/**
+			* Ghosts to draw, as view.setGhosts sets them, over the view's own settings; null draws none. Left out, the
+			* screenshot draws the ghosts the view shows.
+			*/
+			ghosts: ghostSettingsSchema.partial().nullable().optional()
 		}),
-		output: object({ png: bytesSchema })
+		output: object({
+			png: bytesSchema,
+			/** The frames of the ghosts the screenshot shows; absent when it shows none. */
+			ghosts: ghostFramesSchema.optional()
+		})
 	})
 };
 function isCommandName(name) {
@@ -9055,6 +9102,8 @@ var commentSchema = object({
 	reopenedFrom: _enum(["sent", "resolved"]).nullable(),
 	/** The parts the view showed when the comment was made, present only when that differs from the default view. */
 	parts: partViewSchema.optional(),
+	/** The frames of the ghosts in the comment's screenshot, present only when it shows some. */
+	ghosts: ghostFramesSchema.optional(),
 	/** The import warning the comment was made from, if any. */
 	warning: commentWarningSchema.optional(),
 	/** Who made the comment, when the caller named someone. */
@@ -9878,6 +9927,11 @@ var roundCommentSchema = object({
 	})).default([]),
 	/** The parts the view showed, by part id. Absent for the default view: LOD0, collision helpers hidden. */
 	parts: partViewSchema.optional(),
+	/**
+	* The frames of the ghosts in the screenshot: see-through poses of the clip at other frames, teal before the
+	* comment's frame and lilac after it. Absent when the screenshot shows none.
+	*/
+	ghosts: ghostFramesSchema.optional(),
 	/** The import warning the comment was made from: its code, subject, file and detail. */
 	warning: commentWarningSchema.optional()
 });

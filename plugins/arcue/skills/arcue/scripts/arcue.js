@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { A as blockingCore, C as startBridgeServer, D as waitForStarts, E as recordLastCore, M as readBridgeInfo, N as runningCore, O as readLastCore, T as claimStart, _ as NodePlatform, a as inBrowser, b as fromNativePath, d as compareInView, g as WindowPresence, h as userDataDir, i as doesNotAnswer, j as connectToCore, k as isRunning, l as inspectFile, m as versionBefore, n as import_websocket_server, o as bundledImportWorker, r as connectForOpen, s as formatInspection, v as systemClock, w as CoreRunningError, x as ArcueCore, y as startNodeImportWorker } from "./arcue-CnS8N0x_.js";
-import { A as viewNameSchema, Bt as ArcueError, Et as bridgeAuthorization, It as framedEndpoint, Lt as messageChannel, Nt as sharesReviews, Pt as MAX_FRAME_BYTES, St as LOCAL_PAGE_OWNER, k as viewAddress, n as binaryFrameCodec, wt as SERVE_STOPPED_CLOSE_CODE } from "./arcue-Ceb_HUZh.js";
+import { A as isRunning, D as recordLastCore, E as claimStart, M as connectToCore, N as readBridgeInfo, O as waitForStarts, P as runningCore, T as CoreRunningError, _ as NodePlatform, a as inBrowser, b as fromNativePath, d as compareInView, g as WindowPresence, h as userDataDir, i as doesNotAnswer, j as blockingCore, k as readLastCore, l as inspectFile, m as versionBefore, n as import_websocket_server, o as bundledImportWorker, r as connectForOpen, s as formatInspection, v as systemClock, w as startBridgeServer, x as ArcueCore, y as startNodeImportWorker } from "./arcue-g1NQ6LH6.js";
+import { A as viewNameSchema, Bt as ArcueError, Et as bridgeAuthorization, It as framedEndpoint, Lt as messageChannel, Nt as sharesReviews, Pt as MAX_FRAME_BYTES, St as LOCAL_PAGE_OWNER, k as viewAddress, n as binaryFrameCodec, wt as SERVE_STOPPED_CLOSE_CODE } from "./arcue-CbSo4atZ.js";
 import { mkdir, readFile, realpath, rename, stat } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { dirname, extname, join, parse, resolve, sep } from "node:path";
@@ -1397,7 +1397,7 @@ async function mcp(command, env, cwd, options) {
 		if (failure?.includes(" is in use.")) failure = await detach(await anyFreePort());
 		if (failure !== null) throw new Error(failure);
 	};
-	const { bundledCardPage, bundledViewPage, serveMcp } = await import("./arcue-BxQ2wgiB.js");
+	const { bundledCardPage, bundledViewPage, serveMcp } = await import("./arcue-CLFfGI5L.js");
 	const page = (path, name) => readFile(path, "utf8").catch((error) => {
 		if (!isMissing(error)) throw error;
 		throw new Error(`Arcue's ${name} page is missing from ${path}. Reinstall Arcue.`);

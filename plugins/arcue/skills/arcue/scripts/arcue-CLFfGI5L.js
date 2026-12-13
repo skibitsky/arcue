@@ -1,5 +1,5 @@
-import { M as readBridgeInfo, S as warningPrompt, b as fromNativePath, c as formatLabel, d as compareInView, f as describeChange, j as connectToCore, l as inspectFile, m as versionBefore, p as noEarlierVersion, r as connectForOpen, s as formatInspection, t as import_websocket, u as compareFailure, v as systemClock } from "./arcue-CnS8N0x_.js";
-import { $t as intersection, Bt as ArcueError, Ct as SERVE_CORE_PATH, Et as bridgeAuthorization, Gt as _enum, Ht as date, I as MODEL_FILE_EXTENSIONS, Jt as array, Kt as _null, O as VIEW_PARAMETER, Pt as MAX_FRAME_BYTES, Qt as int, Ut as datetime, Vt as COMMENT_ID_PATTERN, Wt as ZodNumber, Xt as discriminatedUnion, Yt as boolean, Zt as email, a as MAX_PIECE_BYTES, an as optional, c as WINDOW_CHANNEL_META_KEY, cn as string, dn as url, en as lazy, fn as safeParse, hn as NEVER, in as object, k as viewAddress, l as WINDOW_CHANNEL_TOOL, ln as union, mn as _coercedNumber, nn as looseObject, o as MCP_VIEW_META_KEY, on as preprocess, pn as toJSONSchema, qt as any, rn as number$1, s as MCP_VIEW_URI, sn as record, tn as literal, u as windowChannelInputSchema, un as unknown } from "./arcue-Ceb_HUZh.js";
+import { C as warningPrompt, M as connectToCore, N as readBridgeInfo, S as ghostFramesText, b as fromNativePath, c as formatLabel, d as compareInView, f as describeChange, l as inspectFile, m as versionBefore, p as noEarlierVersion, r as connectForOpen, s as formatInspection, t as import_websocket, u as compareFailure, v as systemClock } from "./arcue-g1NQ6LH6.js";
+import { $t as intersection, Bt as ArcueError, Ct as SERVE_CORE_PATH, Et as bridgeAuthorization, Gt as _enum, Ht as date, I as MODEL_FILE_EXTENSIONS, Jt as array, Kt as _null, O as VIEW_PARAMETER, Pt as MAX_FRAME_BYTES, Qt as int, Ut as datetime, Vt as COMMENT_ID_PATTERN, Wt as ZodNumber, Xt as discriminatedUnion, Yt as boolean, Zt as email, a as MAX_PIECE_BYTES, an as optional, c as WINDOW_CHANNEL_META_KEY, cn as string, dn as url, en as lazy, fn as safeParse, hn as NEVER, in as object, k as viewAddress, l as WINDOW_CHANNEL_TOOL, ln as union, mn as _coercedNumber, nn as looseObject, o as MCP_VIEW_META_KEY, on as preprocess, pn as toJSONSchema, qt as any, rn as number$1, s as MCP_VIEW_URI, sn as record, tn as literal, u as windowChannelInputSchema, un as unknown } from "./arcue-CbSo4atZ.js";
 import { realpath, stat } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -17951,7 +17951,7 @@ function createArcueMcpServer(given) {
 	};
 	j(server, "get_comments", {
 		title: "Read a model's comments",
-		description: "List the review comments on a model, with their screenshots: each comment's id, status, rounds, messages, clip and frame, the mesh, vertices and bones it points at, and the camera. A draft waits in the reviewer's queue, sent went to the agent in a round, and resolved was fixed. Opens the model in Arcue when it is not open.",
+		description: "List the review comments on a model, with their screenshots: each comment's id, status, rounds, messages, clip and frame, the mesh, vertices and bones it points at, the camera, and the frames of any ghosts in its screenshot. A draft waits in the reviewer's queue, sent went to the agent in a round, and resolved was fixed. Opens the model in Arcue when it is not open.",
 		inputSchema: object({
 			path: pathInput,
 			status: array(_enum([
@@ -18104,7 +18104,12 @@ function createArcueMcpServer(given) {
 			clip: clipInput.optional(),
 			frame: frameInput.optional(),
 			width: int().min(16).max(2048).default(1280),
-			height: int().min(16).max(2048).default(720)
+			height: int().min(16).max(2048).default(720),
+			ghosts: _enum([
+				"around",
+				"across",
+				"none"
+			]).optional().describe("Draw the clip's poses at other frames as see-through ghosts, teal before the frame and lilac after it: around the frame, or across the clip or its range. Left out, draws the ghosts the view shows.")
 		}),
 		annotations: {
 			readOnlyHint: false,
@@ -18112,7 +18117,7 @@ function createArcueMcpServer(given) {
 			idempotentHint: true,
 			openWorldHint: false
 		}
-	}, async ({ path, comment, clip, frame, width, height }, { mcpReq: { signal } }) => {
+	}, async ({ path, comment, clip, frame, width, height, ghosts }, { mcpReq: { signal } }) => {
 		const file = await modelFile(options.cwd, path);
 		return withCore(options, (core) => leased(leases, core, file, true, async () => {
 			const asset = await openAsset(core, file) ?? {
@@ -18147,10 +18152,18 @@ function createArcueMcpServer(given) {
 				width,
 				height,
 				...time !== void 0 ? { time } : {},
-				...camera !== void 0 ? { camera } : {}
+				...camera !== void 0 ? { camera } : {},
+				...ghosts !== void 0 ? { ghosts: ghosts === "none" ? null : { mode: ghosts } } : {}
 			};
-			const png = await screenshotWhenReady(core, asset.name, input, signal);
-			return result(text([...staleLine(current), `${asset.name}${timeLabel(time)}:`].join("\n")), image(png));
+			const shot = await screenshotWhenReady(core, asset.name, input, signal);
+			const ghostLine = shot.ghosts ? ghostFramesText(shot.ghosts) : null;
+			const asked = ghosts === "around" || ghosts === "across";
+			return result(text([
+				...staleLine(current),
+				...ghostLine ? [`Ghosts, the clip's poses at other frames: ${ghostLine}.`] : [],
+				...asked && !ghostLine ? ["No ghosts: no other frames of a clip to draw."] : [],
+				`${asset.name}${timeLabel(time)}:`
+			].join("\n")), image(shot.png));
 		}));
 	});
 	return server;
@@ -18310,7 +18323,7 @@ async function withModel(core, file, options, leases, work) {
 async function screenshotWhenReady(core, name, input, signal) {
 	const deadline = Date.now() + VIEW_READY_MS;
 	for (;;) try {
-		return (await core.client.execute("view.screenshot", input)).png;
+		return await core.client.execute("view.screenshot", input);
 	} catch (error) {
 		if (!(error instanceof ArcueError) || error.code !== "unavailable") throw error;
 		if (error.message.endsWith("is not ready.") && Date.now() < deadline) {
@@ -18395,6 +18408,7 @@ function commentEntry(comment) {
 		view: context.viewLabel,
 		camera: comment.camera,
 		screenshot: context.screenshot !== null,
+		...comment.ghosts ? { ghosts: comment.ghosts } : {},
 		...comment.parts ? { parts: comment.parts } : {},
 		...comment.warning ? { warning: comment.warning } : {}
 	};

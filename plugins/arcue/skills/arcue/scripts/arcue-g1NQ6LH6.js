@@ -1,4 +1,4 @@
-import { $ as parseStoredPath, A as viewNameSchema, At as coreKindOf, B as keysModelBones, Bt as ArcueError, C as isEnvelope, D as isCommandName, Dt as bridgeInfoFile, E as commands, F as IMAGE_FILE_EXTENSIONS, Ft as framedChannel, H as viewStateSchema, I as MODEL_FILE_EXTENSIONS, J as countInRanges, K as lastFrame, L as animatesModel, M as warningId, Mt as launchInfoSchema, N as screenshotOwner, Nt as sharesReviews, Ot as bridgeInfoSchema, P as COMPOSITION_FILE_NAME, Q as materialSlots, R as compositionFileSchema, Rt as callEach, S as withTransfer, T as reviewFormat, Tt as acceptBridge, V as memberRoles, Vt as COMMENT_ID_PATTERN, X as encodeRanges, Y as decodeRanges, Z as rangesWithin, _ as importFindFileInputSchema, _t as TEXTURE_SLOTS, at as findNode, bt as LAST_CORE_FILE, ct as describeTextureUses, d as LOCKS_FOLDER, et as fileNameOf, f as START_LOCK_FILE, ft as isDefaultPartView, g as queries, gt as TEXTURE_REF_NAMES, h as isQueryName, ht as TEXTURE_REF_KEYS, i as roundDataSchema, it as composeScene, j as settingsSchema, jt as lastCoreSchema, kt as connectBridge, lt as importWarning, m as lockWaitingSchema, mt as shownByDefault, nt as sameTopology, ot as memberPath, p as lockRecordSchema, pt as knownPartView, r as jsonFrameCodec, st as splitMemberPath, t as portEndpoint, tt as imageMimeType, v as importReadFileInputSchema, w as reviewFileSchema, x as createPeer, xt as LAUNCH_INFO_FILE, y as importRequests, yt as HANDSHAKE_MAX_FRAME_BYTES, z as joinsByName, zt as reportListenerError } from "./arcue-Ceb_HUZh.js";
+import { $ as parseStoredPath, A as viewNameSchema, At as coreKindOf, B as keysModelBones, Bt as ArcueError, C as isEnvelope, D as isCommandName, Dt as bridgeInfoFile, E as commands, F as IMAGE_FILE_EXTENSIONS, Ft as framedChannel, H as viewStateSchema, I as MODEL_FILE_EXTENSIONS, J as countInRanges, K as lastFrame, L as animatesModel, M as warningId, Mt as launchInfoSchema, N as screenshotOwner, Nt as sharesReviews, Ot as bridgeInfoSchema, P as COMPOSITION_FILE_NAME, Q as materialSlots, R as compositionFileSchema, Rt as callEach, S as withTransfer, T as reviewFormat, Tt as acceptBridge, V as memberRoles, Vt as COMMENT_ID_PATTERN, X as encodeRanges, Y as decodeRanges, Z as rangesWithin, _ as importFindFileInputSchema, _t as TEXTURE_SLOTS, at as findNode, bt as LAST_CORE_FILE, ct as describeTextureUses, d as LOCKS_FOLDER, et as fileNameOf, f as START_LOCK_FILE, ft as isDefaultPartView, g as queries, gt as TEXTURE_REF_NAMES, h as isQueryName, ht as TEXTURE_REF_KEYS, i as roundDataSchema, it as composeScene, j as settingsSchema, jt as lastCoreSchema, kt as connectBridge, lt as importWarning, m as lockWaitingSchema, mt as shownByDefault, nt as sameTopology, ot as memberPath, p as lockRecordSchema, pt as knownPartView, r as jsonFrameCodec, st as splitMemberPath, t as portEndpoint, tt as imageMimeType, v as importReadFileInputSchema, w as reviewFileSchema, x as createPeer, xt as LAUNCH_INFO_FILE, y as importRequests, yt as HANDSHAKE_MAX_FRAME_BYTES, z as joinsByName, zt as reportListenerError } from "./arcue-CbSo4atZ.js";
 import { createRequire } from "node:module";
 import * as fs from "node:fs/promises";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
@@ -2964,6 +2964,21 @@ function storedPartView(scene, view) {
 	const stored = knownPartView(scene.parts, view);
 	return isDefaultPartView(stored) ? void 0 : stored;
 }
+/**
+* Ghost frames as a comment stores them: each side ascending, once each, inside the comment's clip. Undefined when there
+* are none, as for a comment on the rest pose.
+*/
+function storedGhosts(scene, time, ghosts) {
+	if (!ghosts || time.kind === "none") return void 0;
+	const clip = findClip(scene, time.clip);
+	const last = clip ? lastFrame(clip) : Number.POSITIVE_INFINITY;
+	const sorted = (frames) => [...new Set(frames)].filter((frame) => frame <= last).sort((a, b) => a - b);
+	const stored = {
+		before: sorted(ghosts.before),
+		after: sorted(ghosts.after)
+	};
+	return stored.before.length + stored.after.length === 0 ? void 0 : stored;
+}
 /** The scene's parts with the node path and triangle count of each level, as `scene.parts` answers. */
 function partsOf(scene) {
 	const paths = new Map(meshesOf(scene).map((entry) => [entry.index, entry]));
@@ -3244,7 +3259,7 @@ async function loadReview(platform, location) {
 }
 /** Whether a newer Arcue saved the review, which may then hold fields that this build drops as it reads the file. */
 function isNewerFormat(review) {
-	return reviewFormat(review) > 2;
+	return reviewFormat(review) > 3;
 }
 /** Refuses to save over a review a newer Arcue saved, since that would delete the fields this build does not know. */
 function checkSavable(review, location) {
@@ -3255,7 +3270,7 @@ function savedReview(review, revision) {
 	const { schemaVersion, format: _format, ...rest } = review;
 	return {
 		schemaVersion,
-		format: 2,
+		format: 3,
 		...rest,
 		revision
 	};
@@ -4002,6 +4017,8 @@ function renderComment(comment, partNames) {
 	if (bones.length > 0) lines.push(`   Bones: ${bones.map((bone) => `${bone.name} ${percent(bone.share)}`).join(", ")}`);
 	const view = viewLine(comment);
 	if (view) lines.push(`   ${view}`);
+	const ghosts = ghostsLine(comment);
+	if (ghosts) lines.push(`   ${ghosts}`);
 	for (const earlier of comment.earlierMessages) lines.push(`   Round ${earlier.round}: ${quote(earlier.text)}`);
 	lines.push(`   ${quote(comment.text)}`);
 	return lines.join("\n");
@@ -4038,6 +4055,17 @@ function viewLine(comment) {
 	if (comment.camera.label !== "") parts.push(`View: ${comment.camera.label}`);
 	if (comment.screenshot !== null) parts.push(parts.length > 0 ? `screenshot: ${comment.screenshot}` : `Screenshot: ${comment.screenshot}`);
 	return parts.length > 0 ? parts.join(" · ") : null;
+}
+/** What the see-through poses in the screenshot are, such as "Ghosts in the screenshot, …: teal frame 16 before". */
+function ghostsLine({ ghosts, screenshot }) {
+	const frames = ghosts && screenshot !== null ? ghostFramesText(ghosts) : null;
+	return frames ? `Ghosts in the screenshot, the clip's poses at other frames: ${frames}` : null;
+}
+/** Ghost frames in words, such as "teal frames 16, 19 before, lilac frame 25 after"; null when there are none. */
+function ghostFramesText(ghosts) {
+	const frames = (list) => `${list.length === 1 ? "frame" : "frames"} ${list.join(", ")}`;
+	const sides = [...ghosts.before.length > 0 ? [`teal ${frames(ghosts.before)} before`] : [], ...ghosts.after.length > 0 ? [`lilac ${frames(ghosts.after)} after`] : []];
+	return sides.length > 0 ? sides.join(", ") : null;
 }
 /** One short clause for a view that differs from the default, such as "LOD1, Boulder2 hidden". */
 function partsLabel(view, names) {
@@ -4921,6 +4949,7 @@ function roundComment(comment, number, scene, convention) {
 		anchorVersion: comment.target ? comment.anchorVersion : null,
 		earlierMessages,
 		...comment.parts ? { parts: comment.parts } : {},
+		...comment.ghosts && context.screenshot !== null ? { ghosts: comment.ghosts } : {},
 		...comment.warning ? { warning: comment.warning } : {}
 	};
 }
@@ -6536,6 +6565,8 @@ var ArcueCore = class ArcueCore {
 			};
 			const parts = storedPartView(scene, args.parts);
 			if (parts) comment.parts = parts;
+			const ghosts = slot ? storedGhosts(scene, time, args.ghosts) : void 0;
+			if (ghosts) comment.ghosts = ghosts;
 			if (author) comment.author = author;
 			const next = {
 				...review,
@@ -6591,6 +6622,11 @@ var ArcueCore = class ArcueCore {
 				...args.context ?? comment.context,
 				screenshot
 			};
+			if (args.screenshot !== void 0) {
+				const ghosts = slot ? storedGhosts(asset.loaded().scene, updated.time, args.ghosts) : void 0;
+				if (ghosts) updated.ghosts = ghosts;
+				else delete updated.ghosts;
+			}
 			const next = replaceComment(review, updated);
 			return {
 				next,
@@ -11464,4 +11500,4 @@ require_subprotocol();
 var import_websocket = /* @__PURE__ */ __toESM(require_websocket(), 1);
 var import_websocket_server = /* @__PURE__ */ __toESM(require_websocket_server(), 1);
 //#endregion
-export { blockingCore as A, startBridgeServer as C, waitForStarts as D, recordLastCore as E, readBridgeInfo as M, runningCore as N, readLastCore as O, warningPrompt as S, claimStart as T, NodePlatform as _, inBrowser as a, fromNativePath as b, formatLabel as c, compareInView as d, describeChange as f, WindowPresence as g, userDataDir as h, doesNotAnswer as i, connectToCore as j, isRunning as k, inspectFile as l, versionBefore as m, import_websocket_server as n, bundledImportWorker as o, noEarlierVersion as p, connectForOpen as r, formatInspection as s, import_websocket as t, compareFailure as u, systemClock as v, CoreRunningError as w, ArcueCore as x, startNodeImportWorker as y };
+export { isRunning as A, warningPrompt as C, recordLastCore as D, claimStart as E, connectToCore as M, readBridgeInfo as N, waitForStarts as O, runningCore as P, ghostFramesText as S, CoreRunningError as T, NodePlatform as _, inBrowser as a, fromNativePath as b, formatLabel as c, compareInView as d, describeChange as f, WindowPresence as g, userDataDir as h, doesNotAnswer as i, blockingCore as j, readLastCore as k, inspectFile as l, versionBefore as m, import_websocket_server as n, bundledImportWorker as o, noEarlierVersion as p, connectForOpen as r, formatInspection as s, import_websocket as t, compareFailure as u, systemClock as v, startBridgeServer as w, ArcueCore as x, startNodeImportWorker as y };
