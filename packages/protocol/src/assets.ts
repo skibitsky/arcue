@@ -23,6 +23,8 @@ export const assetStatusSchema = z.enum(["loading", "ready", "failed"]);
 
 export const assetSummarySchema = z.object({
   assetId: assetIdSchema,
+  /** The model's permanent key, once a chat used it; see `assetKeySchema`. */
+  key: z.string().min(1).optional(),
   /** Absolute path of the asset file. */
   path: z.string().min(1),
   name: z.string(),

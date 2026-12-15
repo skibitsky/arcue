@@ -113,7 +113,7 @@ export const chatIdSchema = z.string().regex(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
  * The version of a chat's head and blocks in Arcue's database. A build that adds a chat item kind or a field raises it,
  * so that an older build leaves a newer chat as it is instead of dropping what it can't read.
  */
-export const CHAT_FORMAT = 2;
+export const CHAT_FORMAT = 3;
 
 /** What a step did, which picks its icon. */
 export const chatStepToolSchema = z.enum(["command", "edit", "search", "tool", "image", "think", "other"]);
@@ -133,8 +133,18 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
     turn: z.string().optional(),
     /** Why the message never reached the agent. It waits until the person tries again or removes it. */
     failed: z.string().optional(),
+    /**
+     * The permanent key of the model on screen as the person sent the message, whose comments it carried. Absent when
+     * no model was on screen.
+     */
+    asset: z.string().min(1).optional(),
   }),
   z.object({ kind: z.literal("agent"), id: itemIdSchema, text: z.string() }),
+  /**
+   * The chat moved on to a model, by its permanent key and its file name then: the messages after it are about it. A
+   * chat starts with one.
+   */
+  z.object({ kind: z.literal("model"), id: itemIdSchema, asset: z.string().min(1), name: z.string() }),
   z.object({
     kind: z.literal("step"),
     id: itemIdSchema,
@@ -196,6 +206,16 @@ export const chatQueuedSchema = z.object({
   held: z.boolean().optional(),
 });
 
+/** A model a chat worked on, as the list of chats names it. */
+export const chatModelSchema = z.object({
+  /** The model's permanent key. */
+  asset: z.string().min(1),
+  /** The model's file name, such as "Hero.fbx". */
+  name: z.string(),
+  /** The model's absolute path where Arcue last saw it, which opens it again. */
+  path: z.string(),
+});
+
 /** "working" while a turn runs, "waiting" while it waits for the person to answer a request. */
 export const chatStatusSchema = z.enum(["idle", "working", "waiting"]);
 
@@ -220,14 +240,8 @@ export const chatStateSchema = z.object({
   earlier: z.string().nullable().default(null),
   /** Why the chat takes no messages, as a notice in it says: Arcue can't keep this chat. Null when it can. */
   frozen: z.string().nullable().default(null),
-});
-
-/** A model a chat worked on, as the list of chats names it. */
-export const chatModelSchema = z.object({
-  /** The model's file name, such as "Hero.fbx". */
-  name: z.string(),
-  /** The model's absolute path where Arcue last saw it, which opens it again. */
-  path: z.string(),
+  /** The model the chat's latest message was about, where Arcue last saw it; null before then or with no model. */
+  model: chatModelSchema.nullable().default(null),
 });
 
 /** A chat as the list of chats shows it, without its conversation. */
