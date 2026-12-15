@@ -437,7 +437,8 @@ export class ArcueCore {
   #openDatabase(): void {
     const open = this.#platform.openDatabase;
     if (!open) return;
-    this.#database = ArcueDatabase.open(open.call(this.#platform), this.#log);
+    const clock = this.#platform.clock;
+    this.#database = ArcueDatabase.open(open.call(this.#platform), { log: this.#log, now: () => clock.now() });
   }
 
   #registerHandlers(): void {

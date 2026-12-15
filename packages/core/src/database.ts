@@ -1,5 +1,9 @@
 import { ArcueError } from "@arcue/protocol";
+import { Ulids } from "./comment-ids";
 import type { Database, SqlRow, SqlValue } from "./platform";
+
+/** The project every install starts with, which the person never sees named until projects come. */
+const MAIN_PROJECT = "Main";
 
 /**
  * The schema changes in order: the database's `user_version` counts those it has. Each runs once, in its own
@@ -34,19 +38,27 @@ export class ArcueDatabase {
   readonly #db: Database;
   /** Why the database takes no writes, or null when it does. */
   readonly readOnly: string | null;
+  /** The id of the install's one project, which every chat belongs to for now; null when a newer build left none. */
+  readonly mainProject: string | null;
   #closed = false;
 
   private constructor(db: Database, readOnly: string | null) {
     this.#db = db;
     this.readOnly = readOnly;
+    const hasProjects = db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'project'");
+    const main = hasProjects ? db.get("SELECT id FROM project ORDER BY created_at, id LIMIT 1")?.id : undefined;
+    this.mainProject = typeof main === "string" ? main : null;
   }
 
-  /** Brings the database to this build's schema. One that a newer build changed stays as it is and opens read only. */
-  static open(db: Database, log: (message: string) => void): ArcueDatabase {
+  /**
+   * Brings the database to this build's schema and makes sure it has the main project. One that a newer build changed
+   * stays as it is and opens read only.
+   */
+  static open(db: Database, options: { log(message: string): void; now(): number }): ArcueDatabase {
     const latest = MIGRATIONS.length;
     const version = userVersion(db);
     if (version > latest) {
-      log(`Arcue's database has schema ${version}, newer than this build's ${latest}, so it opens read only.`);
+      options.log(`Arcue's database has schema ${version}, newer than this build's ${latest}, so it opens read only.`);
       return new ArcueDatabase(db, "A newer version of Arcue changed its data. Update Arcue to change it here.");
     }
     for (let next = version; next < latest; next++) {
@@ -58,6 +70,15 @@ export class ArcueDatabase {
         db.exec(`PRAGMA user_version = ${next + 1}`);
       });
     }
+    inTransaction(db, () => {
+      if (db.get("SELECT 1 AS found FROM project LIMIT 1")) return;
+      const now = options.now();
+      db.run("INSERT INTO project (id, name, created_at) VALUES (?, ?, ?)", [
+        new Ulids("proj_").next(now),
+        MAIN_PROJECT,
+        now,
+      ]);
+    });
     return new ArcueDatabase(db, null);
   }
 
