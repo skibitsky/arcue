@@ -1,6 +1,6 @@
 import { ContextMenu } from "radix-ui";
 import type { DragEvent, KeyboardEvent, ReactNode } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { modShortcut } from "../format";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
@@ -150,8 +150,9 @@ function Tab({
 }) {
   const session = tab.kind === "asset" ? store.session(tab.id) : null;
   const opening = tab.kind === "opening" ? store.openingTab(tab.id) : null;
-  const [renaming, setRenaming] = useState(false);
+  const renaming = useRenaming(session) && fileActions.rename === true;
   const mainRef = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
   const refocus = useRef(false);
   const closing = useRef(false);
   useEffect(() => {
@@ -197,11 +198,13 @@ function Tab({
           {session && renaming ? (
             <TabRename
               session={session}
+              takeFocus={asked.current}
               discarded={() => closing.current}
               onRename={(name) => void store.renameAsset(session.assetId, name)}
               onDone={(focusTab) => {
+                asked.current = false;
                 refocus.current = focusTab;
-                setRenaming(false);
+                session.setRenameText(null);
               }}
             />
           ) : null}
@@ -225,8 +228,9 @@ function Tab({
           fileActions={fileActions}
           onRename={() => {
             closing.current = false;
+            asked.current = true;
             store.activate(tab.id);
-            setRenaming(true);
+            session.setRenameText(splitName(currentName(session)).stem);
           }}
         />
       ) : null}
@@ -278,40 +282,51 @@ function TabMenu({
   );
 }
 
+/** Whether the session's rename field is open. */
+function useRenaming(session: AssetSession | null): boolean {
+  const subscribe = useCallback((listener: () => void) => session?.state.subscribe(listener) ?? (() => {}), [session]);
+  const read = () => (session?.state.get().rename ?? null) !== null;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 /**
- * The model's name as a field, with its extension beside it, which a rename keeps. Enter or a click elsewhere renames
- * the file; Escape, an empty name, the same name or closing the tab leaves it as it is. A click or tap elsewhere
- * renames once it has landed, so the tab keeps its width until then. While the window is in the background the field
- * stays open, so switching to another app never renames the file.
+ * The model's name as a field, with its extension beside it, which a rename keeps. Its text lives in the session, so a
+ * restart or a move to another window opens it again. Enter or a click elsewhere renames the file; Escape, an empty
+ * name, the same name or closing the tab leaves it as it is. A click or tap elsewhere renames once it has landed, so
+ * the tab keeps its width until then. While the window is in the background the field stays open, so switching to
+ * another app never renames the file.
  */
 function TabRename({
   session,
+  takeFocus,
   discarded,
   onRename,
   onDone,
 }: {
   session: AssetSession;
+  /** Whether the field takes the focus from another element, as when the person asked to rename. */
+  takeFocus: boolean;
   /** Whether the rename is dropped, as when the tab closes. */
   discarded: () => boolean;
   onRename: (name: string) => void;
   /** Ends the rename; `focusTab` when it ended by a key, so the tab takes the focus back. */
   onDone: (focusTab: boolean) => void;
 }) {
-  const [current] = useState(() => {
-    const { summary } = session.state.get();
-    return summary.name || fileName(summary.path);
-  });
-  const extension = extensionOf(current);
-  const [stem, setStem] = useState(current.slice(0, current.length - extension.length));
-  const typed = useRef(stem);
+  const [current] = useState(() => currentName(session));
+  const { extension } = splitName(current);
+  const stem = useSelect(session.state, (state) => state.rename) ?? "";
   const field = useRef<HTMLInputElement>(null);
   const finished = useRef(false);
   const mounted = useRef(true);
   const pointerDown = useRef(false);
+  const [focusFirst] = useState(takeFocus);
   useLayoutEffect(() => {
-    field.current?.focus();
-    field.current?.select();
-  }, []);
+    const input = field.current;
+    const focused = input?.ownerDocument.activeElement;
+    if (!input || !(focusFirst || !focused || focused === input.ownerDocument.body)) return;
+    input.focus();
+    input.select();
+  }, [focusFirst]);
   useEffect(() => {
     mounted.current = true;
     const view = field.current?.ownerDocument.defaultView;
@@ -334,7 +349,7 @@ function TabRename({
   const finish = (rename: boolean, focusTab: boolean) => {
     if (finished.current || !mounted.current) return;
     finished.current = true;
-    const kept = typed.current.trim();
+    const kept = (session.state.get().rename ?? "").trim();
     const name = `${kept}${extension}`;
     if (rename && !discarded() && kept !== "" && name !== current) onRename(name);
     onDone(focusTab);
@@ -350,10 +365,7 @@ function TabRename({
         size={Math.max(stem.length, 1)}
         spellCheck={false}
         autoComplete="off"
-        onChange={(event) => {
-          typed.current = event.target.value;
-          setStem(event.target.value);
-        }}
+        onChange={(event) => session.setRenameText(event.target.value)}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === IME_KEY_CODE) return;
           if (event.key === "Enter" || event.key === "Escape") {
@@ -430,7 +442,13 @@ function fileName(path: string): string {
 const IME_KEY_CODE = 229;
 
 /** The extension a rename keeps, such as ".fbx", or "" for a name without one. */
-function extensionOf(name: string): string {
+function currentName(session: AssetSession): string {
+  const { summary } = session.state.get();
+  return summary.name || fileName(summary.path);
+}
+
+/** A file name's stem and its extension, with the dot. */
+function splitName(name: string): { stem: string; extension: string } {
   const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot) : "";
+  return dot > 0 ? { stem: name.slice(0, dot), extension: name.slice(dot) } : { stem: name, extension: "" };
 }

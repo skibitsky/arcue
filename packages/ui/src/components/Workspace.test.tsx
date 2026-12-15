@@ -1317,6 +1317,27 @@ describe("the tab menu", () => {
     expect(document.activeElement).toBe(tab(/^Resonator\.fbx/));
   });
 
+  it("keeps the typed name with the tab's view and opens the field with it again", async () => {
+    const { client, store, session } = await startRename();
+    await userEvent.setup().keyboard("Resonator v2");
+    expect(session.viewState()).toMatchObject({ rename: "Resonator v2" });
+
+    await act(async () => {
+      const released = store.releaseAsset(session.assetId);
+      if (!released) throw new Error("The tab had no view state.");
+      await client.execute("view.reportState", { assetId: session.assetId, state: released });
+      store.showAsset({ assetId: session.assetId });
+      await flush(10);
+    });
+    const field = screen.getByRole("textbox", { name: "File name" }) as HTMLInputElement;
+    expect(field.value).toBe("Resonator v2");
+    expect(document.activeElement).toBe(field);
+    await userEvent.setup().keyboard("{Enter}");
+    await act(() => flush());
+    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({ name: "Resonator v2.fbx" });
+    expect(store.activeSession()?.viewState()).not.toHaveProperty("rename");
+  });
+
   it("keeps the name on Escape, an empty name or the same name", async () => {
     const { client, field } = await startRename();
     const user = userEvent.setup();
