@@ -119,6 +119,9 @@ export interface DesktopBridge {
   onUpdateState(listener: (state: UpdateState) => void): () => void;
   updateAction(action: UpdateAction): void;
   onNotice(listener: (notice: Notice) => void): () => void;
-  /** Shows a model file in the system's file manager. Resolves to false when there is no such model file. */
+  /**
+   * Shows the model file of one of the tabs this window last reported in the system's file manager. Resolves to false
+   * when the file is gone or no reported tab has it.
+   */
   revealFile(path: string): Promise<boolean>;
 }

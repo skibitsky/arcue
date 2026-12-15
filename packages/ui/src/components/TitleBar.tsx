@@ -50,7 +50,7 @@ export function TitleBar({
   const dropIndex = (event: DragEvent<HTMLElement>) => {
     const elements = [...event.currentTarget.querySelectorAll<HTMLElement>("[role='tab']")];
     const index = elements.findIndex((element) => {
-      const rect = element.getBoundingClientRect();
+      const rect = (element.closest(".tab") ?? element).getBoundingClientRect();
       return event.clientX < rect.left + rect.width / 2;
     });
     return index === -1 ? elements.length : index;
@@ -152,70 +152,85 @@ function Tab({
   const opening = tab.kind === "opening" ? store.openingTab(tab.id) : null;
   const [renaming, setRenaming] = useState(false);
   const mainRef = useRef<HTMLButtonElement>(null);
-  const wasRenaming = useRef(false);
+  const refocus = useRef(false);
+  const closing = useRef(false);
   useEffect(() => {
-    if (renaming) wasRenaming.current = true;
-    else if (wasRenaming.current) {
-      wasRenaming.current = false;
-      const focused = mainRef.current?.ownerDocument.activeElement;
-      if (!focused || focused === mainRef.current?.ownerDocument.body) mainRef.current?.focus();
-    }
+    if (renaming || !refocus.current) return;
+    refocus.current = false;
+    mainRef.current?.focus();
   }, [renaming]);
-  const body = (
-    <div className={`tab${active ? " is-active" : ""}`}>
-      {session && renaming ? (
-        <TabRename
-          session={session}
-          onRename={(name) => void store.renameAsset(session.assetId, name)}
-          onDone={() => setRenaming(false)}
-        />
-      ) : (
-        <button
-          ref={mainRef}
-          type="button"
-          role="tab"
-          id={tabDomId(tab.id)}
-          className="tab-main"
-          aria-selected={active}
-          aria-controls={panelDomId(tab.id)}
-          tabIndex={active ? 0 : -1}
-          draggable={tab.kind === "asset"}
-          onClick={() => store.activate(tab.id)}
-          onDragStart={(event) => {
-            if (tab.kind !== "asset") return;
-            event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
-            event.dataTransfer.effectAllowed = "move";
-            drag.onTabDragStart?.(tab.id, event);
-          }}
-          onDragEnd={(event) => {
-            if (tab.kind === "asset") drag.onTabDragEnd?.(tab.id, event);
-          }}
-        >
-          {session ? (
-            <AssetTabLabel session={session} />
-          ) : opening ? (
-            <OpeningTabLabel opening={opening} />
-          ) : (
-            <EmptyTabLabel />
-          )}
-        </button>
-      )}
-      <button
-        type="button"
-        className="tab-x"
-        aria-label="Close tab"
-        tabIndex={active ? 0 : -1}
-        onClick={() => void store.closeTab(tab.id)}
-      >
-        <Icon name="x" />
-      </button>
-    </div>
-  );
-  if (!session || (!fileActions.rename && !fileActions.reveal)) return body;
+  const menu = session !== null && (fileActions.rename === true || fileActions.reveal !== undefined);
   return (
-    <TabMenu session={session} fileActions={fileActions} onRename={() => setRenaming(true)}>
-      {body}
-    </TabMenu>
+    <ContextMenu.Root modal={false}>
+      <ContextMenu.Trigger asChild disabled={!menu || renaming}>
+        <div className={`tab${active ? " is-active" : ""}`}>
+          <button
+            ref={mainRef}
+            type="button"
+            role="tab"
+            id={tabDomId(tab.id)}
+            className="tab-main"
+            hidden={renaming}
+            aria-selected={active}
+            aria-controls={panelDomId(tab.id)}
+            tabIndex={active ? 0 : -1}
+            draggable={tab.kind === "asset"}
+            onClick={() => store.activate(tab.id)}
+            onDragStart={(event) => {
+              if (tab.kind !== "asset") return;
+              event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
+              event.dataTransfer.effectAllowed = "move";
+              drag.onTabDragStart?.(tab.id, event);
+            }}
+            onDragEnd={(event) => {
+              if (tab.kind === "asset") drag.onTabDragEnd?.(tab.id, event);
+            }}
+          >
+            {session ? (
+              <AssetTabLabel session={session} />
+            ) : opening ? (
+              <OpeningTabLabel opening={opening} />
+            ) : (
+              <EmptyTabLabel />
+            )}
+          </button>
+          {session && renaming ? (
+            <TabRename
+              session={session}
+              discarded={() => closing.current}
+              onRename={(name) => void store.renameAsset(session.assetId, name)}
+              onDone={(focusTab) => {
+                refocus.current = focusTab;
+                setRenaming(false);
+              }}
+            />
+          ) : null}
+          <button
+            type="button"
+            className="tab-x"
+            aria-label="Close tab"
+            tabIndex={active ? 0 : -1}
+            onPointerDown={() => {
+              closing.current = renaming;
+            }}
+            onClick={() => void store.closeTab(tab.id)}
+          >
+            <Icon name="x" />
+          </button>
+        </div>
+      </ContextMenu.Trigger>
+      {menu && session ? (
+        <TabMenu
+          session={session}
+          fileActions={fileActions}
+          onRename={() => {
+            closing.current = false;
+            store.activate(tab.id);
+            setRenaming(true);
+          }}
+        />
+      ) : null}
+    </ContextMenu.Root>
   );
 }
 
@@ -224,63 +239,63 @@ function TabMenu({
   session,
   fileActions,
   onRename,
-  children,
 }: {
   session: AssetSession;
   fileActions: TabFileActions;
   onRename: () => void;
-  children: ReactNode;
 }) {
   const renameNext = useRef(false);
   const { reveal } = fileActions;
   return (
-    <ContextMenu.Root modal={false}>
-      <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Content
-          className="menu menu-context"
-          collisionPadding={8}
-          onCloseAutoFocus={(event) => {
-            if (!renameNext.current) return;
-            renameNext.current = false;
-            event.preventDefault();
-          }}
-        >
-          {fileActions.rename ? (
-            <ContextMenu.Item
-              className="menu-item"
-              onSelect={() => {
-                renameNext.current = true;
-                onRename();
-              }}
-            >
-              <span className="mi-label">Rename</span>
-            </ContextMenu.Item>
-          ) : null}
-          {reveal ? (
-            <ContextMenu.Item className="menu-item" onSelect={() => reveal.run(session.state.get().summary.path)}>
-              <span className="mi-label">{reveal.label}</span>
-            </ContextMenu.Item>
-          ) : null}
-        </ContextMenu.Content>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+    <ContextMenu.Portal>
+      <ContextMenu.Content
+        className="menu menu-context"
+        collisionPadding={8}
+        onCloseAutoFocus={(event) => {
+          if (!renameNext.current) return;
+          renameNext.current = false;
+          event.preventDefault();
+        }}
+      >
+        {fileActions.rename ? (
+          <ContextMenu.Item
+            className="menu-item"
+            onSelect={() => {
+              renameNext.current = true;
+              onRename();
+            }}
+          >
+            <span className="mi-label">Rename</span>
+          </ContextMenu.Item>
+        ) : null}
+        {reveal ? (
+          <ContextMenu.Item className="menu-item" onSelect={() => reveal.run(session.state.get().summary.path)}>
+            <span className="mi-label">{reveal.label}</span>
+          </ContextMenu.Item>
+        ) : null}
+      </ContextMenu.Content>
+    </ContextMenu.Portal>
   );
 }
 
 /**
  * The model's name as a field, with its extension beside it, which a rename keeps. Enter or a click elsewhere renames
- * the file; Escape, an empty name or the same name leaves it as it is. While the window is in the background the field
- * stays open, so switching to another app never renames the file.
+ * the file; Escape, an empty name or the same name leaves it as it is. A click elsewhere renames once the pointer comes
+ * up, so the tab keeps its width until the click lands. While the window is in the background the field stays open,
+ * so switching to another app never renames the file.
  */
 function TabRename({
   session,
+  discarded,
   onRename,
   onDone,
 }: {
   session: AssetSession;
+  /** Whether the rename is dropped, as when the tab closes. */
+  discarded: () => boolean;
   onRename: (name: string) => void;
-  onDone: () => void;
+  /** Ends the rename; `focusTab` when it ended by a key, so the tab takes the focus back. */
+  onDone: (focusTab: boolean) => void;
 }) {
   const [current] = useState(() => {
     const { summary } = session.state.get();
@@ -288,18 +303,41 @@ function TabRename({
   });
   const extension = extensionOf(current);
   const [stem, setStem] = useState(current.slice(0, current.length - extension.length));
+  const typed = useRef(stem);
   const field = useRef<HTMLInputElement>(null);
   const finished = useRef(false);
+  const mounted = useRef(true);
+  const pointerDown = useRef(false);
   useLayoutEffect(() => {
     field.current?.focus();
     field.current?.select();
   }, []);
-  const finish = (rename: boolean) => {
-    if (finished.current) return;
+  useEffect(() => {
+    mounted.current = true;
+    const view = field.current?.ownerDocument.defaultView;
+    const down = () => {
+      pointerDown.current = true;
+    };
+    const up = () => {
+      pointerDown.current = false;
+    };
+    view?.addEventListener("pointerdown", down, true);
+    view?.addEventListener("pointerup", up, true);
+    view?.addEventListener("pointercancel", up, true);
+    return () => {
+      mounted.current = false;
+      view?.removeEventListener("pointerdown", down, true);
+      view?.removeEventListener("pointerup", up, true);
+      view?.removeEventListener("pointercancel", up, true);
+    };
+  }, []);
+  const finish = (rename: boolean, focusTab: boolean) => {
+    if (finished.current || !mounted.current) return;
     finished.current = true;
-    const name = `${stem.trim()}${extension}`;
-    if (rename && stem.trim() !== "" && name !== current) onRename(name);
-    onDone();
+    const kept = typed.current.trim();
+    const name = `${kept}${extension}`;
+    if (rename && !discarded() && kept !== "" && name !== current) onRename(name);
+    onDone(focusTab);
   };
   return (
     <div className="tab-main tab-renaming">
@@ -312,17 +350,33 @@ function TabRename({
         size={Math.max(stem.length, 1)}
         spellCheck={false}
         autoComplete="off"
-        onChange={(event) => setStem(event.target.value)}
+        onChange={(event) => {
+          typed.current = event.target.value;
+          setStem(event.target.value);
+        }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === IME_KEY_CODE) return;
           if (event.key === "Enter" || event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            finish(event.key === "Enter");
+            finish(event.key === "Enter", true);
           }
         }}
         onBlur={(event) => {
-          if (event.currentTarget.ownerDocument.hasFocus()) finish(true);
+          const document = event.currentTarget.ownerDocument;
+          if (!document.hasFocus()) return;
+          const view = document.defaultView;
+          if (!pointerDown.current || !view) {
+            finish(true, false);
+            return;
+          }
+          const landed = () => {
+            view.removeEventListener("pointerup", landed);
+            view.removeEventListener("pointercancel", landed);
+            view.setTimeout(() => finish(true, false), 0);
+          };
+          view.addEventListener("pointerup", landed);
+          view.addEventListener("pointercancel", landed);
         }}
       />
       {extension ? <span className="tab-ext">{extension}</span> : null}
@@ -367,6 +421,9 @@ function fileName(path: string): string {
   const segments = path.split("/");
   return segments[segments.length - 1] ?? "";
 }
+
+/** The key code browsers give a key that an input method takes, which Safari sends without `isComposing`. */
+const IME_KEY_CODE = 229;
 
 /** The extension a rename keeps, such as ".fbx", or "" for a name without one. */
 function extensionOf(name: string): string {

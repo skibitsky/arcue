@@ -1,4 +1,5 @@
 import type { CompositionFile, EventName, ReviewFile } from "@arcue/protocol";
+import { createMemoryChannel, createPeer, createRemoteClient } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { MAX_EARLIER_REVIEWS } from "./relink";
 import { emptyReview, serializeReview } from "./review-store";
@@ -700,6 +701,31 @@ describe("asset.relink", () => {
 });
 
 describe("asset.rename", () => {
+  it("puts the model back when its review is gone from disk, as after another Arcue moved it", async () => {
+    const test = await startTestCore({ ...heroFiles(), [`${HERO}.meta`]: `guid: ${GUID}\n` });
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    await test.platform.remove(HERO_REVIEW);
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    for (const kept of [HERO, `${HERO}.meta`]) await expect(test.platform.exists(kept)).resolves.toBe(true);
+    for (const gone of [STRIKER, `${STRIKER}.meta`]) await expect(test.platform.exists(gone)).resolves.toBe(false);
+  });
+
+  it("is refused to callers outside Arcue's windows", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    const [coreSide, bridgeSide] = createMemoryChannel();
+    test.core.connect(coreSide, { connection: "cli-1", caller: "bridge" });
+    const bridge = createRemoteClient(createPeer(bridgeSide));
+    await expect(bridge.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(test.platform.exists(HERO)).resolves.toBe(true);
+  });
+
   it("renames the model and its Unity .meta file, moves its review and keeps the tab's asset", async () => {
     const test = await startTestCore({ ...heroFiles(), [`${HERO}.meta`]: `guid: ${GUID}\n` });
     const assetId = await openAsset(test);
@@ -739,17 +765,16 @@ describe("asset.rename", () => {
     await test.platform.remove(other);
     const rename = (name: string) => test.window.client.execute("asset.rename", { assetId, name });
 
-    await expect(rename("Striker.fbx")).rejects.toMatchObject({
-      code: "conflict",
-      message: "Striker.fbx already exists.",
-    });
+    for (const name of ["Striker.fbx", "STRIKER.fbx"]) {
+      await expect(rename(name)).rejects.toMatchObject({ code: "conflict", message: "Striker.fbx already exists." });
+    }
     await expect(rename("Meta.fbx")).rejects.toMatchObject({
       code: "conflict",
       message: "Meta.fbx.meta already exists.",
     });
-    await expect(rename("Other.fbx")).rejects.toMatchObject({
+    await expect(rename("other.fbx")).rejects.toMatchObject({
       code: "conflict",
-      message: "Other.fbx is open in another tab.",
+      message: "other.fbx is open in another tab.",
     });
     await expect(test.platform.exists(HERO)).resolves.toBe(true);
     await expect(test.platform.exists(`${HERO_REVIEW}/review.json`)).resolves.toBe(true);
@@ -764,10 +789,12 @@ describe("asset.rename", () => {
     for (const name of ["../Striker.fbx", "Art/Striker.fbx", "Art\\Striker.fbx", "Stri:ker.fbx", "Strik\u0007er.fbx"]) {
       await expect(rename(name)).rejects.toMatchObject({
         code: "invalid-input",
-        message: "A file name can't contain < > : \" / \\ | ? or *.",
+        message: "A file name can't contain < > : \" / \\ | ? * or control characters.",
       });
     }
     await expect(rename("Striker.blend")).rejects.toMatchObject({ message: "Keep the .fbx extension." });
+    await expect(rename("Con.v2.fbx")).rejects.toMatchObject({ message: "Windows keeps Con.v2.fbx for a device." });
+    await expect(rename(`${"é".repeat(126)}.fbx`)).rejects.toMatchObject({ message: "That name is too long." });
     await expect(rename(" .fbx")).rejects.toMatchObject({ message: "Give the file a name before .fbx." });
     await expect(rename("hero.FBX")).rejects.toMatchObject({
       message: "hero.FBX differs from Hero.fbx only in case, which Arcue can't rename.",

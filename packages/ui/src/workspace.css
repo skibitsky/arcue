@@ -1793,6 +1793,7 @@
   border-radius: 11px;
   box-shadow: var(--shadow-pop);
   color: var(--text);
+  -webkit-app-region: no-drag;
 }
 
 :is(.menu, .popover)[data-state="open"] {

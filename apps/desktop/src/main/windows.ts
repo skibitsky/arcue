@@ -415,8 +415,9 @@ export class WindowManager {
       return entry && kind.success ? this.#pickViewFiles(entry.window, kind.data) : [];
     });
     ipcMain.handle(channels.revealFile, async (event, payload: unknown) => {
+      const entry = this.#sender(event);
       const path = revealFileSchema.safeParse(payload);
-      if (!this.#sender(event) || !path.success) return false;
+      if (!entry || !path.success || !entry.tabs.tabs.some((tab) => tab.path === path.data)) return false;
       return revealModel(path.data, (native) => shell.showItemInFolder(native));
     });
     ipcMain.on(channels.editText, (event, payload: unknown) => {

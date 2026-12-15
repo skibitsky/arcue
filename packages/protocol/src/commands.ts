@@ -88,8 +88,9 @@ export const commands = {
   }),
   "asset.rename": command({
     description:
-      "Rename an asset's model file in its folder, and its Unity .meta file with it. name is the new file name, with the model's extension. Its review moves along, the asset keeps its id, and its tab takes the new name. Fails when a file with that name exists or another tab shows it.",
+      "Rename an asset's model file in its folder, as a person asks from its tab, and its Unity .meta file with it. name is the new file name, with the model's extension. Its review moves along, the asset keeps its id, and its tab takes the new name. Fails when a file with that name exists, in any case, or another tab shows it.",
     runsIn: "core",
+    internal: true,
     input: z.object({ ...assetRef, name: z.string().min(1).max(255) }),
     output: z.object({
       /** The model's new absolute path. */

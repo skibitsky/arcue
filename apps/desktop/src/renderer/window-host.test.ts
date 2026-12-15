@@ -151,7 +151,8 @@ class FakeDesktop {
       return () => undefined;
     },
     revealFile: async (path) => {
-      if (!this.revealable.has(path)) return false;
+      const reported = this.reports.at(-1)?.tabs.some((tab) => tab.path === path) ?? false;
+      if (!reported || !this.revealable.has(path)) return false;
       this.revealed.push(path);
       return true;
     },
@@ -423,11 +424,11 @@ describe("WindowHost", () => {
 
     await window.store.renameAsset(assetId ?? "", "Striker.fbx");
     await vi.waitFor(() => expect(paths(window)).toEqual(["/work/Striker.fbx"]));
-    await vi.waitFor(() => expect(desktop.reports.at(-1)?.tabs.map((tab) => tab.path)).toEqual(["/work/Striker.fbx"]));
     await expect(desktop.platform.exists(HERO)).resolves.toBe(false);
 
     desktop.revealable.add("/work/Striker.fbx");
     await window.revealFile("/work/Striker.fbx");
+    expect(desktop.reports.at(-1)?.tabs.map((tab) => tab.path)).toEqual(["/work/Striker.fbx"]);
     expect(desktop.revealed).toEqual(["/work/Striker.fbx"]);
     await window.revealFile(HERO);
     expect(window.store.state.get().toast).toMatchObject({
