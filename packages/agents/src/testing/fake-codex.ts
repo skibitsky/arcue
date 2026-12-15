@@ -197,7 +197,8 @@ export class FakeCodex {
     }
     if (id === undefined) return;
     try {
-      await this.beforeAnswer(method, params);
+      const before = this.beforeAnswer(method, params);
+      if (before) await before;
       const override = this.#overrides.get(method);
       const result = override ? await override(params) : await this.#default(method, params);
       this.#write({ id, result: result ?? {} });
