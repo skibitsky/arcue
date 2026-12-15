@@ -110,8 +110,8 @@ const itemIdSchema = z.string().min(1);
 export const chatIdSchema = z.string().regex(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
 
 /**
- * The version of the chat files in a review folder. A build that adds a chat item kind or a field raises it, so that an
- * older build leaves a newer chat as it is instead of dropping what it can't read.
+ * The version of a chat's head and blocks in Arcue's database. A build that adds a chat item kind or a field raises it,
+ * so that an older build leaves a newer chat as it is instead of dropping what it can't read.
  */
 export const CHAT_FORMAT = 2;
 
