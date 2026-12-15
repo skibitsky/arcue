@@ -61,12 +61,14 @@ export interface CodexProviderOptions {
 interface Session {
   rpc: JsonRpcConnection;
   threads: Map<string, CodexThread>;
+  /** Conversations being continued, by id, so callers that continue one at the same time share its thread. */
+  resuming: Map<string, Promise<CodexThread>>;
   closed: ChannelClosed | null;
   /** When Arcue last heard from or asked Codex. */
   active: number;
   cancelIdleCheck: () => void;
-  /** True once the models were asked for. */
-  models?: boolean;
+  /** The read of the models whose answer counts, once they were asked for; another account clears it. */
+  modelsRead?: symbol | null;
   /** True while Arcue checks whether Codex still answers. */
   probing?: boolean;
 }
@@ -308,6 +310,20 @@ export class CodexProvider implements AgentProvider {
   async openThread(options: ThreadOptions): Promise<AgentThread> {
     const session = await this.#ensure();
     session.active = this.#options.clock.now();
+    const { resume } = options;
+    if (resume === null) return this.#open(session, options);
+    const open = session.threads.get(resume);
+    if (open && !open.closed) return open;
+    const resuming = session.resuming.get(resume);
+    if (resuming) return resuming;
+    const opening = this.#open(session, options).finally(() => {
+      session.resuming.delete(resume);
+    });
+    session.resuming.set(resume, opening);
+    return opening;
+  }
+
+  async #open(session: Session, options: ThreadOptions): Promise<CodexThread> {
     const access = this.#mayWrite(options.cwd) ? options.access : "read-only";
     const settings: ThreadSettings = {
       cwd: options.cwd,
@@ -317,13 +333,8 @@ export class CodexProvider implements AgentProvider {
       developerInstructions: options.instructions,
       ...(options.tools ? { config: toolsConfig(options.tools, options.cwd) } : {}),
     };
-    let opened: ReturnType<typeof threadResult.parse> | null = null;
-    if (options.resume !== null) {
-      const open = session.threads.get(options.resume);
-      if (open && !open.closed) return open;
-      opened = await this.#resume(session, options.resume, settings);
-    }
-    if (opened === null) opened = await this.#start(session, settings, options.ephemeral ?? false);
+    const resumed = options.resume === null ? null : await this.#resume(session, options.resume, settings);
+    const opened = resumed ?? (await this.#start(session, settings, options.ephemeral ?? false));
     if (this.#session !== session) throw new AgentProblemError(problem("stopped"));
     const applied = opened.sandbox?.type === "readOnly" ? "read-only" : access;
     const titles = options.tools?.titles ? { [options.tools.name]: options.tools.titles } : {};
@@ -525,6 +536,7 @@ export class CodexProvider implements AgentProvider {
         onLostNotification: (method) => this.#lost(session, method),
       }),
       threads: new Map(),
+      resuming: new Map(),
       closed: null,
       active: clock.now(),
       cancelIdleCheck: () => undefined,
@@ -553,12 +565,18 @@ export class CodexProvider implements AgentProvider {
       }
       session.rpc.notify("initialized");
       await this.#addSkills(session);
+      if (this.#disposed) throw new AgentProblemError(problem("stopped"));
       this.#session = session;
       this.#update({ version, bundled: process.bundled ?? false });
       await this.#readAccount(session);
+      if (this.#disposed) throw new AgentProblemError(problem("stopped"));
     } catch (error) {
       if (this.#session === session) this.#session = null;
       session.rpc.close();
+      if (this.#disposed) {
+        this.#update({ state: "stopped", problem: null });
+        throw new AgentProblemError(problem("stopped"));
+      }
       const stderr = session.closed?.stderr ?? (await settled(session.rpc)) ?? "";
       if (STATE_RACE.test(stderr)) throw new StateRaceError(error);
       const reason = TOO_OLD.test(stderr) ? problem("outdated") : requestProblem(error);
@@ -567,10 +585,7 @@ export class CodexProvider implements AgentProvider {
       throw new AgentProblemError(reason);
     }
     this.#watchIdle(session);
-    if (this.#status.state === "ready") {
-      void this.#readLimits(session);
-      void this.#readModels(session);
-    }
+    if (this.#status.state === "ready") void this.#readLimits(session);
     return session;
   }
 
@@ -609,7 +624,10 @@ export class CodexProvider implements AgentProvider {
     }
   }
 
-  /** Reads who is signed in. `refreshToken` makes Codex check the sign-in with OpenAI, as after a refused request. */
+  /**
+   * Reads who is signed in, and the models once Codex is ready: another account or plan can offer other models, so they
+   * are read again for it. `refreshToken` makes Codex check the sign-in with OpenAI, as after a refused request.
+   */
   async #readAccount(session: Session, refreshToken = false): Promise<void> {
     let result: ReturnType<typeof accountReadResult.parse>;
     try {
@@ -618,6 +636,7 @@ export class CodexProvider implements AgentProvider {
       throw new AgentProblemError(requestProblem(error));
     }
     if (this.#session !== session) return;
+    const before = this.#status.account;
     this.#requiresAuth = result.requiresOpenaiAuth !== false;
     const { account } = result;
     const label = account ? (account.email ?? ACCOUNT_LABELS[account.type] ?? null) : null;
@@ -637,6 +656,12 @@ export class CodexProvider implements AgentProvider {
     } else {
       this.#update({ state: this.#signingIn ? "signing-in" : "signed-out", account: null, usage: null });
     }
+    const after = this.#status.account;
+    if (before?.label !== after?.label || before?.plan !== after?.plan) {
+      session.modelsRead = null;
+      this.#update({ models: [] });
+    }
+    if (this.#status.state === "ready") void this.#readModels(session);
   }
 
   async #readLimits(session: Session): Promise<void> {
@@ -652,19 +677,20 @@ export class CodexProvider implements AgentProvider {
   }
 
   /**
-   * Reads the models Codex offers, once per program; an empty list leaves the choice to Codex. A model and effort the
-   * person set in Codex's own settings are the defaults, as in Codex's other apps.
+   * Reads the models Codex offers, once per program and account; an empty list leaves the choice to Codex. A model and
+   * effort the person set in Codex's own settings are the defaults, as in Codex's other apps.
    */
   async #readModels(session: Session): Promise<void> {
-    if (session.models) return;
-    session.models = true;
+    if (session.modelsRead) return;
+    const read = Symbol("models");
+    session.modelsRead = read;
     try {
       const [listed, settings] = await Promise.all([
         session.rpc.request("model/list", { limit: MODEL_LIMIT }),
         this.#readCodexSettings(session),
       ]);
       const result = modelListResult.parse(listed);
-      if (this.#session !== session) return;
+      if (this.#session !== session || session.modelsRead !== read) return;
       const ownDefault = settings?.model ?? null;
       const models: AgentModel[] = result.data
         .filter((model) => model.hidden !== true || model.model === ownDefault)
@@ -689,7 +715,7 @@ export class CodexProvider implements AgentProvider {
       }
       this.#update({ models });
     } catch (error) {
-      session.models = false;
+      if (session.modelsRead === read) session.modelsRead = null;
       this.#log(`Codex did not list its models: ${String(error)}`);
     }
   }
@@ -775,10 +801,7 @@ export class CodexProvider implements AgentProvider {
   async #refresh(session: Session, refreshToken = false): Promise<void> {
     try {
       await this.#readAccount(session, refreshToken);
-      if (this.#status.state === "ready") {
-        void this.#readModels(session);
-        await this.#readLimits(session);
-      }
+      if (this.#status.state === "ready") await this.#readLimits(session);
     } catch (error) {
       this.#log(`Codex did not report its account: ${String(error)}`);
     }
