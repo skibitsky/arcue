@@ -36,6 +36,9 @@ class FakeDesktop {
   readonly reports: WindowTabs[] = [];
   readonly closed: WindowTabs[] = [];
   readonly textEdits: TextEdit[] = [];
+  readonly revealed: string[] = [];
+  /** The model files the main process finds, which it shows when a window asks. */
+  readonly revealable = new Set<string>();
   readyCount = 0;
   crashes = 0;
   /** The ports the window got. */
@@ -146,6 +149,11 @@ class FakeDesktop {
     onNotice: (listener) => {
       this.#notice = listener;
       return () => undefined;
+    },
+    revealFile: async (path) => {
+      if (!this.revealable.has(path)) return false;
+      this.revealed.push(path);
+      return true;
     },
   };
 
@@ -403,6 +411,29 @@ describe("WindowHost", () => {
     expect(desktop.updateActions).toEqual(["restart"]);
     desktop.sendNotice({ message: "Updated to Arcue 0.2.0.", kind: "info" });
     expect(host.store.state.get().toast).toMatchObject({ message: "Updated to Arcue 0.2.0.", kind: "info" });
+  });
+
+  it("renames a tab's model, saves its new path for session restore, and reveals its file", async () => {
+    const desktop = new FakeDesktop({ platform: "darwin", restore: null, adopt: null });
+    const window = await startHost(desktop);
+    await vi.waitFor(() => expect(desktop.readyCount).toBe(1));
+    await window.store.openPath(HERO);
+    await vi.waitFor(() => expect(paths(window)).toEqual([HERO]));
+    const [assetId] = window.store.state.get().tabs.map((tab) => tab.id);
+
+    await window.store.renameAsset(assetId ?? "", "Striker.fbx");
+    await vi.waitFor(() => expect(paths(window)).toEqual(["/work/Striker.fbx"]));
+    await vi.waitFor(() => expect(desktop.reports.at(-1)?.tabs.map((tab) => tab.path)).toEqual(["/work/Striker.fbx"]));
+    await expect(desktop.platform.exists(HERO)).resolves.toBe(false);
+
+    desktop.revealable.add("/work/Striker.fbx");
+    await window.revealFile("/work/Striker.fbx");
+    expect(desktop.revealed).toEqual(["/work/Striker.fbx"]);
+    await window.revealFile(HERO);
+    expect(window.store.state.get().toast).toMatchObject({
+      message: "Hero.fbx is not on disk anymore.",
+      kind: "alert",
+    });
   });
 
   it("takes a tab from another window with view.moveAsset", async () => {

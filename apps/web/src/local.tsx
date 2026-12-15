@@ -4,7 +4,7 @@ import "@arcue/ui/base.css";
 import "@arcue/ui/workspace.css";
 import "./main.css";
 import type { CoreClient } from "@arcue/protocol";
-import type { WorkspaceStore } from "@arcue/ui";
+import type { TabFileActions, WorkspaceStore } from "@arcue/ui";
 import { useSelect, Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import { StrictMode } from "react";
@@ -37,6 +37,7 @@ followPage(host, { window, document });
 const RECONNECTING_TIP =
   "Arcue in the browser isn't answering. This page reconnects by itself; your comments are saved.";
 const ELSEWHERE_TIP = "Another Arcue in the browser has this address now.";
+const RENAME_ONLY: TabFileActions = { rename: true };
 
 function LocalPage() {
   const elsewhere = useSelect(host.status, (status) => status.elsewhere);
@@ -48,6 +49,7 @@ function LocalPage() {
       dropHint="Dropping files doesn't work here."
       dropRefusal="The browser doesn't tell Arcue where a dropped file is. Ask your agent to open it."
       reconnectingTip={elsewhere ? ELSEWHERE_TIP : RECONNECTING_TIP}
+      fileActions={RENAME_ONLY}
     />
   );
 }

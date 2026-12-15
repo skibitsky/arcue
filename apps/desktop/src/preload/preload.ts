@@ -10,6 +10,7 @@ import {
   noticeSchema,
   openDialogResultSchema,
   openPathsSchema,
+  revealFileSchema,
   textEditSchema,
   updateActionSchema,
   updateStateSchema,
@@ -68,6 +69,7 @@ const bridge: DesktopBridge = {
   onUpdateState: (listener) => on(channels.updateState, updateStateSchema, listener),
   updateAction: (action) => ipcRenderer.send(channels.updateAction, updateActionSchema.parse(action)),
   onNotice: (listener) => on(channels.notice, noticeSchema, listener),
+  revealFile: async (path) => (await ipcRenderer.invoke(channels.revealFile, revealFileSchema.parse(path))) === true,
 };
 
 contextBridge.exposeInMainWorld("arcueDesktop", bridge);

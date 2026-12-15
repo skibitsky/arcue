@@ -1,4 +1,6 @@
+import { ContextMenu } from "radix-ui";
 import type { DragEvent, KeyboardEvent, ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { modShortcut } from "../format";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
@@ -19,18 +21,28 @@ export interface TabDragHandlers {
   onTabDrop?: (assetId: string, index: number, event: DragEvent<HTMLElement>) => void;
 }
 
+/** What a tab's menu offers for its model file. Without either, a tab has no menu. */
+export interface TabFileActions {
+  /** Offers to rename the model file, for hosts whose core works on the person's own files. */
+  rename?: boolean;
+  /** Shows the model file in the system's file manager, under this label, such as "Reveal in Finder". */
+  reveal?: { label: string; run: (path: string) => void };
+}
+
 export function TitleBar({
   store,
   windowControls,
   end,
   onNewTab,
   drag,
+  fileActions,
 }: {
   store: WorkspaceStore;
   windowControls?: ReactNode;
   end?: ReactNode;
   onNewTab: () => void;
   drag: TabDragHandlers;
+  fileActions: TabFileActions;
 }) {
   const tabs = useSelect(store.state, (state) => state.tabs);
   const active = useSelect(store.state, (state) => state.active);
@@ -93,7 +105,14 @@ export function TitleBar({
           }}
         >
           {tabs.map((tab) => (
-            <Tab key={store.tabKey(tab.id)} store={store} tab={tab} active={tab.id === active} drag={drag} />
+            <Tab
+              key={store.tabKey(tab.id)}
+              store={store}
+              tab={tab}
+              active={tab.id === active}
+              drag={drag}
+              fileActions={fileActions}
+            />
           ))}
         </div>
         <Tip label="New tab" shortcut={modShortcut("T")} side="bottom">
@@ -121,44 +140,66 @@ function Tab({
   tab,
   active,
   drag,
+  fileActions,
 }: {
   store: WorkspaceStore;
   tab: TabEntry;
   active: boolean;
   drag: TabDragHandlers;
+  fileActions: TabFileActions;
 }) {
   const session = tab.kind === "asset" ? store.session(tab.id) : null;
   const opening = tab.kind === "opening" ? store.openingTab(tab.id) : null;
-  return (
+  const [renaming, setRenaming] = useState(false);
+  const mainRef = useRef<HTMLButtonElement>(null);
+  const wasRenaming = useRef(false);
+  useEffect(() => {
+    if (renaming) wasRenaming.current = true;
+    else if (wasRenaming.current) {
+      wasRenaming.current = false;
+      const focused = mainRef.current?.ownerDocument.activeElement;
+      if (!focused || focused === mainRef.current?.ownerDocument.body) mainRef.current?.focus();
+    }
+  }, [renaming]);
+  const body = (
     <div className={`tab${active ? " is-active" : ""}`}>
-      <button
-        type="button"
-        role="tab"
-        id={tabDomId(tab.id)}
-        className="tab-main"
-        aria-selected={active}
-        aria-controls={panelDomId(tab.id)}
-        tabIndex={active ? 0 : -1}
-        draggable={tab.kind === "asset"}
-        onClick={() => store.activate(tab.id)}
-        onDragStart={(event) => {
-          if (tab.kind !== "asset") return;
-          event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
-          event.dataTransfer.effectAllowed = "move";
-          drag.onTabDragStart?.(tab.id, event);
-        }}
-        onDragEnd={(event) => {
-          if (tab.kind === "asset") drag.onTabDragEnd?.(tab.id, event);
-        }}
-      >
-        {session ? (
-          <AssetTabLabel session={session} />
-        ) : opening ? (
-          <OpeningTabLabel opening={opening} />
-        ) : (
-          <EmptyTabLabel />
-        )}
-      </button>
+      {session && renaming ? (
+        <TabRename
+          session={session}
+          onRename={(name) => void store.renameAsset(session.assetId, name)}
+          onDone={() => setRenaming(false)}
+        />
+      ) : (
+        <button
+          ref={mainRef}
+          type="button"
+          role="tab"
+          id={tabDomId(tab.id)}
+          className="tab-main"
+          aria-selected={active}
+          aria-controls={panelDomId(tab.id)}
+          tabIndex={active ? 0 : -1}
+          draggable={tab.kind === "asset"}
+          onClick={() => store.activate(tab.id)}
+          onDragStart={(event) => {
+            if (tab.kind !== "asset") return;
+            event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
+            event.dataTransfer.effectAllowed = "move";
+            drag.onTabDragStart?.(tab.id, event);
+          }}
+          onDragEnd={(event) => {
+            if (tab.kind === "asset") drag.onTabDragEnd?.(tab.id, event);
+          }}
+        >
+          {session ? (
+            <AssetTabLabel session={session} />
+          ) : opening ? (
+            <OpeningTabLabel opening={opening} />
+          ) : (
+            <EmptyTabLabel />
+          )}
+        </button>
+      )}
       <button
         type="button"
         className="tab-x"
@@ -168,6 +209,123 @@ function Tab({
       >
         <Icon name="x" />
       </button>
+    </div>
+  );
+  if (!session || (!fileActions.rename && !fileActions.reveal)) return body;
+  return (
+    <TabMenu session={session} fileActions={fileActions} onRename={() => setRenaming(true)}>
+      {body}
+    </TabMenu>
+  );
+}
+
+/** The menu a right click on an asset's tab opens, with what the host can do with the model file. */
+function TabMenu({
+  session,
+  fileActions,
+  onRename,
+  children,
+}: {
+  session: AssetSession;
+  fileActions: TabFileActions;
+  onRename: () => void;
+  children: ReactNode;
+}) {
+  const renameNext = useRef(false);
+  const { reveal } = fileActions;
+  return (
+    <ContextMenu.Root modal={false}>
+      <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content
+          className="menu menu-context"
+          collisionPadding={8}
+          onCloseAutoFocus={(event) => {
+            if (!renameNext.current) return;
+            renameNext.current = false;
+            event.preventDefault();
+          }}
+        >
+          {fileActions.rename ? (
+            <ContextMenu.Item
+              className="menu-item"
+              onSelect={() => {
+                renameNext.current = true;
+                onRename();
+              }}
+            >
+              <span className="mi-label">Rename</span>
+            </ContextMenu.Item>
+          ) : null}
+          {reveal ? (
+            <ContextMenu.Item className="menu-item" onSelect={() => reveal.run(session.state.get().summary.path)}>
+              <span className="mi-label">{reveal.label}</span>
+            </ContextMenu.Item>
+          ) : null}
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  );
+}
+
+/**
+ * The model's name as a field, with its extension beside it, which a rename keeps. Enter or a click elsewhere renames
+ * the file; Escape, an empty name or the same name leaves it as it is. While the window is in the background the field
+ * stays open, so switching to another app never renames the file.
+ */
+function TabRename({
+  session,
+  onRename,
+  onDone,
+}: {
+  session: AssetSession;
+  onRename: (name: string) => void;
+  onDone: () => void;
+}) {
+  const [current] = useState(() => {
+    const { summary } = session.state.get();
+    return summary.name || fileName(summary.path);
+  });
+  const extension = extensionOf(current);
+  const [stem, setStem] = useState(current.slice(0, current.length - extension.length));
+  const field = useRef<HTMLInputElement>(null);
+  const finished = useRef(false);
+  useLayoutEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
+  const finish = (rename: boolean) => {
+    if (finished.current) return;
+    finished.current = true;
+    const name = `${stem.trim()}${extension}`;
+    if (rename && stem.trim() !== "" && name !== current) onRename(name);
+    onDone();
+  };
+  return (
+    <div className="tab-main tab-renaming">
+      <Icon name="cube" className="tab-ic" />
+      <input
+        ref={field}
+        className="tab-rename"
+        aria-label="File name"
+        value={stem}
+        size={Math.max(stem.length, 1)}
+        spellCheck={false}
+        autoComplete="off"
+        onChange={(event) => setStem(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Enter" || event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            finish(event.key === "Enter");
+          }
+        }}
+        onBlur={(event) => {
+          if (event.currentTarget.ownerDocument.hasFocus()) finish(true);
+        }}
+      />
+      {extension ? <span className="tab-ext">{extension}</span> : null}
     </div>
   );
 }
@@ -208,4 +366,10 @@ function EmptyTabLabel() {
 function fileName(path: string): string {
   const segments = path.split("/");
   return segments[segments.length - 1] ?? "";
+}
+
+/** The extension a rename keeps, such as ".fbx", or "" for a name without one. */
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot) : "";
 }

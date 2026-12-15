@@ -86,6 +86,16 @@ export const commands = {
     input: z.object({ ...assetRef, path: z.string().min(1) }),
     output: z.void(),
   }),
+  "asset.rename": command({
+    description:
+      "Rename an asset's model file in its folder, and its Unity .meta file with it. name is the new file name, with the model's extension. Its review moves along, the asset keeps its id, and its tab takes the new name. Fails when a file with that name exists or another tab shows it.",
+    runsIn: "core",
+    input: z.object({ ...assetRef, name: z.string().min(1).max(255) }),
+    output: z.object({
+      /** The model's new absolute path. */
+      path: z.string().min(1),
+    }),
+  }),
   "comment.create": command({
     description: "Add a draft comment to the end of the asset's queue.",
     runsIn: "core",

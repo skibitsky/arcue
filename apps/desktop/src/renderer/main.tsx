@@ -43,6 +43,18 @@ const host = new WindowHost({
 });
 window.arcueWindow = { client: host.client, store: host.store, update: host.update };
 
+/** What the system calls its file manager, as the tab menu names it. */
+function revealLabel(userAgent: string): string {
+  if (userAgent.includes("Macintosh")) return "Reveal in Finder";
+  if (userAgent.includes("Windows")) return "Show in File Explorer";
+  return "Open containing folder";
+}
+
+const fileActions = {
+  rename: true,
+  reveal: { label: revealLabel(navigator.userAgent), run: (path: string) => void host.revealFile(path) },
+};
+
 const root = document.getElementById("app");
 if (!root) throw new Error("index.html has no #app element.");
 createRoot(root).render(
@@ -57,6 +69,7 @@ createRoot(root).render(
       onTabDragEnd={(assetId, event) => bridge.tabDragEnd(assetId, event.dataTransfer.dropEffect !== "none")}
       onTabDrop={(assetId, index) => void host.moveHere(assetId, index)}
       historyKeys={false}
+      fileActions={fileActions}
     />
   </StrictMode>,
 );

@@ -103,6 +103,13 @@ export class WindowHost {
     this.#bridge.updateAction(action);
   }
 
+  /** Shows a tab's model file in the system's file manager, or says that it is gone. */
+  async revealFile(path: string): Promise<void> {
+    if (await this.#bridge.revealFile(path)) return;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    this.store.notify({ message: `${name} is not on disk anymore.`, kind: "alert" });
+  }
+
   async openDialog(): Promise<void> {
     for (const path of await this.#bridge.openDialog()) await this.store.openPath(path);
   }

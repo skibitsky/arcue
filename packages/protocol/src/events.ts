@@ -25,7 +25,7 @@ export const events = {
   }),
   "review.relinked": event({
     description:
-      "An asset took over an earlier review because its file was renamed or moved, by itself or through review.relink or asset.relink. from is the earlier model's absolute path.",
+      "An asset took over an earlier review because its file was renamed or moved, by itself or through review.relink, asset.relink or asset.rename. from is the earlier model's absolute path.",
     payload: z.object({ assetId: assetIdSchema, from: z.string().min(1), automatic: z.boolean() }),
   }),
   "review.offered": event({

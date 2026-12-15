@@ -741,6 +741,16 @@ export class FakeCoreClient implements CoreClient {
       this.#follow(asset, path);
       this.#emit("review.relinked", { assetId, from, automatic: false });
     },
+    "asset.rename": ({ assetId, name }) => {
+      const asset = this.#asset(assetId);
+      const from = asset.summary.path;
+      const path = `${from.slice(0, from.lastIndexOf("/") + 1)}${name}`;
+      if (path !== from) {
+        this.#follow(asset, path);
+        this.#emit("review.relinked", { assetId, from, automatic: false });
+      }
+      return { path };
+    },
     "review.relink": ({ assetId, from }) => {
       const asset = this.#asset(assetId);
       if (!asset.candidates.some((candidate) => candidate.path === from)) {
