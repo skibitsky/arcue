@@ -543,6 +543,27 @@ describe("chat", () => {
     expect(state.status).toBe("working");
   });
 
+  it("queues a message once however often the window sends it with the same item id, after a restart too", async () => {
+    const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("Start");
+    await test.settle();
+    const later = { when: "queue" as const, itemId: "arcue:user:later" };
+    expect(await test.send("Later", later)).toEqual({ delivered: "queue" });
+    expect(await test.send("Later", later)).toEqual({ delivered: "queue" });
+    expect((await test.state()).queue.map((entry) => entry.text)).toEqual(["Later"]);
+
+    const again = await restartChat(test);
+    expect(await again.send("Later", later)).toEqual({ delivered: "queue" });
+    expect((await again.state()).queue.map((entry) => entry.text)).toEqual(["Later"]);
+    await again.window.client.execute("chat.resume", { chatId: test.chatId });
+    await test.settle();
+    const users = (await again.state()).items.filter((item) => item.kind === "user");
+    expect(users.map((item) => item.id).at(-1)).toBe("arcue:user:later");
+    expect(await again.send("Later", later)).toEqual({ delivered: "turn" });
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(1);
+    expect(userTexts((await again.state()).items)).toEqual(["Start", "Later"]);
+  });
+
   it("holds the queue after a stop until the person resumes it", async () => {
     const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
     await test.send("Start");

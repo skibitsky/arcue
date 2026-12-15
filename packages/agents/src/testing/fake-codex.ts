@@ -79,6 +79,8 @@ export class FakeCodex {
   };
   /** An error `turn/start` answers with instead of starting the turn, by its params; null starts it. */
   refuseTurn: (params: Json) => FakeRpcError | null = () => null;
+  /** Runs before each request is answered, which waits for a promise it returns. */
+  beforeAnswer: (method: string, params: Json) => Promise<void> | undefined = () => undefined;
   readonly sent: Json[] = [];
   /** The skill folders Arcue added, which Codex lists beside the person's own; null takes no such request. */
   skillFolders: string[] | null = [];
@@ -195,6 +197,7 @@ export class FakeCodex {
     }
     if (id === undefined) return;
     try {
+      await this.beforeAnswer(method, params);
       const override = this.#overrides.get(method);
       const result = override ? await override(params) : await this.#default(method, params);
       this.#write({ id, result: result ?? {} });

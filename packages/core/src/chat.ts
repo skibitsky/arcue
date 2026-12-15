@@ -129,6 +129,7 @@ const NEWER = "This chat was saved by a newer version of Arcue. Update Arcue to 
 const CHANGED_ELSEWHERE = "This chat changed in another Arcue. Open it again to go on.";
 const BUSY_ELSEWHERE = "This chat is working in another Arcue. You can write here once it's done.";
 const DELETED = "This chat was deleted.";
+const EMPTY = "Write a message or add comments to send.";
 const UNAVAILABLE = "Agents don't run here. Use the Arcue desktop app to chat.";
 /** The id of the notice that says why a chat takes no messages, which only shows and is never saved. */
 const FROZEN_NOTICE = "arcue:frozen";
@@ -152,6 +153,7 @@ const headSchema = z.looseObject({
       asset: z.string().nullable(),
       comments: z.array(z.string()),
       round: z.number().int().positive().optional(),
+      sentAs: z.string().optional(),
     }),
   ),
   items: z.array(z.unknown()),
@@ -180,6 +182,8 @@ interface Queued extends ChatQueued {
   /** The comments the message carries once it took its round, and that round. */
   comments: string[];
   round?: number;
+  /** The item id the window gave a message that waits for the turn to end, which it takes once it is sent. */
+  sentAs?: string;
 }
 
 /** A message given to the running turn, by its tag, which comes back to the queue if the agent never took it. */
@@ -355,16 +359,19 @@ export class ChatService {
           answer(known.failed !== undefined ? "queue" : known.delivery);
           return;
         }
-        const { key, asset } = await this.#options.open(assetId);
-        if (text.trim() === "" && asset.queued.length === 0) {
-          throw new ArcueError("invalid-input", "Write a message or add comments to send.");
+        if (itemId !== undefined && chat.queue.some((entry) => entry.sentAs === itemId)) {
+          answer("queue");
+          return;
         }
+        const { key, asset } = await this.#options.open(assetId);
+        if (text.trim() === "" && asset.queued.length === 0) throw new ArcueError("invalid-input", EMPTY);
         this.#check(chat);
         this.#sentOn(chat, key, asset, text);
         if (chat.state.paused) this.#setState(chat, { paused: false });
         const running = chat.thread?.running ?? false;
         if (running && when === "queue") {
-          this.#enqueue(chat, { id: this.#id("queued"), text, input: null, asset: key, comments: [] });
+          const sentAs = itemId === undefined ? {} : { sentAs: itemId };
+          this.#enqueue(chat, { id: this.#id("queued"), text, input: null, asset: key, comments: [], ...sentAs });
           answer("queue");
           return;
         }
@@ -908,7 +915,12 @@ export class ChatService {
   ): Promise<"turn" | "steer" | "queue"> {
     chat.delivering = true;
     chat.stopWanted = false;
-    const itemId = message.itemId ?? `arcue:user:${randomId()}`;
+    const window = message.sentAs;
+    const itemId =
+      message.itemId ??
+      (window !== undefined && !chat.state.items.some((item) => item.id === window)
+        ? window
+        : `arcue:user:${randomId()}`);
     const turn = mode === "turn";
     try {
       return await this.#delivering(chat, message, itemId, turn, shown);
@@ -957,6 +969,7 @@ export class ChatService {
       try {
         if (asset !== null && asset.queued.length > 0) round = await this.#options.sendRound(asset.id);
         else if (asset === null && text.trim() === "") throw this.#closedModel(chat, message.asset);
+        else if (text.trim() === "") throw new ArcueError("invalid-input", EMPTY);
       } catch (error) {
         const why =
           error instanceof ArcueError && error.code === "not-found" ? this.#closedModel(chat, message.asset) : error;
@@ -1011,7 +1024,15 @@ export class ChatService {
       }
       if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) return "queue";
       if (thread.running) {
-        this.#enqueue(chat, { id: this.#id("queued"), text, input, asset: message.asset, ...carried }, true);
+        const queued: Queued = {
+          id: this.#id("queued"),
+          text,
+          input,
+          asset: message.asset,
+          ...carried,
+          sentAs: itemId,
+        };
+        this.#enqueue(chat, queued, true);
         return "queue";
       }
     }
@@ -1181,8 +1202,9 @@ export class ChatService {
 
   /** Puts a message the person stopped on its way at the front of the queue, which waits for them. */
   #hold(chat: Chat, message: Queued): "queue" {
-    const { itemId: _itemId, failed: _failed, ...held } = message;
-    chat.queue.unshift({ ...held, id: this.#id("queued") });
+    const { itemId, failed: _failed, ...held } = message;
+    const sentAs = held.sentAs ?? itemId;
+    chat.queue.unshift({ ...held, id: this.#id("queued"), ...(sentAs === undefined ? {} : { sentAs }) });
     this.#setState(chat, { paused: true });
     this.#save(chat);
     return "queue";
@@ -1199,6 +1221,8 @@ export class ChatService {
     if (!next) return;
     this.#setState(chat, {});
     this.#save(chat);
+    const asset = next.asset === null ? null : this.#options.asset(next.asset);
+    if (next.input === null && next.text.trim() === "" && asset?.queued.length === 0) return this.#next(chat);
     try {
       await this.#deliver(chat, next, "turn");
     } catch (error) {
@@ -1337,6 +1361,7 @@ export class ChatService {
             asset: steered?.asset ?? null,
             comments: steered?.comments ?? [],
             ...(steered?.round === undefined ? {} : { round: steered.round }),
+            ...(steered === undefined ? {} : { sentAs: steered.itemId }),
           });
         }
         chat.steering.clear();
@@ -1667,7 +1692,7 @@ export class ChatService {
     const waiting: Queued[] = inFlight
       ? [{ ...inFlight, failed: `Arcue closed while it sent this message to ${chat.provider.name}.` }, ...chat.queue]
       : chat.queue;
-    const queue = waiting.map(({ text, input, itemId, failed, asset, comments, round }) => ({
+    const queue = waiting.map(({ text, input, itemId, failed, asset, comments, round, sentAs }) => ({
       text,
       input,
       ...(itemId === undefined ? {} : { itemId }),
@@ -1675,6 +1700,7 @@ export class ChatService {
       asset,
       comments,
       ...(round === undefined ? {} : { round }),
+      ...(sentAs === undefined ? {} : { sentAs }),
     }));
     const items = chat.state.items.filter(
       (item) => !chat.logged.has(item.id) && !isUnsent(item) && item.id !== inFlight?.itemId && !isShownOnly(item),

@@ -171,3 +171,72 @@ describe("closing the model while a round saves", () => {
     });
   });
 });
+
+describe("the queue", () => {
+  it("never starts a turn for a queued message left with no text and no comments", async () => {
+    const finishes: (() => void)[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          finishes.push(() => turn.complete());
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("Also the tail", { when: "queue" });
+    await test.send("", { when: "queue" });
+    for (let index = 0; index < 6; index++) {
+      finishes.shift()?.();
+      await test.settle();
+      test.clock.advance(100);
+      await test.settle();
+    }
+    const firstTexts = test
+      .fake()
+      .keptCalls("turn/start")
+      .map((call) => (call.params as { input: { text?: string }[] }).input[0]?.text ?? null);
+    expect(firstTexts).toEqual(["Start", "Also the tail"]);
+    const state = await test.state();
+    expect({ queue: state.queue, users: userTexts(state.items) }).toEqual({
+      queue: [],
+      users: ["Start", "Also the tail"],
+    });
+  });
+
+  it("keeps a message with no text whose comments another chat sent first, with why, and sends no turn for it", async () => {
+    const opened = Promise.withResolvers<void>();
+    let held = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method, params) => {
+          if (method !== "thread/start" || params.ephemeral === true || held) return undefined;
+          held = true;
+          return opened.promise;
+        };
+      },
+    });
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("", { itemId: "arcue:user:only-comments" });
+    for (let attempt = 0; attempt < 50 && !held; attempt++) await test.settle();
+    expect(held).toBe(true);
+    const other = newChatId();
+    await test.send("Fix the thumb", { chatId: other });
+    await test.untilIdle(other);
+    opened.resolve();
+    const state = await test.untilIdle();
+    expect(state.items).toMatchObject([
+      { id: "arcue:user:only-comments", comments: [], failed: "Write a message or add comments to send." },
+    ]);
+    const otherState = await test.untilIdle(other);
+    expect(otherState.items[0]).toMatchObject({ text: "Fix the thumb", round: 1 });
+    const started = test
+      .fake()
+      .keptCalls("turn/start")
+      .map((call) => (call.params as { threadId: string }).threadId);
+    expect(started).toHaveLength(1);
+  });
+});
