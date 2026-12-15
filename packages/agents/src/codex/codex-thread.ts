@@ -104,7 +104,8 @@ export class CodexThread implements AgentThread {
   /** When the running turn started, on the host's clock. */
   #turnStartedAt: number | null = null;
   readonly #tools: ToolTitles;
-  #starting = false;
+  /** The start whose turn Codex has yet to confirm, so a late answer to an earlier start changes nothing. */
+  #starting: symbol | null = null;
   #stopWanted = false;
   /** The tag of the message whose start Codex answered too late, until a turn starts. */
   #late: string | null = null;
@@ -127,7 +128,7 @@ export class CodexThread implements AgentThread {
   }
 
   get running(): boolean {
-    return this.#starting || this.#turnId !== null;
+    return this.#starting !== null || this.#turnId !== null;
   }
 
   get closed(): boolean {
@@ -187,7 +188,8 @@ export class CodexThread implements AgentThread {
     if (this.running) throw new AgentProblemError(problem("other", "Codex is still working."));
     const blocked = this.#host.blocked();
     if (blocked) throw new AgentProblemError(blocked);
-    this.#starting = true;
+    const attempt = Symbol("start");
+    this.#starting = attempt;
     this.#stopWanted = false;
     this.#late = null;
     let turnId: string;
@@ -206,10 +208,13 @@ export class CodexThread implements AgentThread {
       );
       turnId = turnResult.parse(result).turn.id;
     } catch (error) {
-      if (this.#starting) this.#starting = false;
-      this.#stopWanted = false;
+      const current = this.#starting === attempt;
+      if (current) {
+        this.#starting = null;
+        this.#stopWanted = false;
+      }
       if (error instanceof RpcTimeoutError) {
-        this.#late = input.tag;
+        if (current) this.#late = input.tag;
         this.#host.unresponsive();
       }
       const reason = requestProblem(error);
@@ -218,7 +223,7 @@ export class CodexThread implements AgentThread {
       throw new AgentProblemError(reason);
     }
     if (this.#lostWhileStarting) throw new AgentProblemError(this.#lostWhileStarting);
-    if (this.#starting) this.#began(turnId);
+    if (this.#starting === attempt) this.#began(turnId);
   }
 
   async steer(input: AgentInput): Promise<boolean> {
@@ -243,7 +248,7 @@ export class CodexThread implements AgentThread {
   async interrupt(): Promise<void> {
     const turnId = this.#turnId;
     if (turnId === null) {
-      if (this.#starting) this.#stopWanted = true;
+      if (this.#starting !== null) this.#stopWanted = true;
       return;
     }
     if (this.#cancelInterruptTimer) return;
@@ -308,8 +313,8 @@ export class CodexThread implements AgentThread {
   lost(reason: AgentProblem): void {
     if (this.#closed) return;
     if (this.#turnId !== null) this.#ended("failed", reason);
-    if (this.#starting) {
-      this.#starting = false;
+    if (this.#starting !== null) {
+      this.#starting = null;
       this.#stopWanted = false;
       this.#lostWhileStarting = reason;
     }
@@ -555,10 +560,10 @@ export class CodexThread implements AgentThread {
    * message to a turn that still runs, even one Arcue stopped waiting for, so that turn counts again.
    */
   #began(turnId: string): void {
-    const late = this.#starting ? null : this.#late;
+    const late = this.#starting !== null ? null : this.#late;
     this.#late = null;
     this.#abandoned.delete(turnId);
-    this.#starting = false;
+    this.#starting = null;
     this.#turnId = turnId;
     this.#turnStartedAt = this.#host.clock.now();
     this.#emit(late === null ? { type: "turn-started" } : { type: "turn-started", late });
@@ -575,7 +580,7 @@ export class CodexThread implements AgentThread {
   ): void {
     const turnId = this.#turnId;
     const measured = this.#turnStartedAt === null ? null : this.#host.clock.now() - this.#turnStartedAt;
-    this.#starting = false;
+    this.#starting = null;
     this.#stopWanted = false;
     this.#turnId = null;
     this.#turnStartedAt = null;
