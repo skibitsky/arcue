@@ -1651,13 +1651,19 @@ export class AssetSession {
     }
   }
 
-  async #copyPrompt(): Promise<void> {
+  /**
+   * Saves the edit open in the box, or waits for the one on its way, so that a round sends the comment as edited.
+   * Resolves false when the edit was not saved.
+   */
+  async saveOpenEdit(): Promise<boolean> {
     const box = this.state.get().box;
-    if (box?.mode === "edit" && box.busy) {
-      if (!(await this.#sending)) return;
-    } else if (box?.mode === "edit" && this.hasUnsavedBox()) {
-      if (!(await this.submitBox())) return;
-    }
+    if (box?.mode !== "edit") return true;
+    if (box.busy) return (await this.#sending) === true;
+    return !this.hasUnsavedBox() || this.submitBox();
+  }
+
+  async #copyPrompt(): Promise<void> {
+    if (!(await this.saveOpenEdit())) return;
     const count = this.state.get().review?.queue.length ?? 0;
     const sender = this.#host.sendRound;
     if (count === 0) {
