@@ -92,11 +92,17 @@ describe("chats by id", () => {
     expect((await later.state()).title).toBe("Horns");
   });
 
-  it("deletes a chat, stopping its turn, and brings it back as it was", async () => {
+  it("deletes a chat, stopping its turn, or changes nothing when it can't, and brings it back as it was", async () => {
     const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
     await test.send("Start");
     await test.settle();
     expect((await test.state()).status).toBe("working");
+    test.platform.failSql = (sql) => sql.includes("SET deleted_at");
+    await expect(test.window.client.execute("chat.delete", { chatId: test.chatId })).rejects.toThrow();
+    test.platform.failSql = null;
+    await test.settle();
+    expect({ status: (await test.state()).status, removed: test.removed }).toEqual({ status: "working", removed: [] });
+    expect(test.fake().calls("turn/interrupt")).toHaveLength(0);
     await test.window.client.execute("chat.delete", { chatId: test.chatId });
     await test.settle();
     expect(test.removed).toEqual([test.chatId]);
@@ -253,7 +259,7 @@ describe("a chat on models in two folders", () => {
 
 describe("chats where the database takes no writes", () => {
   it("shows the chats a newer Arcue's database keeps, and changes none", async () => {
-    const test = await setupChat();
+    const test = await setupChat({ files: { "/work/game/Assets/Art/Rock.fbx": fakeAsset(heroSpec) } });
     await test.send("One");
     await test.untilIdle();
     await test.core.shutdown();
@@ -268,6 +274,12 @@ describe("chats where the database takes no writes", () => {
     expect(state.frozen).toContain("newer version of Arcue");
     await expect(later.send("Two")).rejects.toThrow("newer version of Arcue");
     await expect(later.send("New", { chatId: newChatId() })).rejects.toThrow("newer version of Arcue");
+    const { assetId: rock } = await later.window.client.execute("asset.open", {
+      path: "/work/game/Assets/Art/Rock.fbx",
+    });
+    await test.settle();
+    await expect(later.send("New", { chatId: newChatId(), assetId: rock })).rejects.toThrow("newer version of Arcue");
+    expect((await later.window.client.query("review.get", { assetId: rock })).asset.key).toBeUndefined();
     await expect(
       later.window.client.execute("chat.rename", { chatId: test.chatId, title: "Name" }),
     ).rejects.toMatchObject({ code: "conflict" });

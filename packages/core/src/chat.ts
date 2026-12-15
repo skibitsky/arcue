@@ -372,6 +372,7 @@ export class ChatService {
           answer("queue");
           return;
         }
+        this.#check(chat);
         const { key, asset } = await this.#options.open(assetId);
         if (text.trim() === "" && asset.queued.length === 0) throw new ArcueError("invalid-input", EMPTY);
         this.#check(chat);
@@ -489,12 +490,13 @@ export class ChatService {
   /** Takes the chat out of the list: a running turn stops and the agent's conversation closes. Restore brings it back. */
   delete(chatId: string): void {
     const store = this.#writableStore();
+    const removed = store.remove(chatId, this.#clock.now());
     const chat = this.#chats.get(chatId);
     if (chat) {
       chat.deleted = true;
       this.#release(chat, true);
     }
-    if (store.remove(chatId, this.#clock.now())) this.#options.removed(chatId);
+    if (removed) this.#options.removed(chatId);
   }
 
   restore(chatId: string): void {
