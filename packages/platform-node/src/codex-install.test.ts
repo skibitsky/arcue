@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentInstallError, MINIMUM_CODEX_VERSION } from "@arcue/agents";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Fetch, installCodex, installedCodex } from "./codex-install";
 import { CODEX_PLATFORMS, CODEX_RELEASE, type CodexRelease } from "./codex-release";
 import { tarGz } from "./test-archives";
@@ -202,6 +202,59 @@ describe("installCodex", () => {
     expect(progress).toEqual([null]);
   });
 
+  it("stops at once, without reaching the registry, when asked to before the download starts", async () => {
+    const folder = await tempFolder();
+    const archive = codexPackage();
+    const { fetch, calls } = serving(archive);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await expect(
+        installCodex({
+          folder,
+          fetch,
+          release: releaseOf(archive),
+          platform: "linux-x64",
+          signal: AbortSignal.abort(),
+        }),
+      ).rejects.toMatchObject({ reason: "network", message: "The download stopped." });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(calls).toEqual([]);
+    expect(await readdir(folder)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("replaces a copy whose program lost its permission to run", async () => {
+    const folder = await tempFolder();
+    const archive = codexPackage();
+    const binary = join(folder, "0.177.4-linux-x64", "bin", "codex");
+    await mkdir(join(binary, ".."), { recursive: true });
+    await writeFile(binary, "#!/bin/sh\necho codex\n", { mode: 0o644 });
+    const { fetch, calls } = serving(archive);
+    expect(await installCodex({ folder, fetch, release: releaseOf(archive), platform: "linux-x64" })).toBe(binary);
+    expect(calls).toHaveLength(1);
+    expect((await stat(binary)).mode & 0o111).not.toBe(0);
+    expect(await readdir(folder)).toEqual(["0.177.4-linux-x64"]);
+  });
+
+  it.runIf(process.platform === "linux" && process.arch === "x64")(
+    "replaces a copy whose program fails to start, and keeps one that starts",
+    async () => {
+      const folder = await tempFolder();
+      const archive = codexPackage();
+      const binary = join(folder, "0.177.4-linux-x64", "bin", "codex");
+      await mkdir(join(binary, ".."), { recursive: true });
+      await writeFile(binary, "\x7fELF, cut short", { mode: 0o755 });
+      const { fetch, calls } = serving(archive);
+      const release = releaseOf(archive);
+      expect(await installCodex({ folder, fetch, release, platform: "linux-x64" })).toBe(binary);
+      expect(await readFile(binary, "utf8")).toBe("#!/bin/sh\necho codex\n");
+      expect(await installCodex({ folder, fetch, release, platform: "linux-x64" })).toBe(binary);
+      expect(calls).toHaveLength(1);
+    },
+  );
+
   it("lets two downloads at once both finish with one copy", async () => {
     const folder = await tempFolder();
     const archive = codexPackage();
@@ -226,9 +279,13 @@ describe("installedCodex", () => {
     const folder = await tempFolder();
     for (const name of ["0.9.0-linux-x64", "0.177.4-linux-x64", "0.180.1-linux-x64", "0.190.0-darwin-arm64"]) {
       await mkdir(join(folder, name, "bin"), { recursive: true });
-      await writeFile(join(folder, name, "bin", "codex"), "");
+      await writeFile(join(folder, name, "bin", "codex"), "", { mode: 0o755 });
     }
     await mkdir(join(folder, "0.200.0-linux-x64"));
+    if (process.platform !== "win32") {
+      await mkdir(join(folder, "0.210.0-linux-x64", "bin"), { recursive: true });
+      await writeFile(join(folder, "0.210.0-linux-x64", "bin", "codex"), "", { mode: 0o644 });
+    }
     await mkdir(join(folder, ".download-abc"));
     expect(await installedCodex(folder, "linux-x64", "0.177.4")).toEqual(
       ["0.177.4", "0.180.1", "0.9.0"].map((version) => join(folder, `${version}-linux-x64`, "bin", "codex")),

@@ -270,17 +270,25 @@ export class ArcueCore {
       },
       asset: (assetId) => {
         const asset = this.#asset(assetId);
-        const review = asset.session.review;
         return {
           path: asset.path,
           name: asset.name,
           location: asset.session.location,
-          queued: review.queue,
-          commentText: (commentId) => review.comments.find((comment) => comment.id === commentId)?.text ?? null,
+          get queued() {
+            return asset.session.review.queue;
+          },
+          commentText: (commentId) =>
+            asset.session.review.comments.find((comment) => comment.id === commentId)?.text ?? null,
           holdVersion: () => asset.holdVersion(),
-          rounds: new Map(review.rounds.map((round) => [round.number, round.comments])),
-          summary: asset.scene ? describeModel(asset.scene) : null,
-          view: describeView(asset.scene, asset.viewState),
+          get rounds() {
+            return new Map(asset.session.review.rounds.map((round) => [round.number, round.comments]));
+          },
+          get summary() {
+            return asset.scene ? describeModel(asset.scene) : null;
+          },
+          get view() {
+            return describeView(asset.scene, asset.viewState);
+          },
         };
       },
       sendRound: (assetId) => {
@@ -1037,6 +1045,7 @@ export class ArcueCore {
    * review that opening the asset wrote while that holds nothing but versions. The earlier model must be gone under
    * every path its review folder stands for, and its review folder inside the asset's reviews root. The checks and
    * the move run with the opens, so no tab opens that review meanwhile, and the asset reloads to re-anchor the comments.
+   * The asset's chat reads the chat that came with the review.
    */
   #relinkReview(assetId: string, given: string): Promise<void> {
     const asset = this.#asset(assetId);
@@ -1077,6 +1086,7 @@ export class ArcueCore {
       });
       asset.candidates = [];
       asset.earlier = [];
+      this.#chats.reload(asset.id);
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic: false });
       await this.#load(asset, true).catch(() => undefined);
     });

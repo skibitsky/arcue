@@ -1,5 +1,7 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, type FileHandle, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { AgentInstallError } from "@arcue/agents";
 import {
@@ -19,6 +21,8 @@ const STALL_MS = 60_000;
 const PROGRESS_MS = 200;
 /** Downloads left by an Arcue that stopped midway are removed once this old. */
 const STALE_DOWNLOAD_MS = 24 * 60 * 60_000;
+/** How long a copy Arcue checks may take to say its version; one still running then counts as one that runs. */
+const RUN_CHECK_MS = 10_000;
 
 const TRIPLES: Record<CodexPlatform, string> = {
   "darwin-arm64": "aarch64-apple-darwin",
@@ -72,13 +76,7 @@ export async function installedCodex(
   const found: string[] = [];
   for (const version of versions) {
     const binary = join(folder, `${version}${suffix}`, "bin", binaryName(target));
-    if (
-      await stat(binary).then(
-        (info) => info.isFile(),
-        () => false,
-      )
-    )
-      found.push(binary);
+    if (await isProgram(binary)) found.push(binary);
   }
   return found;
 }
@@ -86,7 +84,8 @@ export async function installedCodex(
 /**
  * Downloads the pinned Codex for this computer from the npm registry, checks it against the integrity the registry
  * signed, and unpacks it into its own folder, which appears whole or not at all. Resolves with the program's path.
- * Two Arcue processes that download at once both finish: the second keeps the first one's copy.
+ * Two Arcue processes that download at once both finish: the second keeps the first one's copy. A copy already there
+ * stays unless its program can't run, as when it lost its permission to, which a new copy replaces.
  */
 export async function installCodex(options: CodexInstallOptions): Promise<string> {
   const release = options.release ?? CODEX_RELEASE;
@@ -96,13 +95,8 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
   const fetcher: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
   const final = join(options.folder, `${release.version}-${platform}`);
   const binary = join(final, "bin", binaryName(platform));
-  if (
-    await stat(binary).then(
-      (info) => info.isFile(),
-      () => false,
-    )
-  )
-    return binary;
+  const there = await isProgram(binary);
+  if (there && (platform !== codexPlatform() || (await runs(binary)))) return binary;
   const work = join(options.folder, `.download-${randomBytes(6).toString("hex")}`);
   try {
     await mkdir(options.folder, { recursive: true });
@@ -124,7 +118,7 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
     }
     const vendor = join(unpacked, "vendor", TRIPLES[platform]);
     await checkLayout(vendor, release.version, platform);
-    await moveAside(final, binary, work);
+    await moveAside(final, binary, work, there);
     await place(vendor, final, binary);
     return binary;
   } catch (error) {
@@ -142,13 +136,16 @@ async function download(
   file: string,
   options: CodexInstallOptions,
 ): Promise<void> {
+  if (options.signal?.aborted) throw new AgentInstallError("network", "The download stopped.");
   const stall = new AbortController();
   const stop = () => stall.abort();
   const stallMs = options.stallMs ?? STALL_MS;
   options.signal?.addEventListener("abort", stop, { once: true });
   let timer = setTimeout(stop, stallMs);
-  const handle = await open(file, "w");
+  let handle: FileHandle | null = null;
   try {
+    handle = await open(file, "w");
+    const output = handle;
     let response: Response;
     try {
       response = await fetcher(pinned.url, { signal: stall.signal });
@@ -175,7 +172,7 @@ async function download(
         hash.update(bytes);
         let offset = 0;
         while (offset < bytes.length) {
-          const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset);
+          const { bytesWritten } = await output.write(bytes, offset, bytes.length - offset);
           offset += bytesWritten;
         }
         const now = Date.now();
@@ -199,7 +196,7 @@ async function download(
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", stop);
-    await handle.close();
+    await handle?.close();
   }
 }
 
@@ -226,13 +223,16 @@ async function checkLayout(vendor: string, version: string, platform: CodexPlatf
 const PLACE_ATTEMPTS = 6;
 const BUSY = new Set(["EPERM", "EBUSY", "EACCES"]);
 
-/** Moves a version's folder that lost its program, as to antivirus quarantine, out of the way of a new copy. */
-async function moveAside(final: string, binary: string, work: string): Promise<void> {
+/**
+ * Moves a version's folder out of the way of a new copy when its program can't run: `broken` when it was there and
+ * failed, else when it went missing, as to antivirus quarantine. A copy another Arcue placed meanwhile stays.
+ */
+async function moveAside(final: string, binary: string, work: string, broken: boolean): Promise<void> {
   const folder = await stat(final).then(
     () => true,
     () => false,
   );
-  if (!folder || (await isFile(binary))) return;
+  if (!folder || (!broken && (await isProgram(binary)))) return;
   await rename(final, join(work, "broken"));
 }
 
@@ -243,7 +243,7 @@ async function place(vendor: string, final: string, binary: string): Promise<voi
       await rename(vendor, final);
       return;
     } catch (error) {
-      if (await isFile(binary)) return;
+      if (await isProgram(binary)) return;
       const code = (error as NodeJS.ErrnoException).code ?? "";
       if (attempt >= PLACE_ATTEMPTS || !BUSY.has(code)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
@@ -251,11 +251,46 @@ async function place(vendor: string, final: string, binary: string): Promise<voi
   }
 }
 
-function isFile(path: string): Promise<boolean> {
-  return stat(path).then(
+/** Whether a file is there that may run: on Windows any file, elsewhere one with permission to run. */
+async function isProgram(path: string): Promise<boolean> {
+  const file = await stat(path).then(
     (info) => info.isFile(),
     () => false,
   );
+  if (!file || process.platform === "win32") return file;
+  return access(path, fsConstants.X_OK).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * Whether a program runs: it starts, and says its version without failing, or still runs after `RUN_CHECK_MS`, as a
+ * first start the system checks can take long.
+ */
+function runs(binary: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(binary, ["--version"], { stdio: "ignore", windowsHide: true });
+    } catch {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      resolve(true);
+      child.kill();
+    }, RUN_CHECK_MS);
+    timer.unref();
+    child.once("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
 }
 
 /** A plain reason for a failure of the disk rather than the network, such as a full disk, or null. */

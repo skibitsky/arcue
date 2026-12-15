@@ -334,9 +334,9 @@ describe("chat", () => {
     };
     expect(start.clientUserMessageId).toBe("arcue:round-1");
     expect(start.input[0]).toEqual({ type: "text", text: "Fix these two", text_elements: [] });
-    expect(start.input[1]?.text).toBe(
-      `<arcue-review>\n${await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`)}\n</arcue-review>`,
-    );
+    const prompt = await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`);
+    expect(start.input[1]?.text).toMatch(/^<arcue-review>\nThe model, as its file describes it:\nThe model has 1 mesh/);
+    expect(start.input[1]?.text?.endsWith(`\n\n${prompt}\n</arcue-review>`)).toBe(true);
     expect(start.input.slice(2)).toEqual([{ type: "localImage", path: `${HERO_REVIEW}/rounds/round-1/${pinned}.png` }]);
 
     expect(state.items).toEqual([
@@ -439,7 +439,7 @@ describe("chat", () => {
     expect(asked[1]).toContain("Their message: Shorter horns");
   });
 
-  it("tells Codex about the model, and what the person looks at when a message carries no comments", async () => {
+  it("tells Codex about the model with the first message, and what the person looks at when a message carries no comments", async () => {
     const test = await setup();
     const { assetId } = test;
     await test.settle();
@@ -457,14 +457,21 @@ describe("chat", () => {
     });
     await test.window.client.execute("chat.send", { assetId, text: "What is this?" });
     await untilIdle(test);
+    await test.window.client.execute("chat.send", { assetId, text: "And now?" });
+    await untilIdle(test);
     const thread = test.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(thread).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "auto_review" });
-    expect(thread.developerInstructions).toContain("The model has 1 mesh");
+    expect(thread.developerInstructions).toContain('They are looking at "Hero.fbx" (/work/game/Assets/Art/Hero.fbx).');
+    expect(thread.developerInstructions).not.toContain("The model has");
     expect(thread.developerInstructions).toContain("Never wait or sleep for their answer.");
-    const start = test.fake().keptCalls("turn/start")[0]?.params as { input: { type: string; text?: string }[] };
-    expect(start.input[1]?.text).toBe(
-      "<arcue-review>\nThe person is looking at the rest pose, from the left side, in wireframe.\n</arcue-review>",
-    );
+    const contexts = test
+      .fake()
+      .keptCalls("turn/start")
+      .map((call) => (call.params as { input: { type: string; text?: string }[] }).input[1]?.text);
+    const view = "The person is looking at the rest pose, from the left side, in wireframe.";
+    expect(contexts[0]).toMatch(/^<arcue-review>\nThe model, as its file describes it:\nThe model has 1 mesh, /);
+    expect(contexts[0]?.endsWith(`\n\n${view}\n</arcue-review>`)).toBe(true);
+    expect(contexts[1]).toBe(`<arcue-review>\n${view}\n</arcue-review>`);
   });
 
   it("gives Codex Arcue's own tools where the host has them, and says what they are for", async () => {
@@ -564,6 +571,7 @@ describe("chat", () => {
     test.window.client.subscribe("chat.changed", (event: EventPayload<"chat.changed">) => events.push(event));
     await test.window.client.execute("chat.send", { assetId: test.assetId, text: "go" });
     await test.settle();
+    await test.settle();
     const read = await test.state();
     expect(read.items.at(-1)).toEqual({ kind: "agent", id: "turn-2/m", text: "first " });
     more();
@@ -639,6 +647,26 @@ describe("chat", () => {
     expect(state.queue).toEqual([]);
     expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
     expect(state.status).toBe("working");
+  });
+
+  it("queues a message once however often the window sends it with the same item id", async () => {
+    const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    const { assetId } = test;
+    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.settle();
+    const later = { assetId, text: "Later", when: "queue" as const, itemId: "arcue:user:later" };
+    expect(await test.window.client.execute("chat.send", later)).toEqual({ delivered: "queue" });
+    expect(await test.window.client.execute("chat.send", later)).toEqual({ delivered: "queue" });
+    expect((await test.state()).queue.map((entry) => entry.text)).toEqual(["Later"]);
+    await test.window.client.execute("chat.stop", { assetId });
+    await untilIdle(test);
+    await test.window.client.execute("chat.resume", { assetId });
+    await test.settle();
+    expect((await test.state()).items.filter((item) => item.kind === "user").map((item) => item.id)).toContain(
+      "arcue:user:later",
+    );
+    expect(await test.window.client.execute("chat.send", later)).toEqual({ delivered: "turn" });
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
   });
 
   it("holds the queue after a stop until the person resumes it", async () => {
@@ -967,7 +995,7 @@ describe("chat", () => {
       test
         .fake()
         .keptCalls("turn/start")
-        .map((call) => (call.params as { input: { text: string }[] }).input.at(-1)?.text);
+        .map((call) => (call.params as { input: { text: string }[] }).input[0]?.text);
     expect(texts()).toEqual(["Taller", "Wider"]);
     const state = await test.state();
     expect(state.items.filter((item) => item.kind === "user")).toMatchObject([
@@ -1117,6 +1145,65 @@ describe("chat", () => {
       "newer version of Arcue",
     );
     expect(await test.platform.readText(`${HERO_REVIEW}/chat.json`)).toBe(newer);
+  });
+
+  it("refuses a new chat over a chat a newer Arcue saved", async () => {
+    const test = await setup();
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    const newer = JSON.stringify({ format: 2, provider: "codex", threadId: "thread-7", queue: [], items: [] });
+    await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, newer);
+    await test.platform.writeFile(`${HERO_REVIEW}/chat/000000.jsonl`, '{"items":[]}\n');
+    const reopened = await openAsset(test);
+    await untilIdleOf(test, reopened);
+    await expect(test.window.client.execute("chat.clear", { assetId: reopened })).rejects.toThrow(
+      "newer version of Arcue",
+    );
+    await test.settle();
+    expect(await test.platform.readText(`${HERO_REVIEW}/chat.json`)).toBe(newer);
+    expect(await test.platform.readText(`${HERO_REVIEW}/chat/000000.jsonl`)).toBe('{"items":[]}\n');
+    expect((await test.window.client.query("chat.get", { assetId: reopened })).frozen).toContain("newer version");
+  });
+
+  it("reads the chat that came with an earlier path's review once review.relink brought it in, and goes on with it", async () => {
+    const test = await setup();
+    const { assetId } = test;
+    await test.core.client.execute("comment.create", pinComment(assetId, "The thumb bends outward."));
+    await test.window.client.execute("chat.send", { assetId, text: "One" });
+    await untilIdle(test);
+    await test.window.client.execute("asset.close", { assetId });
+    await test.settle();
+    await test.platform.remove(HERO);
+    const striker = "/work/game/Assets/Art/Striker.fbx";
+    await test.platform.writeFile(
+      striker,
+      fakeAsset({ ...heroSpec, clips: [{ name: "Armature|Charge", frames: 61 }] }),
+    );
+    const other = await openAsset(test, striker);
+    const before = await untilIdleOf(test, other);
+    const changes: ChatChange[] = [];
+    const versions: number[] = [];
+    test.window.client.subscribe("chat.changed", (event: EventPayload<"chat.changed">) => {
+      if (event.assetId !== other) return;
+      changes.push(...event.changes);
+      versions.push(event.version);
+    });
+    await test.window.client.execute("review.relink", { assetId: other, from: HERO });
+    const relinked = await untilIdleOf(test, other);
+    expect(relinked.items.map((item) => (item.kind === "user" ? item.text : item.kind))).toEqual([
+      "One",
+      "agent",
+      "turn",
+    ]);
+    expect(changes.filter((change) => change.type === "reset").at(-1)).toMatchObject({ state: { loading: false } });
+    expect(versions).toEqual(versions.map((_, index) => before.version + index + 1));
+    await test.window.client.execute("chat.send", { assetId: other, text: "Two" });
+    const state = await untilIdleOf(test, other);
+    expect(state.frozen).toBeNull();
+    await test.settle();
+    const saved = JSON.parse(
+      await test.platform.readText("/work/game/.arcue/reviews/Assets/Art/Striker.fbx/chat.json"),
+    );
+    expect(saved.threadId).toBe("thread-1");
   });
 
   it("opens a long chat with its latest turns, and reads the earlier ones a file at a time", async () => {
