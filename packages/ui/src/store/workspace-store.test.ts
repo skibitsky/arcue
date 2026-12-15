@@ -784,7 +784,7 @@ function chatSeed(n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSee
     id: `chat_${String(n).padStart(26, "0")}`,
     title: `Chat ${n}`,
     preview: `Message ${n}`,
-    models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+    models: [{ asset: "asset_stone", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
     updatedAt: NOW.getTime() - n * 60_000,
     ...overrides,
   };
@@ -873,8 +873,8 @@ describe("the window's chat", () => {
         chatSeed(1),
         chatSeed(2, {
           models: [
-            { name: "Beetle.fbx", path: BEETLE_PATH },
-            { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
+            { asset: "asset_beetle", name: "Beetle.fbx", path: BEETLE_PATH },
+            { asset: "asset_stone", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
           ],
         }),
       ],
@@ -898,7 +898,7 @@ describe("the window's chat", () => {
   it("opens a chat quietly when its model's file is gone", async () => {
     const { store, client } = await openStone({
       agents: [CODEX],
-      chats: [chatSeed(1, { models: [{ name: "Gone.fbx", path: "/gone/Gone.fbx" }] })],
+      chats: [chatSeed(1, { models: [{ asset: "asset_gone", name: "Gone.fbx", path: "/gone/Gone.fbx" }] })],
       missing: (path) => path === "/gone/Gone.fbx",
     });
     await flush();

@@ -1228,7 +1228,7 @@ describe("Workspace", () => {
           id: RESTORED_CHAT,
           title: "Longer arms",
           preview: "Make the arms longer",
-          models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+          models: [{ asset: "asset_stone", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
           updatedAt: NOW.getTime(),
           status: "working",
         },
@@ -2006,8 +2006,8 @@ describe("the tab menu", () => {
 
 describe("the chat list", () => {
   const GONE_PATH = "/work/gone/Beetle.fbx";
-  const STONE = { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
-  const GONE = { name: "Beetle.fbx", path: GONE_PATH };
+  const STONE = { asset: "asset_stone", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
+  const GONE = { asset: "asset_gone", name: "Beetle.fbx", path: GONE_PATH };
 
   function seed(n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed {
     return {

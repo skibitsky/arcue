@@ -42,7 +42,7 @@ describe("chats by id", () => {
         provider: "codex",
         status: "idle",
         unread: true,
-        models: [{ name: "Hero.fbx", path: HERO }],
+        models: [{ asset: await test.core.assetKey(test.assetId), name: "Hero.fbx", path: HERO }],
         updatedAt: expect.any(Number),
       },
     ]);
@@ -308,7 +308,7 @@ describe("a model's key handed over", () => {
         },
       ].sort((a, b) => a.chat_id.localeCompare(b.chat_id)),
     );
-    const striker = { name: "Striker.fbx", path: STRIKER };
+    const striker = { asset: original, name: "Striker.fbx", path: STRIKER };
     expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
       [both, [striker]],
       [test.chatId, [striker]],

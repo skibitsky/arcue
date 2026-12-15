@@ -401,7 +401,7 @@ export class ChatStore {
     const models = new Map<string, ChatModel[]>();
     if (ids.length > 0) {
       const found = this.#db.all(
-        `SELECT chat_model.chat_id, asset.path FROM chat_model JOIN asset ON asset.id = chat_model.asset_id
+        `SELECT chat_model.chat_id, chat_model.asset_id, asset.path FROM chat_model JOIN asset ON asset.id = chat_model.asset_id
          WHERE chat_model.chat_id IN (${marks(ids.length)})
          ORDER BY chat_model.chat_id, chat_model.last_at DESC, chat_model.first_at DESC`,
         ids,
@@ -411,7 +411,7 @@ export class ChatStore {
         models.set(text(row.chat_id), list);
         const path = text(row.path);
         if (list.length < LISTED_MODELS && !list.some((model) => model.path === path)) {
-          list.push({ name: basename(path), path });
+          list.push({ asset: text(row.asset_id), name: basename(path), path });
         }
       }
     }

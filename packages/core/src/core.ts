@@ -650,9 +650,10 @@ export class ArcueCore {
       registry.handleQuery("chat.get", (args) => this.#chats.get(args.chatId)),
       registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.chatId, args.before)),
       registry.handleQuery("chat.list", (args) => this.#chats.list(args)),
-      registry.handleCommand("chat.send", (args) =>
-        this.#chats.send(args.chatId, args.assetId, args.text, args.when, args.itemId),
-      ),
+      registry.handleCommand("chat.send", (args) => {
+        if (args.assetId === null) throw new ArcueError("invalid-input", "Open a model to chat about it.");
+        return this.#chats.send(args.chatId, args.assetId, args.text, args.when, args.itemId);
+      }),
       registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.chatId)),
       registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.chatId, args.itemId)),
       registry.handleCommand("chat.unqueue", (args) => ({ queued: this.#chats.unqueue(args.chatId, args.id) })),

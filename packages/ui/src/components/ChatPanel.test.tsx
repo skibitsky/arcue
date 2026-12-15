@@ -271,7 +271,7 @@ describe("ChatPanel", () => {
           id: earlier,
           title: "Longer arms",
           preview: "Make the arms longer",
-          models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+          models: [{ asset: "asset_stone", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
           updatedAt: NOW.getTime(),
         },
       ],
