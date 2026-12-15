@@ -1195,11 +1195,8 @@ export class ChatService {
 
   /**
    * The chat's conversation with the agent, opened again when the agent let go of it, in the folder of the message's
-   * model. Says so when the agent no longer had the earlier conversation, and when it may only read.
-   */
-  /**
-   * The chat's conversation with the agent, opened in the folder of the message's model. A message on a model in another
-   * folder opens the conversation again there, unless a turn runs.
+   * model: a message on a model in another folder opens it again there, unless a turn runs. Says so when the agent no
+   * longer had the earlier conversation, and when it may only read.
    */
   async #open(chat: Chat, key: string | null): Promise<AgentThread> {
     const context = this.#context(chat, key);
