@@ -1,6 +1,7 @@
 import { AgentStartError, CodexProvider, type ToolServer } from "@arcue/agents";
 import { FakeCodex, FakeRpcError } from "@arcue/agents/testing";
 import type { ChatChange, ChatItem, ChatState, EventPayload } from "@arcue/protocol";
+import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import type { MemoryPlatform } from "./memory-platform";
 import { HELD_VERSIONS } from "./open-asset";
@@ -792,6 +793,7 @@ describe("chat", () => {
     await test.settle();
     const loaded = await test.window.client.query("chat.get", { assetId: reopened });
     expect(loaded.loading).toBe(false);
+    await test.settle();
     expect(loaded.items).toEqual([
       { kind: "user", id: "turn-2/turn-2-user", text: "Fix it", comments: [commentId], round: 1, delivery: "turn" },
       { kind: "agent", id: "turn-2/turn-2-reply", text: "Hello there" },
@@ -1018,7 +1020,7 @@ describe("chat", () => {
     });
     const { assetId } = test;
     await test.window.client.execute("chat.send", { assetId, text: "Hello", itemId: "arcue:user:hello" });
-    await test.settle();
+    await untilIdleOf(test, assetId);
     expect((await test.state()).items.at(-1)).toMatchObject({ id: "arcue:user:hello", failed: expect.any(String) });
     await test.window.client.execute("asset.close", { assetId });
     const reopened = await openAsset(test);
@@ -1150,7 +1152,7 @@ describe("chat", () => {
   it("refuses a new chat over a chat a newer Arcue saved", async () => {
     const test = await setup();
     await test.window.client.execute("asset.close", { assetId: test.assetId });
-    const newer = JSON.stringify({ format: 2, provider: "codex", threadId: "thread-7", queue: [], items: [] });
+    const newer = JSON.stringify({ format: CHAT_FORMAT + 1, provider: "codex", threadId: "thread-7", queue: [], items: [] });
     await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, newer);
     await test.platform.writeFile(`${HERO_REVIEW}/chat/000000.jsonl`, '{"items":[]}\n');
     const reopened = await openAsset(test);
