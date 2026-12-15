@@ -81,5 +81,6 @@ describe("chat context", () => {
       "The person is looking at the rest pose, from the front, slightly above, in clay with the skeleton shown.",
     );
     expect(describeView(scene, null)).toBeNull();
+    expect(describeView(scene, view({ unseen: true }))).toBeNull();
   });
 });
