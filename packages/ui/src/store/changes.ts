@@ -62,6 +62,7 @@ export class ChangeList {
   reload(): Promise<void> {
     const { loaded, entries } = this.state.get();
     this.#generation++;
+    this.#arrived = [];
     this.#clearRetry();
     const depth = loaded ? entries.length : 0;
     return this.#run((generation) => this.#readNewest(depth, generation));

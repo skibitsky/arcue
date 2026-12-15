@@ -62,7 +62,7 @@ import {
 import type { AssetFiles, FileStats, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
 import { withCopies } from "./copies-platform";
-import { readableImageExtensions } from "./file-search";
+import { isReadableImage, readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
 import { applySnapshot, editBetween, withDismissedWarnings } from "./history";
@@ -232,12 +232,22 @@ function ownEdit(asset: OpenAsset, files: AssetFiles): KnownCause | null {
   return { kind: "arcue" };
 }
 
-/** When the newest of the files a version was read from was written, or null when none was there to tell. */
-function lastWritten(files: AssetFiles): number | null {
-  let newest: number | null = null;
-  for (const stat of files.stats.values())
-    if (stat && (newest === null || stat.modifiedMs > newest)) newest = stat.modifiedMs;
-  return newest;
+/**
+ * When the newest of the files a version was built from was written, its textures and the files its importers read
+ * included, or null when none was there to tell.
+ */
+async function lastWritten(
+  platform: Platform,
+  files: AssetFiles,
+  sources: readonly VersionSource[],
+): Promise<number | null> {
+  const times = [...files.stats.values()].flatMap((stat) => (stat ? [stat.modifiedMs] : []));
+  for (const source of sources) {
+    if (files.stats.has(source.path)) continue;
+    const stat = await platform.stat(source.path).catch(() => null);
+    if (stat?.kind === "file") times.push(stat.modifiedMs);
+  }
+  return times.length === 0 ? null : Math.max(...times);
 }
 
 function keepLimits(settings: Settings): { versions: number; bytes: number } {
@@ -723,15 +733,10 @@ export class ArcueCore {
       copies.set(normalizePath(path), copy);
     }
     const composition = normalizePath(asset.compositionPath);
-    const current = normalizePath(asset.path);
     const platform = withCopies(
       this.#platform,
       copies,
-      (path) =>
-        path === composition ||
-        path === current ||
-        (dirname(path) === folder &&
-          (isConventionAnimation(model, basename(path)) || isConventionAnimation(current, basename(path)))),
+      (path) => path === composition || hasExtension(path, MODEL_EXTENSIONS) || isReadableImage(basename(path)),
     );
     const inexact = new ArcueError(
       "not-found",
@@ -831,12 +836,13 @@ export class ArcueCore {
     const sources = new Map<string, VersionSource>();
     const folder = dirname(asset.path);
     const add = (label: string, path: string, hash: string | null | undefined) => {
-      if (hash && !sources.has(path)) sources.set(path, { label, path, hash });
+      if (hash === undefined) return;
+      const known = sources.get(path);
+      if (!known || (known.hash === null && hash !== null)) sources.set(path, { label, path, hash });
     };
     add(files.model.label, files.model.path, files.model.hash);
     if (files.composition) add(COMPOSITION_FILE_NAME, files.composition.file.path, files.composition.file.id);
-    for (const member of files.members.values())
-      add(member.label, member.path, member.bytes === null ? null : member.hash);
+    for (const member of files.members.values()) add(member.label, member.path, member.hash);
     for (const texture of files.textures) add(texture.label, texture.path, texture.hash);
     for (const file of [files.model, ...files.members.values()]) {
       const parsed = asset.imported.get(file.path);
@@ -1825,7 +1831,7 @@ export class ArcueCore {
       throw error;
     }
     asset.missing = false;
-    const cause = ownEdit(asset, files) ?? asset.turnAt(lastWritten(files) ?? loadStarted);
+    const own = ownEdit(asset, files);
     const named = files.siblings.filter((name) => hasExtension(name, [extensionOf(asset.name)]));
     asset.siblings = named.length <= MAX_RENAME_CANDIDATES ? new Set(named) : null;
     this.#watchComposition(asset, [...files.watch, ...asset.compositionWatchers.keys()]);
@@ -1856,6 +1862,7 @@ export class ArcueCore {
       meshes = meshesOf(scene).map((entry) => ({ mesh: entry.path, topology: entry.mesh.topology }));
       recording = true;
       const sources = this.#versionSources(asset, files);
+      const cause = own ?? asset.turnAt((await lastWritten(this.#platform, files, sources)) ?? loadStarted);
       const outcome = await asset.session.run(async (review) => {
         if (!(await sameStats(this.#platform, files.stats))) return { next: null, result: "superseded" as const };
         const record: AssetVersion = {
