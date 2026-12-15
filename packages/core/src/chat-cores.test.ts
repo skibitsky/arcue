@@ -211,6 +211,57 @@ describe("a chat in two cores", () => {
     expect(sent.input[1]?.text).toContain("It had said:\nHalf of it");
   });
 
+  it("lets two cores that showed a dead core's turn both go on with it once it stopped", async () => {
+    let started = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (script) => {
+          if (started) return script.complete();
+          started = true;
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+          script.delta(`${script.turnId}-reply`, "Half of it");
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    test.clock.advance(3_000);
+    await test.settle();
+    const second = await secondChatCore(test);
+    const third = await secondChatCore(test);
+    const frozen: (string | null)[] = [];
+    for (const core of [second, third]) {
+      expect(await core.state()).toMatchObject({ status: "working", frozen: BUSY });
+      core.window.client.subscribe("chat.changed", ({ changes }) => {
+        for (const change of changes) if (change.type === "reset") frozen.push(change.state.frozen);
+      });
+    }
+    test.cores.splice(test.cores.indexOf(test.core), 1);
+    test.platform.failSql = () => true;
+    test.core.dispose();
+    test.platform.failSql = null;
+
+    test.clock.advance(DRIVER_STALE_MS);
+    await test.settle();
+    expect(frozen).toEqual([null, null]);
+    await expect(third.send("Go on")).resolves.toEqual({ delivered: "turn" });
+    await third.untilIdle();
+    test.clock.advance(1_000);
+    await test.settle();
+    for (const core of [second, third]) {
+      const state = await core.state();
+      expect(state).toMatchObject({ status: "idle", frozen: null });
+      expect(state.items.map((item) => (item.kind === "notice" ? item.text : item.kind))).toEqual([
+        "user",
+        "agent",
+        "Stopped before it finished.",
+        "user",
+        "turn",
+      ]);
+    }
+    expect(userTexts(blockItems(test.sql(), test.chatId))).toEqual(["Start", "Go on"]);
+  });
+
   it("keeps saying it drives a long turn, so the other core never takes it for dead", async () => {
     const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
     await test.send("Start");

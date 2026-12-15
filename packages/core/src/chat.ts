@@ -760,8 +760,9 @@ export class ChatService {
 
   /**
    * Reads a chat from its row and latest blocks, which shows at once without the agent, with the waiting messages held
-   * until the person sends them. A turn whose core is gone ends there, cut off, and becomes a block. One that another
-   * core drives shows as that core last wrote it, without taking messages.
+   * until the person sends them. A turn whose core is gone ends there, cut off, and becomes a block, written at once, or
+   * read again when another core wrote it first. One that another core drives shows as that core last wrote it, without
+   * taking messages.
    */
   #load(chatId: string, record: ChatRecord | null): Chat {
     const store = this.#available();
@@ -830,7 +831,7 @@ export class ChatService {
         chat.listChanged = true;
       }
       chat.dirty = true;
-      this.#save(chat);
+      if (this.#put(chat) === null) return this.#load(chatId, store.record(chatId));
     }
     return chat;
   }
@@ -1719,6 +1720,13 @@ export class ChatService {
    * before its first message. With `ending`, the core lets go of the chat: a turn it ran shows as cut off.
    */
   #write(chat: Chat, ending = false): boolean {
+    const written = this.#put(chat, ending);
+    if (written === null) this.#conflict(chat);
+    return written === true;
+  }
+
+  /** Writes the chat as `#write` does, and gives null instead of stopping when another core wrote it first. */
+  #put(chat: Chat, ending = false): boolean | null {
     const store = this.#store;
     if (store === null || chat.following || chat.frozen !== null) return false;
     if (!chat.stored && chat.state.items.length === 0 && chat.queue.length === 0 && chat.inFlight === null) return true;
@@ -1749,10 +1757,7 @@ export class ChatService {
       this.#writeFailed(chat, error);
       return false;
     }
-    if (revision === null) {
-      this.#conflict(chat);
-      return false;
-    }
+    if (revision === null) return null;
     chat.revision = revision;
     chat.stored = true;
     chat.dirty = false;
