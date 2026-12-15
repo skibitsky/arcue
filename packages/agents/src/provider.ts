@@ -204,12 +204,21 @@ const QUICK_MODEL = /\b(luna|mini|nano|haiku|flash|lite)\b/i;
 
 /**
  * The model and effort for a small background ask, such as naming a chat: the agent's quickest model with low effort,
- * else its default model with low effort, as far as the agent offers them. Empty leaves both to the agent.
+ * else its default model with low effort, as far as the agent offers them. Empty leaves both to the agent. With
+ * `images`, only a model that may look at images, and null when the agent offers none.
  */
-export function quickChoice(status: AgentStatus): { model?: string; effort?: string } {
+export function quickChoice(status: AgentStatus): { model?: string; effort?: string };
+export function quickChoice(status: AgentStatus, needs: { images: true }): { model?: string; effort?: string } | null;
+export function quickChoice(
+  status: AgentStatus,
+  needs: { images?: boolean } = {},
+): { model?: string; effort?: string } | null {
+  const models = needs.images ? status.models.filter((candidate) => candidate.images !== false) : status.models;
+  if (models.length === 0 && status.models.length > 0) return null;
   const model =
-    status.models.find((candidate) => QUICK_MODEL.test(candidate.id.replaceAll(/[-_.]/g, " "))) ??
-    status.models.find((candidate) => candidate.isDefault);
+    models.find((candidate) => QUICK_MODEL.test(candidate.id.replaceAll(/[-_.]/g, " "))) ??
+    models.find((candidate) => candidate.isDefault) ??
+    (needs.images ? models[0] : undefined);
   if (!model) return {};
   const effort = ["low", "minimal"].find((id) => model.efforts.some((offered) => offered.id === id));
   return { model: model.id, ...(effort ? { effort } : {}) };
@@ -227,6 +236,8 @@ export async function askOnce(
     /** The model and effort to ask with, such as `quickChoice` gives; the agent's own when left out. */
     model?: string;
     effort?: string;
+    /** Images the agent looks at with the prompt, as absolute paths on this computer. */
+    images?: readonly string[];
   },
 ): Promise<string> {
   const cancelled = options.until?.then(
@@ -275,7 +286,7 @@ export async function askOnce(
       thread.start({
         text: options.prompt,
         context: null,
-        images: [],
+        images: [...(options.images ?? [])],
         tag: null,
         ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
         ...(options.model === undefined ? {} : { model: options.model }),

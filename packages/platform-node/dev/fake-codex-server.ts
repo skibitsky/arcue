@@ -10,6 +10,7 @@ import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing"
  * length, "compact" summarizes the earlier conversation for 2 seconds first, "expire" ends the sign-in, "fast" streams a long reply in thousands of small parts, "numbered" a list of 12, "table" a table, "long" streams a long reply of paragraphs,
  * lists and code at a quick reading pace, "work" says something, then uses Arcue's tools, Blender and a script, "hang"
  * does that with a screenshot that never ends, "refuse" fails to start the turn ("refuse once" only the first time), and "crash" ends the program.
+ * A request with images, as for a model's look, gets a short look after 2.5 seconds.
  * FAKE_CODEX_SIGNED_OUT=1 starts signed out, FAKE_CODEX_USED sets the 5-hour limit's percentage,
  * FAKE_CODEX_LOGIN_MS how long a sign-in takes, FAKE_CODEX_START_MS how long it takes to start, and FAKE_CODEX_VERSION
  * the version it reports. With CODEX_HOME set, as
@@ -127,6 +128,23 @@ async function stream(turn: TurnScript, id: string, text: string, chunk: number,
 }
 
 fake.onEphemeralTurn = async (turn) => {
+  const images = turn.input.flatMap((part) =>
+    (part as { type?: string }).type === "localImage" ? [String((part as { path?: string }).path)] : [],
+  );
+  if (images.length > 0) {
+    await wait(2500);
+    if (!images.every((path) => existsSync(path))) {
+      turn.complete("failed", { message: "Codex could not read the images.", codexErrorInfo: null });
+      return;
+    }
+    turn.item({
+      type: "agentMessage",
+      id: `${turn.turnId}-look`,
+      text: "A chunky stone creature in a stylized, hand-painted style. It has a stone body, a crystal in the chest and two horns.",
+    });
+    turn.complete();
+    return;
+  }
   const text = turn.input.map((part) => String((part as { text?: string }).text ?? "")).join("\n");
   const message = /Their message: (.*)/.exec(text)?.[1] ?? "Review notes";
   const words = message
