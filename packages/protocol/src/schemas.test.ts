@@ -19,7 +19,7 @@ import {
   type surfaceAnchorSchema,
   timeAnchorSchema,
 } from "./anchors";
-import { commentIdSchema } from "./assets";
+import { assetKeySchema, commentIdSchema } from "./assets";
 import { authorSchema } from "./author";
 import { commands, isCommandName } from "./commands";
 import { isEventName } from "./events";
@@ -309,18 +309,13 @@ describe("reviewFileSchema", () => {
     expect(reviewFileSchema.safeParse(negative).success).toBe(false);
   });
 
-  it("keeps a model's key and refuses one that is no asset key", () => {
+  it("keeps a model's key, also one of a shape a newer Arcue may give, and refuses an empty one", () => {
     const valid = review();
-    const keyed = { ...valid, asset: { ...valid.asset, key: "asset_01m4gp93004tff59tdwh9edd1r" } };
-    expect(reviewFileSchema.parse(keyed)).toEqual(keyed);
-    for (const key of [
-      "01m4gp93004tff59tdwh9edd1r",
-      "asset_01M4GP93004TFF59TDWH9EDD1R",
-      "asset_01m4gp93004tff59tdwh9edd1",
-      "asset_01m4gp93004tff59tdwh9eddlu",
-    ]) {
-      expect(reviewFileSchema.safeParse({ ...valid, asset: { ...valid.asset, key } }).success).toBe(false);
+    for (const key of ["asset_01m4gp93004tff59tdwh9edd1r", "model:01M4GP93004TFF59TDWH9EDD1R/2"]) {
+      const keyed = { ...valid, asset: { ...valid.asset, key } };
+      expect(reviewFileSchema.parse(keyed)).toEqual(keyed);
     }
+    expect(reviewFileSchema.safeParse({ ...valid, asset: { ...valid.asset, key: "" } }).success).toBe(false);
   });
 
   it("rejects other schema versions", () => {
@@ -464,6 +459,21 @@ describe("commentIdSchema", () => {
       "c1/../c2",
     ]) {
       expect(commentIdSchema.safeParse(id).success, id).toBe(false);
+    }
+  });
+});
+
+describe("assetKeySchema", () => {
+  it("accepts only the keys this build gives: asset_ and a lowercase ULID", () => {
+    expect(assetKeySchema.safeParse("asset_01m4gp93004tff59tdwh9edd1r").success).toBe(true);
+    for (const key of [
+      "01m4gp93004tff59tdwh9edd1r",
+      "asset_01M4GP93004TFF59TDWH9EDD1R",
+      "asset_01m4gp93004tff59tdwh9edd1",
+      "asset_01m4gp93004tff59tdwh9eddlu",
+      "model:01M4GP93004TFF59TDWH9EDD1R/2",
+    ]) {
+      expect(assetKeySchema.safeParse(key).success, key).toBe(false);
     }
   });
 });

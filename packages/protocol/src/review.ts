@@ -7,7 +7,7 @@ import {
   topologyFingerprintSchema,
   vec3Schema,
 } from "./anchors";
-import { assetKeySchema, commentIdSchema } from "./assets";
+import { commentIdSchema } from "./assets";
 import { authorSchema } from "./author";
 import { commentContextSchema, screenshotOwner } from "./context";
 import { commentWarningSchema, warningIdSchema } from "./import-warning";
@@ -173,8 +173,12 @@ export const reviewFileSchema = z
       path: z.string().min(1),
       /** The GUID in the Unity `.meta` file beside the model, read on every load and kept when the file goes away. */
       guid: unityGuidSchema.optional(),
-      /** The model's permanent key, given the first time Arcue needs one, such as when a chat links to the model. */
-      key: assetKeySchema.optional(),
+      /**
+       * The model's permanent key, given the first time Arcue needs one, such as when a chat links to the model. This
+       * build gives keys of `assetKeySchema`'s shape and reads any other, so a key a newer Arcue gave never keeps the
+       * review from opening.
+       */
+      key: z.string().min(1).optional(),
     }),
     versions: z.array(assetVersionSchema),
     comments: z.array(commentSchema),

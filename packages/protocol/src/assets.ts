@@ -3,8 +3,8 @@ import { z } from "zod";
 export const assetIdSchema = z.string().min(1);
 
 /**
- * The permanent key of a model: "asset_" and a lowercase ULID. Its `review.json` keeps it, so it follows the model's
- * review through renames, while an asset id names a tab only while it is open.
+ * The permanent key of a model as this build gives it: "asset_" and a lowercase ULID. Its `review.json` keeps it, so it
+ * follows the model's review through renames, while an asset id names a tab only while it is open.
  */
 export const assetKeySchema = z.string().regex(/^asset_[0-9a-hjkmnp-tv-z]{26}$/);
 

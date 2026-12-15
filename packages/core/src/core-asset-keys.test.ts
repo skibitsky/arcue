@@ -434,6 +434,26 @@ describe("a model's key without Arcue's database", () => {
     expect(rows(test)).toEqual([]);
   });
 
+  it("is read in another shape from a review a newer Arcue saved, which still opens with its comments", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    await test.core.client.execute("asset.close", { assetId });
+    const saved = (await readJson(test.platform, `${HERO_REVIEW}/review.json`)) as ReviewFile;
+    const key = "model:01M4GP93004TFF59TDWH9EDD1R/2";
+    const newer = { ...saved, format: REVIEW_FORMAT + 1, asset: { ...saved.asset, key } };
+    await test.platform.writeFile(`${HERO_REVIEW}/review.json`, JSON.stringify(newer));
+
+    const reopened = await openAsset(test);
+    await expect(test.core.client.query("review.get", { assetId: reopened })).resolves.toMatchObject({
+      asset: { key },
+      comments: [{ text: "The thumb bends outward." }],
+    });
+    await expect(test.core.assetKey(reopened)).resolves.toBe(key);
+    await expect(savedKey(test)).resolves.toBe(key);
+    expect(test.errors).toEqual([]);
+  });
+
   it("is read from a review a newer Arcue saved, which gets none it lacks", async () => {
     const test = await startTestCore(heroFiles(), { database: true });
     const { assetId, key } = await keyed(test);
