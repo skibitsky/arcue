@@ -692,6 +692,19 @@ describe("reconnecting", () => {
   });
 });
 
+describe("reconnecting chats", () => {
+  it("drops a tab's chat when the tab goes, so a new core's asset with the same id reads its own chat", async () => {
+    const { store, session } = await openStone();
+    const { assetId } = session;
+    const before = store.chat(assetId);
+    store.releaseAsset(assetId);
+    expect(store.chat(assetId)).not.toBe(before);
+    const kept = store.chat(assetId);
+    store.forgetSummaries();
+    expect(store.chat(assetId)).not.toBe(kept);
+  });
+});
+
 describe("continuing an earlier review", () => {
   const earlier = STONE_RESONATOR_PATH.replace("StoneResonator.fbx", "StoneStriker.fbx");
   const candidate = {

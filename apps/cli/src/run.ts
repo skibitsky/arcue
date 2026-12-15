@@ -340,6 +340,7 @@ async function mcp(
   await serveMcp({
     userData: userDataDir(env),
     view: sessionView(env, command.view),
+    ...(command.core ? { core: command.core } : {}),
     cwd,
     importWorkerEntry: options.importWorkerEntry ?? bundledImportWorker,
     startServe,

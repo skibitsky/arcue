@@ -25,6 +25,7 @@ export const channels = {
   updateState: "arcue:update-state",
   updateAction: "arcue:update-action",
   notice: "arcue:notice",
+  openSignIn: "arcue:open-sign-in",
   revealFile: "arcue:reveal-file",
 } as const;
 
@@ -78,6 +79,11 @@ export const updateStateSchema = z.discriminatedUnion("status", [
 /** What the window asks of an update: restart into it, or download it, which says why the app cannot install it. */
 export const updateActionSchema = z.enum(["restart", "download"]);
 
+/** An agent's sign-in page, which the main process opens in the person's browser. Only its vendors' own pages pass. */
+export const signInUrlSchema = z
+  .url({ protocol: /^https$/, hostname: /^([a-z0-9-]+\.)*(openai|chatgpt)\.com$/ })
+  .max(8192);
+
 /** A message the main process has for the person, such as how the last update went. */
 export const noticeSchema = z.object({ message: z.string().min(1).max(500), kind: z.enum(["info", "alert"]) });
 
@@ -119,6 +125,8 @@ export interface DesktopBridge {
   onUpdateState(listener: (state: UpdateState) => void): () => void;
   updateAction(action: UpdateAction): void;
   onNotice(listener: (notice: Notice) => void): () => void;
+  /** Opens an agent's sign-in page in the person's browser. */
+  openSignIn(url: string): void;
   /**
    * Shows the model file of one of the tabs this window last reported in the system's file manager. Resolves to false
    * when the file is gone or no reported tab has it.

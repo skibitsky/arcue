@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { administratorScript, appBundle, commandInApp, linkCommand, linkState, moveFirst } from "./command-line";
+import {
+  administratorScript,
+  appBundle,
+  appCommand,
+  commandInApp,
+  linkCommand,
+  linkState,
+  moveFirst,
+} from "./command-line";
 
 const run = promisify(execFile);
 let temp: string;
@@ -30,6 +38,18 @@ describe("the macOS app's command", () => {
     expect(moveFirst("/Volumes/Backup/Apps/Arcue.app", false)).toBeNull();
     expect(moveFirst("/Volumes/Arcue/Arcue.app", true)).toMatch(/disk image/);
     expect(moveFirst("/private/var/folders/x/T/AppTranslocation/0A1B/d/Arcue.app", true)).toMatch(/temporary copy/);
+  });
+});
+
+describe("the app's command on each system", () => {
+  it("is in the app's resources on macOS and beside its program elsewhere", () => {
+    expect(appCommand("/Applications/Arcue.app/Contents/MacOS/Arcue", "darwin")).toBe(
+      "/Applications/Arcue.app/Contents/Resources/bin/arcue",
+    );
+    expect(appCommand("C:\\Users\\Ada\\AppData\\Local\\Programs\\Arcue\\Arcue.exe", "win32")).toBe(
+      "C:\\Users\\Ada\\AppData\\Local\\Programs\\Arcue\\bin\\arcue.exe",
+    );
+    expect(appCommand("/usr/lib/arcue/Arcue", "linux")).toBe("/usr/lib/arcue/bin/arcue");
   });
 });
 

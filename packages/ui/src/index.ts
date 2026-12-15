@@ -9,6 +9,7 @@ export { Workspace } from "./components/Workspace";
 export type { ImageUrls } from "./image-urls";
 export { dataUrls, objectUrls } from "./image-urls";
 export { inTextField } from "./shortcuts";
+export { handlingMessage } from "./slowness";
 export type {
   BoxMode,
   CommentBox,

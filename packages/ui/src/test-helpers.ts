@@ -1,4 +1,5 @@
 import type {
+  AgentStatus,
   CommandInput,
   CommandName,
   CommandOutput,
@@ -7,6 +8,7 @@ import type {
   GhostView,
   PaneTree,
   QueryOutput,
+  Settings,
   SplitAxis,
   TimeSelection,
   ViewLayout,
@@ -503,6 +505,10 @@ interface SetupOptions {
   roles?: (file: string) => QueryOutput<"composition.fileRoles"> | null;
   /** Sends the queue in place of copying its prompt. */
   sendRound?: RoundSender;
+  /** The agents the core reports. */
+  agents?: readonly AgentStatus[];
+  /** The settings the core starts with. */
+  settings?: Settings;
 }
 
 export function setup(options: SetupOptions = {}) {
@@ -511,6 +517,8 @@ export function setup(options: SetupOptions = {}) {
     catalog: (path) => stoneCatalog(path, options.scene),
     now: () => NOW,
     ...(options.roles ? { roles: options.roles } : {}),
+    ...(options.agents ? { agents: options.agents } : {}),
+    ...(options.settings ? { settings: options.settings } : {}),
   });
   const copied: string[] = [];
   const store = createWorkspaceStore({

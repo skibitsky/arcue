@@ -9,10 +9,11 @@ import { dirname, extname, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { ArcueCore } from "@arcue/core";
-import type { BridgeServer } from "@arcue/platform-node";
+import type { BridgeServer, NodeAgentHostOptions } from "@arcue/platform-node";
 import {
   claimStart,
   fromNativePath,
+  NodeAgentHost,
   NodePlatform,
   readBridgeInfo,
   recordLastCore,
@@ -24,6 +25,7 @@ import {
 } from "@arcue/platform-node";
 import type { ByteStream, ListenerErrorHandler, SetTimer } from "@arcue/protocol";
 import {
+  ARCUE_TOOL_TITLES,
   ArcueError,
   binaryFrameCodec,
   bridgeAuthorization,
@@ -211,6 +213,15 @@ export async function startServer(options: ServeOptions): Promise<ArcueServer> {
       appDataDir: fromNativePath(userData),
       startImportWorker: () => startNodeImportWorker(options.importWorkerEntry, options.onError),
       lockTimeoutMs: options.lockTimeoutMs,
+      ...(process.env.ARCUE_AGENTS === "1"
+        ? {
+            agents: new NodeAgentHost({
+              clientVersion: options.build ?? "dev",
+              dataFolder: userData,
+              tools: serveTools(userData),
+            }),
+          }
+        : {}),
     });
     core = await ArcueCore.start({ platform, onError: options.onError });
     unregisterStop = core.registry.handleCommand("serve.stop", (_input, context) => {
@@ -594,5 +605,19 @@ function webSocketStream(socket: WebSocket): ByteStream {
       return () => socket.off("close", once);
     },
     close: () => socket.close(),
+  };
+}
+
+/** Arcue's tools for the chats of a serve core that runs agents: this command's `arcue mcp`, kept to the serve core. */
+function serveTools(userData: string): NodeAgentHostOptions["tools"] {
+  const script = process.argv[1];
+  if (!script) return null;
+  return {
+    name: "arcue",
+    command: process.execPath,
+    args: [script, "mcp", "--core", "serve"],
+    env: { ARCUE_USER_DATA: userData },
+    hidden: ["send_round"],
+    titles: ARCUE_TOOL_TITLES,
   };
 }

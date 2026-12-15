@@ -32,6 +32,12 @@ describe("parseArgs", () => {
     expect(parseArgs(["status", "--view=review"])).toEqual({ command: "status", view: "review" });
     expect(parseArgs(["mcp", "--view", "review"])).toEqual({ command: "mcp", view: "review" });
     expect(parseArgs(["mcp"])).toEqual({ command: "mcp" });
+    expect(parseArgs(["mcp", "--core=desktop"])).toEqual({ command: "mcp", core: "desktop" });
+    expect(parseArgs(["mcp", "--core", "serve", "--view", "chat"])).toEqual({
+      command: "mcp",
+      core: "serve",
+      view: "chat",
+    });
   });
 
   it("parses inspect with and without --json", () => {
@@ -108,7 +114,10 @@ describe("parseArgs", () => {
     );
     expect(() => parseArgs(["status", "--view"])).toThrow("--view needs a value");
     expect(() => parseArgs(["status", "--move"])).toThrow('Unknown option "--move"');
-    expect(() => parseArgs(["mcp", "Hero.fbx"])).toThrow('"arcue mcp" takes no arguments but --view, got "Hero.fbx".');
+    expect(() => parseArgs(["mcp", "Hero.fbx"])).toThrow(
+      '"arcue mcp" takes no arguments but --view and --core, got "Hero.fbx".',
+    );
+    expect(() => parseArgs(["mcp", "--core", "cloud"])).toThrow('--core takes desktop or serve, got "cloud".');
     expect(() => parseArgs(["open", "a.fbx", "--view="])).toThrow("--view needs a value");
     expect(() => parseArgs(["open", "a.fbx", "--move=yes"])).toThrow('Unknown option "--move=yes"');
     expect(() => parseArgs(["inspect"])).toThrow("needs a file");

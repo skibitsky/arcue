@@ -62,7 +62,15 @@ export class WindowHost {
       place: async (dropped) => this.#paths(dropped),
       open: (dropped) => this.openFiles(dropped),
     };
-    this.store = createWorkspaceStore({ client: this.client, setTimer: this.#setTimer, files });
+    this.store = createWorkspaceStore({
+      client: this.client,
+      setTimer: this.#setTimer,
+      files,
+      openUrl: (url) => {
+        this.#bridge.openSignIn(url);
+        return true;
+      },
+    });
     this.#restore = new TabRestore(this.store, this.client);
   }
 

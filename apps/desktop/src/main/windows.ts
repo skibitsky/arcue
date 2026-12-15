@@ -15,6 +15,7 @@ import {
   channels,
   fileKindSchema,
   revealFileSchema,
+  signInUrlSchema,
   tabDragEndSchema,
   textEditSchema,
   updateActionSchema,
@@ -425,6 +426,10 @@ export class WindowManager {
       if (!this.#sender(event) || !edit.success) return;
       if (edit.data === "undo") event.sender.undo();
       else event.sender.redo();
+    });
+    ipcMain.on(channels.openSignIn, (event, payload: unknown) => {
+      const url = signInUrlSchema.safeParse(payload);
+      if (this.#sender(event) && url.success) void shell.openExternal(url.data);
     });
     ipcMain.on(channels.tabDragEnd, (event, payload: unknown) => {
       const entry = this.#sender(event);

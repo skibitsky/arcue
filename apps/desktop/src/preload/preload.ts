@@ -11,6 +11,7 @@ import {
   openDialogResultSchema,
   openPathsSchema,
   revealFileSchema,
+  signInUrlSchema,
   textEditSchema,
   updateActionSchema,
   updateStateSchema,
@@ -69,6 +70,7 @@ const bridge: DesktopBridge = {
   onUpdateState: (listener) => on(channels.updateState, updateStateSchema, listener),
   updateAction: (action) => ipcRenderer.send(channels.updateAction, updateActionSchema.parse(action)),
   onNotice: (listener) => on(channels.notice, noticeSchema, listener),
+  openSignIn: (url) => ipcRenderer.send(channels.openSignIn, signInUrlSchema.parse(url)),
   revealFile: async (path) => (await ipcRenderer.invoke(channels.revealFile, revealFileSchema.parse(path))) === true,
 };
 

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { net } from "electron";
 import { toCoreSchema } from "../shared/core-messages";
 import { CoreService } from "./core-service";
 
@@ -8,6 +9,7 @@ const service = new CoreService({
   importWorkerEntry: fileURLToPath(new URL("./import-worker.js", import.meta.url)),
   post: (message) => parentPort.postMessage(message),
   exit: (code) => process.exit(code),
+  fetch: (url, init) => net.fetch(url, init),
 });
 
 process.on("uncaughtException", (error) => {

@@ -1,6 +1,6 @@
 import { Tooltip } from "radix-ui";
-import type { ComponentProps, FocusEvent, ReactElement, ReactNode } from "react";
-import { useLayoutEffect, useRef } from "react";
+import type { ComponentProps, FocusEvent, PointerEvent, ReactElement, ReactNode } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
 
@@ -37,6 +37,30 @@ export function Tip({
  * hover and keyboard focus. Pass `onFocus` to the trigger and `onCloseAutoFocus` to the menu's content. The tooltip
  * does not open on a focus event whose default was prevented.
  */
+/**
+ * Submenus of one menu that open the moment the pointer reaches their row, where a submenu otherwise waits a tenth of a
+ * second. One on its way into the open submenu still keeps that one open. Spread `sub(name)` on the submenu and
+ * `trigger(name)` on its row, and call `reset` when the menu closes.
+ */
+export function useInstantSubmenus<Name extends string>() {
+  const [open, setOpen] = useState<Name | null>(null);
+  return {
+    sub: (name: Name) => ({
+      open: open === name,
+      onOpenChange: (next: boolean) => setOpen((current) => (next ? name : current === name ? null : current)),
+    }),
+    trigger: (name: Name) => ({
+      onPointerMove: (event: PointerEvent<HTMLElement>) => {
+        if (event.pointerType !== "mouse" || open === name || event.currentTarget.hasAttribute("data-disabled")) return;
+        queueMicrotask(() => {
+          if (!event.defaultPrevented) setOpen(name);
+        });
+      },
+    }),
+    reset: () => setOpen(null),
+  };
+}
+
 export function useQuietFocusReturn() {
   const returning = useRef(false);
   return {

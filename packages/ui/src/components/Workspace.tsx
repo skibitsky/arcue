@@ -1,17 +1,23 @@
-import type { ConnectionState } from "@arcue/protocol";
+import type { ChatStatus, ConnectionState } from "@arcue/protocol";
 import type { CreateViewport } from "@arcue/viewport";
 import { Tooltip } from "radix-ui";
 import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
-import { handleCopyKey, handleShortcut } from "../shortcuts";
+import { handleCopyKey, handleShortcut, isChatKey } from "../shortcuts";
+import { watchSlowness } from "../slowness";
 import type { AssetSession } from "../store/asset-session";
-import { useSelect } from "../store/observable";
+import { type ChatSession, type ChatView, EMPTY_CHAT_VIEW } from "../store/chat";
+import { Store, useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
+import { ChatPanel } from "./ChatPanel";
 import { CommentsPanel } from "./CommentsPanel";
+import { Tip } from "./controls";
 import type { SampleAsset } from "./EmptyState";
 import { EmptyState } from "./EmptyState";
+import { Icon } from "./Icon";
 import { OpeningView } from "./OpeningView";
 import { CopySheet, ToastView } from "./Overlays";
+import { SettingsDialog } from "./SettingsDialog";
 import { Stage } from "./Stage";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
@@ -79,6 +85,8 @@ export function Workspace(props: WorkspaceProps) {
 
   useEffect(() => store.start(), [store]);
 
+  useEffect(() => watchSlowness((slow) => store.reportSlow(slow)), [store]);
+
   useEffect(() => {
     const onFocus = () => store.reportFocus();
     window.addEventListener("focus", onFocus);
@@ -86,53 +94,159 @@ export function Workspace(props: WorkspaceProps) {
     return () => window.removeEventListener("focus", onFocus);
   }, [store]);
 
+  const agents = useSelect(store.agents.state, (state) => (state.providers?.length ?? 0) > 0);
+  const chatOpen = useSelect(store.state, (state) => state.chatOpen);
+  const activeAsset = activeTab?.kind === "asset" ? store.session(activeTab.id) : null;
+  const toggleFocus = useRef(false);
+
+  useEffect(() => {
+    if (!agents) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isChatKey(event)) return;
+      event.preventDefault();
+      if (!event.repeat) store.toggleChat();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [store, agents]);
+
+  const toggle = agents ? (
+    <ChatToggle store={store} assetId={activeAsset?.assetId ?? null} open={chatOpen} focus={toggleFocus} />
+  ) : null;
+  const end =
+    titleBarEnd || (toggle && !chatOpen) ? (
+      <>
+        {titleBarEnd}
+        {chatOpen ? null : toggle}
+      </>
+    ) : undefined;
+
   return (
     <Tooltip.Provider delayDuration={420} skipDelayDuration={500}>
-      <div className="arcue-window">
-        <TitleBar
-          store={store}
-          windowControls={windowControls}
-          end={titleBarEnd}
-          onNewTab={props.onNewTab ?? (() => store.openNewTab())}
-          drag={props}
-          fileActions={props.fileActions ?? NO_FILE_ACTIONS}
-        />
-        {tabs.map((tab) => {
-          const session = tab.kind === "asset" ? store.session(tab.id) : null;
-          return session ? (
-            <AssetView
-              key={tab.id}
+      <div className={toggle ? "arcue-window has-agents" : "arcue-window"}>
+        <div className="window-row">
+          <div className="window-main">
+            <TitleBar
               store={store}
-              session={session}
-              active={tab.id === active}
-              connection={connection}
-              createViewport={createViewport}
-              now={now}
-              historyKeys={historyKeys}
-              reconnectingTip={props.reconnectingTip}
+              windowControls={windowControls}
+              end={end}
+              onNewTab={props.onNewTab ?? (() => store.openNewTab())}
+              drag={props}
+              fileActions={props.fileActions ?? NO_FILE_ACTIONS}
             />
-          ) : null;
-        })}
-        {opening ? (
-          <OpeningView key={opening.id} opening={opening} onDropFiles={onDropFiles} />
-        ) : activeTab?.kind !== "asset" ? (
-          <EmptyState
-            store={store}
-            samples={samples}
-            onOpenFile={onOpenFile}
-            onDropFiles={onDropFiles}
-            onOpenSample={props.onOpenSample}
-            title={props.emptyTitle}
-            dropHint={props.dropHint}
-            dropRefusal={props.dropRefusal}
-            tabId={activeTab?.id ?? null}
-          />
-        ) : null}
+            {tabs.map((tab) => {
+              const session = tab.kind === "asset" ? store.session(tab.id) : null;
+              return session ? (
+                <AssetView
+                  key={tab.id}
+                  store={store}
+                  session={session}
+                  active={tab.id === active}
+                  agentChat={toggle !== null}
+                  connection={connection}
+                  createViewport={createViewport}
+                  now={now}
+                  historyKeys={historyKeys}
+                  reconnectingTip={props.reconnectingTip}
+                />
+              ) : null;
+            })}
+            {opening ? (
+              <OpeningView key={opening.id} opening={opening} onDropFiles={onDropFiles} />
+            ) : activeTab?.kind !== "asset" ? (
+              <EmptyState
+                store={store}
+                samples={samples}
+                onOpenFile={onOpenFile}
+                onDropFiles={onDropFiles}
+                onOpenSample={props.onOpenSample}
+                title={props.emptyTitle}
+                dropHint={props.dropHint}
+                dropRefusal={props.dropRefusal}
+                tabId={activeTab?.id ?? null}
+              />
+            ) : null}
+          </div>
+          {toggle && chatOpen ? (
+            activeAsset ? (
+              <ChatPanel
+                key={activeAsset.assetId}
+                store={store}
+                session={activeAsset}
+                chat={store.chat(activeAsset.assetId)}
+                toggle={toggle}
+                now={now}
+              />
+            ) : (
+              <aside className="chat-column" aria-label="Agent chat">
+                <div className="chat-head">
+                  <span className="chat-title">Agent chat</span>
+                  {toggle}
+                </div>
+                <p className="chat-none">Open a model to chat about it.</p>
+              </aside>
+            )
+          ) : null}
+        </div>
         <ToastView store={store} />
         <CopySheet store={store} />
+        {agents ? <SettingsDialog store={store} /> : null}
       </div>
     </Tooltip.Provider>
   );
+}
+
+/**
+ * Shows or hides the agent chat. It is the last button of the tabs row: in the chat's header while the chat shows, at the
+ * title bar's end while it is hidden. It carries the mark of the visible model's chat: a spinner while the agent works,
+ * a dot while it waits for the person.
+ */
+function ChatToggle({
+  store,
+  assetId,
+  open,
+  focus,
+}: {
+  store: WorkspaceStore;
+  assetId: string | null;
+  open: boolean;
+  focus: { current: boolean };
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!focus.current) return;
+    focus.current = false;
+    ref.current?.focus();
+  }, [focus]);
+  const status = useChatStatus(assetId === null ? null : store.chat(assetId));
+  const label =
+    status === "waiting" ? "Agent chat, waiting for you" : status === "working" ? "Agent chat, working" : "Agent chat";
+  return (
+    <Tip label={open ? "Hide agent chat" : "Show agent chat"} shortcut="N" side="bottom">
+      <button
+        ref={ref}
+        type="button"
+        className="ibtn chat-toggle"
+        aria-label={label}
+        aria-pressed={open}
+        aria-keyshortcuts="N"
+        onClick={(event) => {
+          focus.current = event.detail === 0;
+          store.toggleChat();
+        }}
+      >
+        <Icon name="agent" />
+        {status === "working" ? <span className="chat-mark is-working" /> : null}
+        {status === "waiting" ? <span className="chat-mark is-waiting" /> : null}
+      </button>
+    </Tip>
+  );
+}
+
+const IDLE_CHAT = new Store<ChatView>(EMPTY_CHAT_VIEW);
+
+function useChatStatus(chat: ChatSession | null): ChatStatus {
+  return useSelect(chat?.state ?? IDLE_CHAT, (view) => view.chat?.status ?? "idle");
 }
 
 function AssetView({
@@ -144,10 +258,13 @@ function AssetView({
   now,
   historyKeys,
   reconnectingTip,
+  agentChat,
 }: {
   store: WorkspaceStore;
   session: AssetSession;
   active: boolean;
+  /** Whether the window has an agent chat, which takes the comments panel's place. */
+  agentChat: boolean;
   connection: ConnectionState;
   createViewport: CreateViewport;
   now: () => Date;
@@ -199,7 +316,7 @@ function AssetView({
     >
       <Stage store={store} session={session} active={active} createViewport={createViewport} />
       <Timeline store={store} session={session} />
-      <CommentsPanel session={session} now={now} />
+      {agentChat ? null : <CommentsPanel session={session} now={now} />}
       <StatusBar store={store} session={session} connection={connection} reconnectingTip={reconnectingTip} />
     </main>
   );

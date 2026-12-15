@@ -50,6 +50,8 @@ import { openWindowSocket, WindowRelay } from "./window-relay";
 export interface ArcueMcpOptions {
   userData: string;
   view: string;
+  /** Keeps every tool to this core, which the server never starts, as for the agent chat inside Arcue. */
+  core?: CoreKind;
   /** Where relative paths start. */
   cwd: string;
   importWorkerEntry: string;
@@ -238,7 +240,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
     },
     async () => {
       const models = new Map<string, { path: string; status: AssetSummary["status"]; comments: Counts | null }>();
-      for (const kind of ["serve", "desktop"] as const) {
+      for (const kind of options.core ? [options.core] : (["serve", "desktop"] as const)) {
         const connection = await connectToCore(options.userData, kind);
         if (!connection) continue;
         try {
@@ -312,7 +314,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
           .boolean()
           .default(false)
           .describe(
-            "Read the file again and show the version before it beside it, with one camera; the result says what moved at rest. Arcue holds earlier versions of a model only while it stays open, so open it before changing it.",
+            "Read the file again and show it beside the version from before your change, with one camera; the result says what moved at rest. In Arcue's chat that is the version on screen when the person last wrote to you, however often you wrote the file since; elsewhere, the version before. Arcue holds earlier versions of a model only while it stays open, so open it before changing it.",
           ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -707,6 +709,13 @@ async function withCore<Value>(
   to: "open" | "serve" = "open",
 ): Promise<Value> {
   let started = false;
+  const pinned = async (kind: CoreKind) => {
+    const connection = await connectToCore(options.userData, kind);
+    if (!connection) {
+      throw new Error(kind === "serve" ? "Arcue in the browser is not running." : "The Arcue app is not running.");
+    }
+    return { connection, kind };
+  };
   const route = async () => {
     try {
       return await connectForOpen(options.userData, options.view);
@@ -726,7 +735,7 @@ async function withCore<Value>(
     if (!connection) throw new Error("Arcue in the browser did not start.");
     return { connection, kind: "serve" as const };
   };
-  const { connection, kind } = await (to === "serve" ? toServe() : route());
+  const { connection, kind } = await (options.core ? pinned(options.core) : to === "serve" ? toServe() : route());
   const url = kind === "serve" ? connection.info.url : undefined;
   const core: Core = {
     client: connection.client,

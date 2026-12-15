@@ -115,12 +115,13 @@ function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
 /**
  * Cmd+Enter or Ctrl+Enter copies the prompt from anywhere in the window, also while typing or on a button that opens a
  * menu with Enter, so it runs before the window's other keys. A focused link keeps it, since browsers open the link in
- * a new tab with it. Returns true when the key was used.
+ * a new tab with it, and so does a field marked `data-keeps-mod-enter`, such as the chat's, where it sends. Returns
+ * true when the key was used.
  */
 export function handleCopyKey(event: KeyboardEvent, session: AssetSession): boolean {
   if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return false;
   const target = event.target instanceof Element ? event.target : null;
-  if (event.isComposing || target?.closest("a[href]")) return false;
+  if (event.isComposing || target?.closest("a[href], [data-keeps-mod-enter]")) return false;
   if (!event.repeat) void session.copyPrompt();
   return true;
 }
@@ -128,6 +129,14 @@ export function handleCopyKey(event: KeyboardEvent, session: AssetSession): bool
 /** Enter alone saves a comment: Shift+Enter starts a new line, and with Cmd or Ctrl it copies the prompt. */
 export function isSubmitKey(event: KeyboardEvent): boolean {
   return event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.isComposing;
+}
+
+/** N, as Blender's key for its sidebar: shows or hides the chat, except where a text field or widget takes keys. */
+export function isChatKey(event: KeyboardEvent): boolean {
+  const target = event.target instanceof Element ? event.target : null;
+  if (event.defaultPrevented || inTextField(target) || target?.closest(WIDGETS_WITH_KEYS)) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.getModifierState("AltGraph")) return false;
+  return event.key === "n" || event.key === "N";
 }
 
 /** Whether an element is or sits in a text field, which keeps its own undo and most keys. */
@@ -182,7 +191,7 @@ export function handleShortcut(
       return true;
     case "c":
     case "C":
-      session.setTool("comment");
+      if (!event.repeat) session.setTool(session.state.get().tool === "comment" ? "view" : "comment");
       return true;
     case "ArrowLeft":
       session.step(event.shiftKey ? -10 : -1);

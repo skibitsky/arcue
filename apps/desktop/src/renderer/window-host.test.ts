@@ -95,6 +95,8 @@ class FakeDesktop {
     };
   };
 
+  readonly opened: string[] = [];
+
   readonly bridge: DesktopBridge = {
     init: async () => this.init,
     connectCore: () => {
@@ -149,6 +151,9 @@ class FakeDesktop {
     onNotice: (listener) => {
       this.#notice = listener;
       return () => undefined;
+    },
+    openSignIn: (url) => {
+      this.opened.push(url);
     },
     revealFile: async (path) => {
       const reported = this.reports.at(-1)?.tabs.some((tab) => tab.path === path) ?? false;

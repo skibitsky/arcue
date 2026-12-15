@@ -1,9 +1,10 @@
 import type { AssetSummary, CoreClient, QueryOutput } from "@arcue/protocol";
 
 /**
- * Reads an open model's file again, so that its latest export is on screen, and returns the model and the latest
- * version before it that Arcue still holds. Fails, without reading it, for a model that is still loading for the first
- * time, and when Arcue holds no earlier version.
+ * Reads an open model's file again, so that its latest export is on screen, and returns the model and the version to
+ * compare it with: the one the chat holds from before the agent's change, or else the latest version before it that
+ * Arcue still holds. Fails, without reading it, for a model that is still loading for the first time, and when Arcue
+ * holds no earlier version.
  */
 export async function versionBefore(
   client: CoreClient,
@@ -18,7 +19,7 @@ export async function versionBefore(
   const before = await summary();
   if (before.version !== null) await client.execute("asset.reload", { assetId });
   const asset = before.version === null ? before : await summary();
-  return { asset, version: earlierVersion(asset) };
+  return { asset, version: asset.baseline ?? earlierVersion(asset) };
 }
 
 /** The latest version before the one on screen that Arcue still holds. */

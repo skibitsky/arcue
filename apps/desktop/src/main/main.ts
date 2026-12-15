@@ -10,6 +10,7 @@ import type { MenuItemConstructorOptions } from "electron";
 import { app, dialog, powerMonitor, protocol, session, shell } from "electron";
 import type { Log } from "../shared/log";
 import { fileLog } from "../shared/log";
+import { availableAgentTools } from "./agent-tools";
 import type { QuitNotice, RunningCore } from "./already-running";
 import { alreadyRunningLogLine, alreadyRunningNotice } from "./already-running";
 import { checkFromMenu, createUpdater, offerDownload, startServe } from "./app-updates";
@@ -106,10 +107,20 @@ async function run(): Promise<void> {
     if (updater.requestRestart()) app.quit();
   };
 
+  const tools = await availableAgentTools({
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    userData,
+  });
+  if (!tools) log.info("Agent chats get no Arcue tools: the arcue command is missing");
   const core = new CoreHost({
     entry: join(here, "core.js"),
     userData,
     logFile: join(logs, "core.log"),
+    version: app.getVersion(),
+    ...(tools ? { tools } : {}),
     log,
     onNeedWindow: () => windows?.ensureWindow(),
     onLost: () => windows?.coreLost(),

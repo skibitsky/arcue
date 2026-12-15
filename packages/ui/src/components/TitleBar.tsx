@@ -188,7 +188,10 @@ function Tab({
             }}
           >
             {session ? (
-              <AssetTabLabel session={session} />
+              <>
+                <AssetTabLabel session={session} />
+                <ChatMark store={store} assetId={session.assetId} />
+              </>
             ) : opening ? (
               <OpeningTabLabel opening={opening} />
             ) : (
@@ -398,6 +401,16 @@ function TabRename({
       {extension ? <span className="tab-ext">{extension}</span> : null}
     </div>
   );
+}
+
+/** The tab's mark while its agent chat works, or waits for the person. */
+function ChatMark({ store, assetId }: { store: WorkspaceStore; assetId: string }) {
+  const status = useSelect(store.chat(assetId).state, (view) => view.chat?.status ?? "idle");
+  if (status === "working") return <span className="tab-mark is-working" role="img" aria-label="Agent working" />;
+  if (status === "waiting") {
+    return <span className="tab-mark is-waiting" role="img" aria-label="Agent waiting for you" />;
+  }
+  return null;
 }
 
 function AssetTabLabel({ session }: { session: AssetSession }) {

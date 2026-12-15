@@ -6,6 +6,7 @@ import type { FakeCore, FakeCoreOptions } from "@arcue/platform-node/test";
 import { startFakeCore } from "@arcue/platform-node/test";
 import type { Comment, ReviewFile } from "@arcue/protocol";
 import {
+  ARCUE_TOOL_TITLES,
   ArcueError,
   BRIDGE_INFO_FILE,
   MCP_VIEW_META_KEY,
@@ -210,6 +211,7 @@ describe("arcue mcp", () => {
     expect(carded.map((tool) => tool.name).sort()).toEqual(["get_comments", "inspect_model"]);
     expect(ui("open_model")).toEqual({ resourceUri: MCP_VIEW_URI });
     expect(ui(WINDOW_CHANNEL_TOOL)).toEqual({ visibility: ["app"] });
+    expect(Object.keys(ARCUE_TOOL_TITLES).sort()).toEqual(names);
   });
 
   it("serves the card and the view for the tools that show them", async () => {
@@ -395,6 +397,33 @@ describe("arcue mcp", () => {
       const result = await call(client, "open_model", { path: model });
 
       expect(texts(result)).toEqual(["Arcue shows Hero.fbx in the Arcue app as a2."]);
+    });
+
+    it("keeps to the core it is kept to, though another runs, and starts none", async () => {
+      const browser = await serve();
+      const desktop = await startFakeCore(userData, {
+        file: BRIDGE_INFO_FILE,
+        kind: "desktop",
+        locks: 1,
+        answers: {
+          "asset.list": () => ({ assets: [] }),
+          "asset.openInView": () => ({ assetId: "a2", shown: "window" }),
+        },
+      });
+      fakes.push(desktop);
+      const client = await connect({ core: "desktop" });
+
+      const shown = await call(client, "open_model", { path: model });
+      const listed = await call(client, "list_models", {});
+
+      expect(texts(shown)).toEqual(["Arcue shows Hero.fbx in the Arcue app as a2."]);
+      expect(requestsNamed(browser, "asset.openInView")).toEqual([]);
+      expect(requestsNamed(browser, "asset.list")).toEqual([]);
+      expect(texts(listed).join("\n")).not.toContain("Hero.fbx");
+      await desktop.close();
+      const refused = await call(client, "open_model", { path: model });
+      expect(texts(refused)).toEqual(["The Arcue app is not running."]);
+      expect(starts).toBe(0);
     });
 
     it("says when another page shows the model because the session's page is not open", async () => {

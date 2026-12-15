@@ -1,5 +1,5 @@
 import { lstat, mkdir, readlink, rm, symlink } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve, win32 } from "node:path";
 
 /** Where the macOS app links the arcue command: a folder on the PATH of every macOS shell. */
 export const COMMAND_LINK = "/usr/local/bin/arcue";
@@ -12,6 +12,13 @@ export function appBundle(execPath: string): string {
 /** The arcue command inside the app. */
 export function commandInApp(execPath: string): string {
   return resolve(appBundle(execPath), "Contents", "Resources", "bin", "arcue");
+}
+
+/** The app's arcue command, beside its program on Windows and Linux and in its resources on macOS. */
+export function appCommand(execPath: string, platform: NodeJS.Platform): string {
+  if (platform === "win32") return win32.join(win32.dirname(execPath), "bin", "arcue.exe");
+  if (platform === "darwin") return commandInApp(execPath);
+  return posix.join(posix.dirname(execPath), "bin", "arcue");
 }
 
 /**
