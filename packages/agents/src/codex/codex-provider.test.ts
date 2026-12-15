@@ -1168,6 +1168,39 @@ describe("CodexProvider", () => {
     expect(thread.running).toBe(true);
   });
 
+  it("ignores Codex's late answer to a start whose turn already ended, while the next turn starts", async () => {
+    const { provider, fake } = setup();
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    const codex = fake();
+    const turn = { id: "turn-a", status: "inProgress", items: [] };
+    let answerFirst: () => void = () => undefined;
+    let refuseSecond: () => void = () => undefined;
+    codex.handle("turn/start", () => {
+      if (codex.calls("turn/start").length > 1) {
+        return new Promise((_resolve, reject) => {
+          refuseSecond = () => reject(new FakeRpcError(-32600, "The model is busy."));
+        });
+      }
+      codex.notify("turn/started", { threadId: thread.id, turn });
+      codex.notify("turn/completed", { threadId: thread.id, turn: { ...turn, status: "completed", error: null } });
+      return new Promise((resolve) => {
+        answerFirst = () => resolve({ turn });
+      });
+    });
+    const first = thread.start(input("one"));
+    await untilEnded(events);
+    expect(thread.running).toBe(false);
+    const second = thread.start(input("two")).catch((error: unknown) => error);
+    await settle();
+    answerFirst();
+    await first;
+    refuseSecond();
+    expect(await second).toBeInstanceOf(AgentProblemError);
+    expect(events.filter((event) => event.type === "turn-started")).toHaveLength(1);
+    expect(thread.running).toBe(false);
+  });
+
   it("drops text and items that come after a turn ended", async () => {
     const { provider, fake } = setup();
     let late: TurnScript | null = null;
