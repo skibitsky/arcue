@@ -63,11 +63,15 @@ export function foldTurns(items: readonly ChatItem[], running: boolean): ChatEnt
   return entries;
 }
 
-/** Whether an item shows outside the fold: the person's words, what waits for them, and what Arcue tells them. */
+/**
+ * Whether an item shows outside the fold: the person's words, what waits for them, what Arcue tells them, and where the
+ * chat moved on to another model.
+ */
 function stays(item: ChatItem): boolean {
   switch (item.kind) {
     case "user":
     case "notice":
+    case "model":
       return true;
     case "request":
       return item.state === "pending";

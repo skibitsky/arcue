@@ -1,6 +1,6 @@
 import type { AgentStatus, ChatChange, Settings } from "@arcue/protocol";
 import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeChatSeed } from "../../dev/fake-core";
@@ -1228,7 +1228,9 @@ describe("Workspace", () => {
           id: RESTORED_CHAT,
           title: "Longer arms",
           preview: "Make the arms longer",
-          models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+          models: [
+            { asset: "asset_01kc0000000000000000000001", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
+          ],
           updatedAt: NOW.getTime(),
           status: "working",
         },
@@ -1335,13 +1337,7 @@ describe("Workspace", () => {
     expect(screen.getByRole("button", { name: "Codex, GPT-5.5, Medium effort" }).textContent).toBe("GPT-5.5Medium");
   });
 
-  it("asks for a model in the chat on a tab without one, and shows no chat where agents don't run", async () => {
-    const { store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
-    act(() => store.openNewTab());
-    const chat = await screen.findByRole("complementary", { name: "Agent chat" });
-    expect(within(chat).getByText("Open a model to chat about it.")).toBeTruthy();
-    cleanup();
-
+  it("shows no chat where agents don't run", async () => {
     await renderStone();
     await act(() => flush());
     expect(screen.queryByRole("complementary", { name: "Agent chat" })).toBeNull();
@@ -2006,8 +2002,8 @@ describe("the tab menu", () => {
 
 describe("the chat list", () => {
   const GONE_PATH = "/work/gone/Beetle.fbx";
-  const STONE = { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
-  const GONE = { name: "Beetle.fbx", path: GONE_PATH };
+  const STONE = { asset: "asset_01kc0000000000000000000001", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
+  const GONE = { asset: "asset_01kc0000000000000000000002", name: "Beetle.fbx", path: GONE_PATH };
 
   function seed(n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed {
     return {
@@ -2214,5 +2210,235 @@ describe("the chat list", () => {
     expect(within(panel).getByText("New chat", { selector: ".chat-title" })).toBeTruthy();
     await user.click(within(panel).getByRole("button", { name: "New chat" }));
     expect(store.state.get().chat.id).toBe(id);
+  });
+});
+
+describe("a chat across models", () => {
+  const STONE_KEY = "asset_01kc0000000000000000000001";
+  const BEETLE_PATH = "/work/samples/Beetle.fbx";
+  const STONE = { asset: STONE_KEY, name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
+  const BEETLE = { asset: "asset_01kc0000000000000000000002", name: "Beetle.fbx", path: BEETLE_PATH };
+  const CHAT_ID = "chat_01kc0000000000000000000007";
+
+  /** A chat on the Stone Resonator: a model line, a message that carried two of its comments, and a reply. */
+  function stoneChat(overrides: Partial<FakeChatSeed> = {}): FakeChatSeed {
+    return {
+      id: CHAT_ID,
+      title: "Stone pass",
+      preview: "Fix these",
+      models: [STONE],
+      updatedAt: NOW.getTime() - 60_000,
+      items: [
+        { kind: "model", id: "m1", asset: STONE_KEY, name: "StoneResonator.fbx" },
+        {
+          kind: "user",
+          id: "u1",
+          text: "Fix these",
+          comments: ["c4", "c5"],
+          round: 3,
+          delivery: "turn",
+          asset: STONE_KEY,
+        },
+        { kind: "agent", id: "a1", text: "Fixed both." },
+      ],
+      ...overrides,
+    };
+  }
+
+  async function renderChat(chats: FakeChatSeed[] = [stoneChat()]) {
+    const context = await renderStone({ agents: [CODEX], settings: CONNECTED, chats });
+    const panel = await screen.findByRole("complementary", { name: "Agent chat" });
+    await act(async () => {
+      context.store.openChat(CHAT_ID);
+      await flush();
+    });
+    return { ...context, panel, user: userEvent.setup() };
+  }
+
+  const lines = (panel: HTMLElement) => [...panel.querySelectorAll(".cm-model")].map((line) => line.textContent ?? "");
+
+  async function openBeetle(context: Awaited<ReturnType<typeof renderChat>>) {
+    await act(async () => {
+      await context.client.execute("asset.open", { path: BEETLE_PATH });
+      await flush();
+    });
+  }
+
+  /** Every list of model lines the conversation showed, as the DOM changed, from now on. */
+  function watchLines(panel: HTMLElement): string[][] {
+    const seen: string[][] = [];
+    const observer = new MutationObserver(() => seen.push(lines(panel)));
+    observer.observe(panel, { childList: true, subtree: true, attributes: true });
+    return seen;
+  }
+
+  it("marks where the chat moved on to a model, and the model on screen as soon as it is another", async () => {
+    const context = await renderChat();
+    const { panel, user, store } = context;
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    await openBeetle(context);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    const conversation = within(panel).getByRole("list", { name: "Conversation" });
+    expect(conversation.lastElementChild?.textContent).toBe("Beetle.fbx");
+    await user.click(screen.getByRole("tab", { name: /StoneResonator/ }));
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    await user.click(screen.getByRole("tab", { name: /Beetle/ }));
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    act(() => store.openNewTab());
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+  });
+
+  it("keeps one line for the model through a send, as the message goes and once the core shows it", async () => {
+    const context = await renderChat();
+    const { panel, user, client } = context;
+    await openBeetle(context);
+    const sends = holdCommand(client, "chat.send");
+    const seen = watchLines(panel);
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Same stone here{Enter}");
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    const conversation = within(panel).getByRole("list", { name: "Conversation" });
+    expect([...conversation.children].slice(-2).map((item) => item.textContent)).toEqual([
+      "Beetle.fbx",
+      "Same stone here",
+    ]);
+    await act(async () => {
+      sends[0]?.release();
+      await flush();
+    });
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    const items = context.store.currentChat().state.get().chat?.items ?? [];
+    expect(items.filter((item) => item.kind === "model").map((item) => item.id)).toEqual(["m1", expect.any(String)]);
+
+    await user.click(screen.getByRole("tab", { name: /StoneResonator/ }));
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
+  });
+
+  it("shows no line for a renamed model the chat is on, and names it anew in the list", async () => {
+    const { panel, user, client, session } = await renderChat();
+    const seen = watchLines(panel);
+    const renamed = STONE_RESONATOR_PATH.replace("StoneResonator.fbx", "Resonator.fbx");
+    await act(async () => {
+      client.simulateRename(session.assetId, renamed);
+      await flush();
+    });
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx"]);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    expect(within(panel).getByRole("list", { name: "Chats" }).textContent).toContain("Resonator.fbx");
+    expect(within(panel).getByRole("list", { name: "Chats" }).textContent).not.toContain("StoneResonator.fbx");
+  });
+
+  it("shows a message's comments from the model it was about, which a click brings forward, or their count", async () => {
+    const context = await renderChat();
+    const { panel, user, store, client, session } = context;
+    await openBeetle(context);
+    const message = within(panel).getByText("Fix these").closest(".cm-user") as HTMLElement;
+    const chip = within(message).getByRole("button", { name: "Comment 1: Left foot slides during Walk, frames 20–28" });
+    await user.click(chip);
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(session.state.get().selection).toBe("c4");
+
+    await act(async () => {
+      await store.closeTab(session.assetId);
+      await flush();
+    });
+    const count = within(panel).getByRole("button", { name: "2 comments" });
+    expect(count.getAttribute("title")).toBe("Open StoneResonator.fbx");
+    await user.click(count);
+    await act(() => flush(10));
+    expect(client.calls.filter((call) => call.name === "asset.open").at(-1)?.input).toEqual({
+      path: STONE_RESONATOR_PATH,
+    });
+    const reopened = within(panel).getByText("Fix these").closest(".cm-user") as HTMLElement;
+    expect(within(reopened).getAllByRole("button", { name: /^Comment \d/ })).toHaveLength(2);
+  });
+
+  it("gives the count of comments a message carried on a model the chat can't find, in plain words", async () => {
+    const lost = { ...stoneChat(), models: [] };
+    const items = (lost.items ?? []).map((item) => (item.kind === "user" ? { ...item, asset: "asset_lost" } : item));
+    const { panel } = await renderChat([{ ...lost, items }]);
+    const message = within(panel).getByText("Fix these").closest(".cm-user") as HTMLElement;
+    expect(within(message).getByText("2 comments").tagName).toBe("SPAN");
+    expect(within(message).queryByRole("button")).toBeNull();
+  });
+
+  it("chats on a tab without a model: no comments go, no line marks a model, and the message names none", async () => {
+    const { panel, user, client, store } = await renderChat();
+    act(() => store.openNewTab());
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    expect(within(panel).queryByText("Open a model to chat about it.")).toBeNull();
+    expect(within(panel).queryByRole("list", { name: "Comments to send" })).toBeNull();
+    const field = within(panel).getByRole("textbox", { name: "Message to Codex" });
+    expect(field.getAttribute("placeholder")).toBe("Ask Codex to make changes");
+    await user.type(field, "Which models did we change?{Enter}");
+    await act(() => flush());
+    const send = client.calls.filter((call) => call.name === "chat.send").at(-1)?.input;
+    expect(send).toMatchObject({ chatId: CHAT_ID, assetId: null, text: "Which models did we change?" });
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    expect(within(panel).getByText("Which models did we change?")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "History" }));
+    expect(within(panel).getByText("Changes to the model show here.")).toBeTruthy();
+  });
+
+  /** A chat on the Beetle, which is not open. */
+  function beetleChat(): FakeChatSeed {
+    return stoneChat({
+      models: [BEETLE],
+      items: [
+        { kind: "model", id: "m1", asset: BEETLE.asset, name: "Beetle.fbx" },
+        { kind: "user", id: "u1", text: "Shorter legs", comments: [], delivery: "turn", asset: BEETLE.asset },
+      ],
+    });
+  }
+
+  it("shows no line for the model on screen while the chat's own model opens in a tab", async () => {
+    const { store, client } = await renderStone({ agents: [CODEX], settings: CONNECTED, chats: [beetleChat()] });
+    const panel = await screen.findByRole("complementary", { name: "Agent chat" });
+    await act(() => flush());
+    const opens = holdCommand(client, "asset.open");
+    const seen = watchLines(panel);
+    act(() => store.openChat(CHAT_ID));
+    await act(() => flush());
+    expect(store.bringing.get().chatId).toBe(CHAT_ID);
+    expect(lines(panel)).toEqual(["Beetle.fbx"]);
+    await act(async () => {
+      opens[0]?.release();
+      await flush();
+    });
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+    expect(lines(panel)).toEqual(["Beetle.fbx"]);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const shown of seen) expect(shown).not.toContain("StoneResonator.fbx");
+  });
+
+  it("opens a chat's model in place of a tab without one", async () => {
+    const { store } = await renderStone({ agents: [CODEX], settings: CONNECTED, chats: [beetleChat()] });
+    const panel = await screen.findByRole("complementary", { name: "Agent chat" });
+    await act(() => flush());
+    act(() => store.openNewTab());
+    await act(async () => {
+      store.openChat(CHAT_ID);
+      await flush();
+    });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      expect.stringContaining("StoneResonator"),
+      expect.stringContaining("Beetle"),
+    ]);
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+    expect(lines(panel)).toEqual(["Beetle.fbx"]);
+  });
+
+  it("names the model on screen in a new chat, which its first message will be about", async () => {
+    const { store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const panel = await screen.findByRole("complementary", { name: "Agent chat" });
+    await act(() => flush());
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    expect(
+      within(panel).getByText("Codex sees the model you have open and the comments you send with a message."),
+    ).toBeTruthy();
+    act(() => store.openNewTab());
+    expect(lines(panel)).toEqual([]);
   });
 });

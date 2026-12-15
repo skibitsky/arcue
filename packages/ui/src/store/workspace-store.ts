@@ -22,7 +22,8 @@ import { objectUrls } from "../image-urls";
 import type { SlowMoment } from "../slowness";
 import type { RoundSender, SessionHost, ToastInput } from "./asset-session";
 import { AssetSession, messageOf, NEW_COMMENT_OVERLAY } from "./asset-session";
-import { AgentsStore, ChatSession } from "./chat";
+import type { OpenModel } from "./chat";
+import { AgentsStore, ChatSession, chatModelOf, openModelOf } from "./chat";
 import { newChatId } from "./chat-ids";
 import { ChatList } from "./chat-list";
 import { Store } from "./observable";
@@ -228,6 +229,12 @@ export class WorkspaceStore {
   readonly renaming = new Store<ChatRenaming>(NOT_RENAMING);
   /** Answers started for the agent's questions and not sent yet, by chat, the most recently typed last. */
   readonly answers = new Store<Readonly<Record<string, ChatAnswers>>>({});
+  /** The models the window's tabs show, by asset id, which chats find by key. */
+  readonly models = new Store<Readonly<Record<string, OpenModel>>>({});
+  /** The chat whose model comes forward in a tab while its file opens; null when none does. */
+  readonly bringing = new Store<{ chatId: string | null }>({ chatId: null });
+  /** Stops following each tab's model, by asset id. */
+  readonly #modelWatches = new Map<string, () => void>();
   /** The answers that hide what is typed, which the saved session leaves out. */
   readonly #secretAnswers = new Set<string>();
   readonly #sessions = new Map<string, AssetSession>();
@@ -323,6 +330,10 @@ export class WorkspaceStore {
       ),
       client.subscribe("chat.listed", ({ chat }) => this.chats.listed(chat)),
       client.subscribe("chat.removed", ({ chatId }) => this.chats.removed(chatId)),
+      client.subscribe("chat.model", ({ model }) => {
+        this.chats.modelMoved(model);
+        for (const chat of this.#chats.values()) chat.moveModel(model);
+      }),
       this.agents.start(),
       this.agents.state.subscribe(() => this.#onAgents()),
       this.state.subscribe(() => this.#updateSeen()),
@@ -620,21 +631,73 @@ export class WorkspaceStore {
     }
   }
 
-  /** Brings the chat's latest model forward: the tab that shows it, or a new tab, quietly when the file is gone. */
+  /** The open model with the key, or null when no tab shows it. */
+  openModel(key: string): OpenModel | null {
+    for (const model of Object.values(this.models.get())) if (model.key === key) return model;
+    return null;
+  }
+
+  /**
+   * The model a chat is on, by key and where Arcue last saw it: its latest model line or state as far as the window
+   * read the chat, else the first model of its row in the list.
+   */
+  #modelOfChat(chatId: string): { key: string; path: string | null } | null {
+    const state = this.#chats.get(chatId)?.state.get().chat ?? null;
+    const on = state === null ? null : chatModelOf(state);
+    const listed = this.chats.summary(chatId)?.models ?? [];
+    if (on !== null)
+      return { key: on.key, path: on.path ?? listed.find((model) => model.asset === on.key)?.path ?? null };
+    const first = listed[0];
+    return first ? { key: first.asset, path: first.path } : null;
+  }
+
+  /**
+   * Brings the chat's model forward, so the next message is about it: the tab that shows it, by key or else by path, or
+   * a new tab, quietly when the file is gone.
+   */
   #bringForward(chatId: string): void {
-    const path = this.chats.summary(chatId)?.models[0]?.path;
-    if (!path) return;
-    const shown = [...this.#sessions.values()].find((session) => session.state.get().summary.path === path);
+    const model = this.#modelOfChat(chatId);
+    if (model === null) return;
+    const shown =
+      this.openModel(model.key) ??
+      Object.values(this.models.get()).find((open) => open.key === null && open.path === model.path);
     if (shown) {
       this.activate(shown.assetId);
       return;
     }
-    if (this.#bringing.has(path)) return;
+    const { path } = model;
+    if (!path || this.#bringing.has(path)) return;
     this.#bringing.add(path);
+    this.bringing.set({ chatId });
     void this.client
       .execute("asset.open", { path })
       .catch(() => undefined)
-      .finally(() => this.#bringing.delete(path));
+      .finally(() => {
+        this.#bringing.delete(path);
+        if (this.bringing.get().chatId === chatId) this.bringing.set({ chatId: null });
+      });
+  }
+
+  /** Follows the model a new tab shows, as its file is renamed or gets its key. */
+  #watchModel(session: AssetSession): void {
+    const { assetId } = session;
+    const update = () => {
+      const next = openModelOf(session.state.get());
+      const known = this.models.get()[assetId];
+      if (known && known.key === next.key && known.path === next.path && known.name === next.name) return;
+      this.models.set({ ...this.models.get(), [assetId]: next });
+    };
+    update();
+    this.#modelWatches.get(assetId)?.();
+    this.#modelWatches.set(assetId, session.state.subscribe(update));
+  }
+
+  /** Stops following a tab's model once the tab goes. */
+  #unwatchModel(assetId: string): void {
+    this.#modelWatches.get(assetId)?.();
+    this.#modelWatches.delete(assetId);
+    const { [assetId]: gone, ...rest } = this.models.get();
+    if (gone) this.models.set(rest);
   }
 
   /** A chat left the list for good. The window forgets it; when it showed it, it shows a new chat with its text. */
@@ -783,6 +846,7 @@ export class WorkspaceStore {
     const state = session?.viewState() ?? null;
     session?.dispose();
     this.#sessions.delete(assetId);
+    this.#unwatchModel(assetId);
     this.#openedFrom.delete(assetId);
     this.#removeTab(assetId);
     return state;
@@ -803,6 +867,7 @@ export class WorkspaceStore {
       void session.reportState();
       session.dispose();
       this.#sessions.delete(assetId);
+      this.#unwatchModel(assetId);
     }
     this.#openedFrom.delete(assetId);
     this.#removeTab(assetId);
@@ -854,6 +919,7 @@ export class WorkspaceStore {
       };
       session = new AssetSession(summary, this.#host);
       this.#sessions.set(assetId, session);
+      this.#watchModel(session);
       const { tabs, active } = this.state.get();
       const opening = path === undefined ? undefined : this.#openingOf(path);
       const entry: TabEntry = { kind: "asset", id: assetId };
@@ -1434,6 +1500,8 @@ export class WorkspaceStore {
     this.chats.dispose();
     for (const session of this.#sessions.values()) session.dispose();
     this.#sessions.clear();
+    for (const unwatch of this.#modelWatches.values()) unwatch();
+    this.#modelWatches.clear();
     this.#openings.clear();
     this.#openedFrom.clear();
   }

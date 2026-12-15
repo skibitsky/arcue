@@ -3590,13 +3590,6 @@ button.slot-pick:hover .nm {
   text-align: center;
 }
 
-.chat-none {
-  margin: auto;
-  padding: var(--space-24);
-  color: var(--text-muted);
-  text-align: center;
-}
-
 .chat-history {
   flex: 1;
   min-height: 0;
@@ -3742,6 +3735,21 @@ button.slot-pick:hover .nm {
 .cm-meta {
   color: var(--text-faint);
   font-size: var(--text-sm);
+}
+
+.cm-comments-open {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.cm-comments-open:hover {
+  color: var(--text-muted);
 }
 
 .cm-chips,
@@ -4043,6 +4051,36 @@ button.slot-pick:hover .nm {
   to {
     rotate: 360deg;
   }
+}
+
+.cm-model {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: var(--space-4) 0;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+}
+
+.cm-model::before,
+.cm-model::after {
+  content: "";
+  flex: 1 0 var(--space-16);
+  height: 1px;
+  background: var(--line);
+}
+
+.cm-model .cm-ic {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.cm-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cm-notice {
