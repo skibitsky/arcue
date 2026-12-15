@@ -424,11 +424,14 @@ export class WorkspaceStore {
   }
 
   /**
-   * Puts text that did not reach a chat back in its box, before what was typed there since. Once the chat is gone, as
-   * when another window deleted it meanwhile, the text goes to the box of the chat the window shows.
+   * Puts text that did not reach a chat back in its box, before what was typed there since. Once the person can't go
+   * back to the chat, as when another window deleted it meanwhile or when it was a new chat this text would have
+   * started, the text goes to the box of the chat the window shows.
    */
   returnDraft(chatId: string, text: string): void {
-    const target = this.#gone.has(chatId) ? this.state.get().chat.id : chatId;
+    const shown = this.state.get().chat.id;
+    const lost = this.#gone.has(chatId) || (chatId !== shown && this.#isNew(chatId));
+    const target = lost ? shown : chatId;
     const typed = this.draft(target);
     this.setDraft(target, typed.trim() === "" ? text : `${text}\n\n${typed}`);
   }

@@ -276,6 +276,27 @@ describe("ChatPanel", () => {
     expect(store.draft(earlier)).toBe("");
   });
 
+  it("puts the first message of a new chat that could not start in the box of the chat that shows by then", async () => {
+    const { client, chat, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const first = store.state.get().chat.id;
+    const user = userEvent.setup();
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "Make the arms longer");
+    const sends = holdCommand(client, "chat.send");
+    await user.keyboard("{Enter}");
+    await user.click(within(chat).getByRole("button", { name: "New chat" }));
+    const second = store.state.get().chat.id;
+    expect(second).not.toBe(first);
+    await act(async () => {
+      sends[0]?.refuse(new Error("ChatGPT is busy."));
+      await flush();
+    });
+    expect(store.draft(second)).toBe("Make the arms longer");
+    expect(store.draft(first)).toBe("");
+    expect((within(chat).getByRole("textbox", { name: "Message to Codex" }) as HTMLTextAreaElement).value).toBe(
+      "Make the arms longer",
+    );
+  });
+
   it("marks the chosen option of the agent's question as pressed", async () => {
     const { client, chat, chatId } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     act(() =>
