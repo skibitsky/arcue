@@ -90,10 +90,12 @@ export {
 } from "./bridge";
 export type { Change, ChangeCause, ChangeEntry, ChangeFile } from "./changes";
 export {
+  CHANGES_FORMAT,
   changeCauseSchema,
   changeEntrySchema,
   changeFileSchema,
   changeIdSchema,
+  changeRecordSchema,
   changeSchema,
   chatIdSchema,
   sha256Schema,
@@ -241,14 +243,14 @@ export {
 } from "./review";
 export type { RoundComment, RoundData } from "./round";
 export { roundCommentSchema, roundDataSchema } from "./round";
-export type { AgentSettings, CoordinateConvention, Settings, VersionSettings } from "./settings";
+export type { AgentSettings, CoordinateConvention, Settings, VersionHistorySettings } from "./settings";
 export {
   agentSettingsSchema,
   coordinateConventionSchema,
   DEFAULT_VERSIONS_KEPT,
   DEFAULT_VERSIONS_LIMIT_MB,
   settingsSchema,
-  versionSettingsSchema,
+  versionHistorySettingsSchema,
 } from "./settings";
 export { binaryFrameCodec } from "./transport/binary-codec";
 export type { EmitterPortLike, MessageEndpoint, PortLike, Transfer } from "./transport/endpoint";

@@ -39,7 +39,7 @@ import { WebSocket } from "ws";
 import { BROWSER_STOPPED, connectForOpen } from "./routing";
 import { run } from "./run";
 import type { ArcueServer, ServeOptions, ServeStop } from "./serve";
-import { localHosts, startServer } from "./serve";
+import { localHosts, serveTools, startServer } from "./serve";
 import { heldLockFiles, holdLockElsewhere } from "./test-locks";
 
 let temp: string;
@@ -1070,5 +1070,24 @@ describe("arcue serve on its own", () => {
     const second = await serve({ checkMs: 20 });
     rmSync(join(webUi, "index.html"));
     await expect(second.stopped).resolves.toMatchObject({ reason: "removed" });
+  });
+});
+
+describe("arcue serve's tools for agents", () => {
+  it("runs this command's arcue mcp for the serve core, as Node under the installed app's Electron", () => {
+    const node = { argv: ["/usr/bin/node", "/opt/arcue/arcue.js"], execPath: "/usr/bin/node", versions: {} };
+    expect(serveTools("/data", node)).toMatchObject({
+      command: "/usr/bin/node",
+      args: ["/opt/arcue/arcue.js", "mcp", "--core", "serve"],
+      env: { ARCUE_USER_DATA: "/data" },
+    });
+    expect(serveTools("/data", node)?.env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+
+    const electron = {
+      argv: ["/Applications/Arcue.app/Contents/MacOS/Arcue", "/Applications/Arcue.app/Contents/Resources/cli/arcue.js"],
+      execPath: "/Applications/Arcue.app/Contents/MacOS/Arcue",
+      versions: { electron: "39.0.0" },
+    };
+    expect(serveTools("/data", electron)?.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", ARCUE_USER_DATA: "/data" });
   });
 });

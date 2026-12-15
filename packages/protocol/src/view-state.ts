@@ -164,6 +164,19 @@ export const viewStateSchema = z.object({
   note: z.string().max(100_000).optional(),
   /** Text typed in the tab's chat with an agent, not sent yet. */
   chat: z.string().max(100_000).optional(),
+  /**
+   * Answers typed or chosen for the agent's questions in the tab's chat, not sent yet, by the request's item id and the
+   * question's id. Answers to questions that hide what is typed, such as a password, stay out.
+   */
+  answers: z
+    .record(z.string().min(1), z.record(z.string().min(1), z.string().max(10_000)))
+    .optional()
+    .catch(undefined),
+  /**
+   * True when the tab never showed the model, as while it loaded or after it failed to load: only what the person typed
+   * and the comment box count, and the rest stands in for a view it never had.
+   */
+  unseen: z.literal(true).optional(),
   /** Text typed in the tab's field for the model's new file name, without its extension, while the field is open. */
   rename: z.string().max(1_000).optional().catch(undefined),
   /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */

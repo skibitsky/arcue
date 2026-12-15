@@ -9,7 +9,7 @@ import type {
   FileRole,
   IncomingRequest,
   Settings,
-  VersionSettings,
+  VersionHistorySettings,
   ViewLayout,
   ViewState,
 } from "@arcue/protocol";
@@ -120,6 +120,15 @@ type ViewHandlers = {
 
 const TOAST_MS = 3200;
 const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, rows: 2, quad: 4 };
+/** Windows this narrow show the chat over the model rather than beside it, as `workspace.css` lays them out. */
+const NARROW_WINDOW = "(max-width: 760px)";
+
+/** Whether the window is too narrow to show the chat beside the model, so it starts hidden. */
+function narrowWindow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(NARROW_WINDOW).matches
+    : false;
+}
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
@@ -180,7 +189,7 @@ export class WorkspaceStore {
       connection: options.client.connectionState,
       settings: null,
       dropPrompt: null,
-      chatOpen: true,
+      chatOpen: !narrowWindow(),
       settingsPage: null,
     });
     this.agents = new AgentsStore(options.client, options.openUrl ?? browserOpen);
@@ -683,15 +692,21 @@ export class WorkspaceStore {
   }
 
   /** Sets how many versions of each model Arcue keeps copies of, or how much space they may take. */
-  async setVersions(change: VersionSettings): Promise<void> {
+  async setVersionHistory(change: VersionHistorySettings): Promise<void> {
     const previous = this.state.get().settings;
     if (!previous) return;
-    const versions: VersionSettings = { ...previous.versions, ...change };
-    if (previous.versions?.keep === versions.keep && previous.versions?.limitMB === versions.limitMB) return;
-    const optimistic = { ...previous, versions };
+    const versionHistory: VersionHistorySettings = { ...previous.versionHistory, ...change };
+    const before = previous.versionHistory;
+    if (
+      before?.maxVersionsPerModel === versionHistory.maxVersionsPerModel &&
+      before?.maxMegabytesPerModel === versionHistory.maxMegabytesPerModel
+    ) {
+      return;
+    }
+    const optimistic = { ...previous, versionHistory };
     this.state.patch({ settings: optimistic });
     try {
-      this.state.patch({ settings: await this.client.execute("settings.set", { versions: change }) });
+      this.state.patch({ settings: await this.client.execute("settings.set", { versionHistory: change }) });
     } catch (error) {
       if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
       this.notify({ message: messageOf(error), kind: "alert" });

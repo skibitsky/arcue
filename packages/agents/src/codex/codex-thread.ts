@@ -96,6 +96,10 @@ export class CodexThread implements AgentThread {
   readonly #changes = new Map<string, string[]>();
   /** Turns Arcue ended without Codex, whose late items and end it drops. */
   readonly #abandoned = new Set<string>();
+  /** Steered inputs a turn's end gave back as unsent, so a late answer to their steer doesn't also count them as taken. */
+  readonly #givenBack = new WeakSet<AgentInput>();
+  /** The chat ids of summaries Codex started in the running turn and has not finished. */
+  readonly #compacting = new Set<string>();
   #turnId: string | null = null;
   /** When the running turn started, on the host's clock. */
   #turnStartedAt: number | null = null;
@@ -105,6 +109,8 @@ export class CodexThread implements AgentThread {
   /** The tag of the message whose start Codex answered too late, until a turn starts. */
   #late: string | null = null;
   #closed = false;
+  /** Why the program ended while a turn was starting, which that start rejects with. */
+  #lostWhileStarting: AgentProblem | null = null;
   #retrying = false;
   /** Whether Codex showed that it keeps the ids Arcue gives messages, which proves a steer arrived. */
   #echoesTags = false;
@@ -188,6 +194,7 @@ export class CodexThread implements AgentThread {
     this.#starting = true;
     this.#stopWanted = false;
     this.#late = null;
+    let turnId: string;
     try {
       const result = await this.#host.rpc.request(
         "turn/start",
@@ -201,8 +208,7 @@ export class CodexThread implements AgentThread {
         },
         { timeoutMs: START_TIMEOUT_MS },
       );
-      const { turn } = turnResult.parse(result);
-      if (this.#starting) this.#began(turn.id);
+      turnId = turnResult.parse(result).turn.id;
     } catch (error) {
       if (this.#starting) this.#starting = false;
       this.#stopWanted = false;
@@ -215,6 +221,8 @@ export class CodexThread implements AgentThread {
       if (reason.code === "outdated" || reason.code === "incompatible") this.#host.outdated(reason);
       throw new AgentProblemError(reason);
     }
+    if (this.#lostWhileStarting) throw new AgentProblemError(this.#lostWhileStarting);
+    if (this.#starting) this.#began(turnId);
   }
 
   async steer(input: AgentInput): Promise<boolean> {
@@ -228,7 +236,7 @@ export class CodexThread implements AgentThread {
         input: userInput(input),
         ...(input.tag ? { clientUserMessageId: input.tag } : {}),
       });
-      return true;
+      return !this.#givenBack.has(input);
     } catch (error) {
       if (input.tag !== null) this.#steers.delete(input.tag);
       this.#host.log(`Codex did not take a message into its turn: ${String(error)}`);
@@ -258,7 +266,10 @@ export class CodexThread implements AgentThread {
       },
       (error: unknown) => {
         this.#host.log(`Codex did not take a stop: ${String(error)}`);
-        if (error instanceof RpcError && this.#turnId === turnId) this.#ended("interrupted", null);
+        if (error instanceof RpcError && this.#turnId === turnId) {
+          this.#abandoned.add(turnId);
+          this.#ended("interrupted", null);
+        }
       },
     );
   }
@@ -301,6 +312,11 @@ export class CodexThread implements AgentThread {
   lost(reason: AgentProblem): void {
     if (this.#closed) return;
     if (this.#turnId !== null) this.#ended("failed", reason);
+    if (this.#starting) {
+      this.#starting = false;
+      this.#stopWanted = false;
+      this.#lostWhileStarting = reason;
+    }
     this.#closed = true;
     this.#expireRequests();
     this.#cancelInterruptTimer?.();
@@ -322,6 +338,7 @@ export class CodexThread implements AgentThread {
         if (!parsed.success) {
           this.#unreadable(method, parsed.error);
           const turnId = turnIdOf(params);
+          if (turnId !== null && this.#abandoned.delete(turnId)) return;
           if (this.running && (turnId === null || this.#turnId === null || turnId === this.#turnId)) {
             this.#ended("failed", problem("incompatible", "Arcue couldn't read how Codex ended this turn."));
           }
@@ -354,12 +371,17 @@ export class CodexThread implements AgentThread {
           this.#received(raw);
           return;
         }
+        const id = itemKey(turnId ?? this.#turnId, raw.id);
+        if (raw.type === "contextCompaction") {
+          const done = method === "item/completed";
+          if (done) this.#compacting.delete(id);
+          else this.#compacting.add(id);
+          this.#emit({ type: "item", item: compaction(id, done ? "done" : "running") });
+          return;
+        }
         if (raw.type === "fileChange") this.#changes.set(raw.id, changedPaths(raw));
-        const item =
-          raw.type === "contextCompaction"
-            ? compaction(raw.id, method === "item/completed")
-            : chatItemOf(raw, this.#tools);
-        if (item) this.#emit({ type: "item", item: { ...item, id: itemKey(turnId ?? this.#turnId, item.id) } });
+        const item = chatItemOf(raw, this.#tools);
+        if (item) this.#emit({ type: "item", item: { ...item, id } });
         return;
       }
       case "item/agentMessage/delta": {
@@ -566,7 +588,12 @@ export class CodexThread implements AgentThread {
     this.#expireRequests();
     this.#clearRetry();
     this.#changes.clear();
+    for (const id of this.#compacting) {
+      this.#emit({ type: "item", item: compaction(id, outcome === "completed" ? "done" : "stopped") });
+    }
+    this.#compacting.clear();
     const unsent = this.#echoesTags ? [...this.#steers.values()] : [];
+    for (const input of unsent) this.#givenBack.add(input);
     this.#steers.clear();
     if (turnId !== null) this.#emit({ type: "item", item: turnItem(turnId, outcome, durationMs ?? measured) });
     this.#emit({ type: "turn-ended", outcome, problem: reason, unsent });

@@ -2,7 +2,8 @@ import type { AgentProviderId, AgentStatus, ChatItem, ChatQueued, ChatState, Set
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { agentInfo, isConnected, percent, resetTime, timeUntil, windowName } from "../agents";
-import { isSubmitKey } from "../shortcuts";
+import { plural } from "../format";
+import { isPromptKey, isSubmitKey } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
 import { agentStatus, type ChatSession, type ChatView, earlierOf, hasEarlier } from "../store/chat";
 import { queuedComments } from "../store/history";
@@ -27,6 +28,8 @@ const MAX_MESSAGE_CHARS = 100_000;
 const SLOW_START_MS = 5000;
 /** How full a usage window must be before the chat mentions it. */
 const NEARLY_PERCENT = 90;
+/** Stands for every queued comment in `commentsOnTheirWay`, while a queued message will take them. */
+const ALL_QUEUED = "*";
 
 /** What keeps the agent from taking a message, which the chat explains above the box to write in. */
 type Blocker =
@@ -71,7 +74,11 @@ export function ChatPanel({
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
   const setup = status !== null && (!connected || status.state === "missing");
-  const limitResetsAt = useMemo(() => trailingLimitReset(state), [state]);
+  const limit = useMemo(() => trailingLimit(state), [state]);
+  const [triedAgain, setTriedAgain] = useState<string | null>(null);
+  const [boxFocus, setBoxFocus] = useState(0);
+  const room = status !== null && hasRoom(status);
+  const limitResetsAt = limit && limit.id !== triedAgain && !room ? limit.resetsAt : null;
   const blockedState = status && !setup ? status.state : null;
   const blocker = useMemo(
     () => (blockedState === null ? null : blockerOf(blockedState, limitResetsAt, now)),
@@ -94,13 +101,24 @@ export function ChatPanel({
     if (lastStopped && provider) void agents.check(provider);
   }, [agents, provider, lastStopped]);
 
+  const copying = useRef(false);
   const copyPrompt = useCallback(async () => {
-    const text = session.state.get().chatDraft;
-    if (text.trim() !== "") {
-      if (!(await session.addTextComment(text))) return;
-      if (session.state.get().chatDraft === text) session.setChatDraft("");
+    if (copying.current) return;
+    copying.current = true;
+    try {
+      const text = session.state.get().chatDraft;
+      if (text.trim() !== "") {
+        session.setChatDraft("");
+        if (!(await session.addTextComment(text))) {
+          const typed = session.state.get().chatDraft;
+          session.setChatDraft(typed.trim() === "" ? text : `${text}\n\n${typed}`);
+          return;
+        }
+      }
+      await session.copyPrompt();
+    } finally {
+      copying.current = false;
     }
-    await session.copyPrompt();
   }, [session]);
 
   const context = useMemo<ItemContext>(
@@ -108,7 +126,11 @@ export function ChatPanel({
       name,
       company: provider ? agentInfo(provider).company : "",
       program: provider ? agentInfo(provider).program : "",
-      retry: () => void chat.send("Continue", "now"),
+      retry: () => {
+        const review = session.state.get().review;
+        const comments = review ? queuedComments(review).map((comment) => comment.id) : [];
+        void chat.send("Continue", "now", comments);
+      },
       restart: () => {
         const last = chat.state.get().chat?.items.findLast((item) => item.kind === "user");
         void chat.clear().then(() => {
@@ -166,9 +188,21 @@ export function ChatPanel({
         />
       )}
       <div className="panel-foot chat-foot">
-        {!setup && state ? <Queue chat={chat} queue={state.queue} paused={state.paused} /> : null}
+        {!setup && state ? (
+          <Queue chat={chat} session={session} queue={state.queue} paused={state.paused} carrier={carrierOf(state)} />
+        ) : null}
         {status && blocker ? (
-          <BlockerBanner store={store} status={status} blocker={blocker} now={now} copyPrompt={copyPrompt} />
+          <BlockerBanner
+            store={store}
+            status={status}
+            blocker={blocker}
+            now={now}
+            copyPrompt={copyPrompt}
+            tryAgain={() => {
+              if (limit) setTriedAgain(limit.id);
+              setBoxFocus((count) => count + 1);
+            }}
+          />
         ) : status && !setup ? (
           <NearlyNote status={status} now={now} />
         ) : null}
@@ -184,6 +218,7 @@ export function ChatPanel({
           loading={loading}
           blocked={blocker !== null}
           copyPrompt={copyPrompt}
+          focusRequest={boxFocus}
         />
       </div>
     </aside>
@@ -238,17 +273,24 @@ function blockerOf(state: AgentStatus["state"], limitResetsAt: number | null, no
 }
 
 /**
- * When the usage limit that refused the chat's last message resets: the limit notice the chat ended with, before
+ * The usage limit that refused the chat's last message, and when it resets: the limit notice the chat ended with, before
  * anything the agent did after it. A full usage bar alone blocks nothing, since the agent may still have credits.
  */
-function trailingLimitReset(state: ChatState | null): number | null {
+function trailingLimit(state: ChatState | null): { id: string; resetsAt: number | null } | null {
   if (!state) return null;
   for (let index = state.items.length - 1; index >= 0; index--) {
     const item: ChatItem | undefined = state.items[index];
     if (!item || item.kind === "agent" || item.kind === "step") return null;
-    if (item.kind === "notice" && item.problem?.code === "limit") return item.problem.resetsAt ?? null;
+    if (item.kind === "notice" && item.problem?.code === "limit") {
+      return { id: item.id, resetsAt: item.problem.resetsAt ?? null };
+    }
   }
   return null;
+}
+
+/** Whether the agent says its plan has room again: it reports its usage, and none of it is used up. */
+function hasRoom(status: AgentStatus): boolean {
+  return status.usage?.windows.every((window) => window.usedPercent < 100) ?? false;
 }
 
 /** The notices a banner above the box explains, which the conversation leaves out while it shows. */
@@ -543,13 +585,19 @@ function Retrying({ text, company }: { text: string; company: string }) {
 
 const Queue = memo(function Queue({
   chat,
+  session,
   queue,
   paused,
+  carrier,
 }: {
   chat: ChatSession;
+  session: AssetSession;
   queue: readonly ChatQueued[];
   paused: boolean;
+  /** The queued message that takes the queued comments when it goes, as `carrierOf` tells. */
+  carrier: string | null;
 }) {
+  const waiting = useSelect(session.state, (view) => (view.review ? queuedComments(view.review).length : 0));
   if (queue.length === 0) return null;
   return (
     <div className="chat-queue">
@@ -564,7 +612,7 @@ const Queue = memo(function Queue({
       <ol aria-label="Queued messages">
         {queue.map((entry) => (
           <li key={entry.id} className="chat-queued">
-            <span>{entry.text || "Comments only"}</span>
+            <QueuedText entry={entry} comments={entry.id === carrier ? waiting : 0} />
             {entry.held ? null : (
               <IconButton small icon="trash" label="Remove from queue" onClick={() => void chat.unqueue(entry.id)} />
             )}
@@ -575,18 +623,33 @@ const Queue = memo(function Queue({
   );
 });
 
+/** A queued message's text, and how many queued comments it takes with it. */
+function QueuedText({ entry, comments }: { entry: ChatQueued; comments: number }) {
+  if (comments === 0) return <span>{entry.text || "Comments only"}</span>;
+  if (entry.text === "") return <span>{plural(comments, "comment")}</span>;
+  return (
+    <span>
+      {entry.text}
+      <span className="chat-faint"> · {plural(comments, "comment")}</span>
+    </span>
+  );
+}
+
 function BlockerBanner({
   store,
   status,
   blocker,
   now,
   copyPrompt,
+  tryAgain,
 }: {
   store: WorkspaceStore;
   status: AgentStatus;
   blocker: Blocker;
   now: number;
   copyPrompt: () => Promise<void>;
+  /** Lets the person send again, as after they added credits. */
+  tryAgain: () => void;
 }) {
   const agents = store.agents;
   const busy = useSelect(agents.state, (view) => view.busy);
@@ -608,6 +671,9 @@ function BlockerBanner({
           <button type="button" className="chat-btn is-white" onClick={() => agents.open(provider, info.usageUrl)}>
             Manage usage
             <Icon name="external" />
+          </button>
+          <button type="button" className="chat-btn" onClick={tryAgain}>
+            Try again
           </button>
           <button type="button" className="chat-btn is-quiet" onClick={() => void copyPrompt()}>
             Copy prompt instead
@@ -745,6 +811,7 @@ const Composer = memo(function Composer({
   blocked,
   loading,
   copyPrompt,
+  focusRequest,
 }: {
   store: WorkspaceStore;
   session: AssetSession;
@@ -760,6 +827,8 @@ const Composer = memo(function Composer({
   /** Whether the chat or the agent is still loading, so the box waits. */
   loading: boolean;
   copyPrompt: () => Promise<void>;
+  /** Counts the times the banner above asked to focus the box to write in, as once the person may send again. */
+  focusRequest: number;
 }) {
   const text = useSelect(session.state, (view) => view.chatDraft);
   const review = useSelect(session.state, (view) => view.review);
@@ -767,7 +836,11 @@ const Composer = memo(function Composer({
   const frozen = useSelect(chat.state, (view) => view.chat?.frozen ?? null);
   const onTheirWay = useSelect(chat.state, commentsOnTheirWay);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusRequest > 0) fieldRef.current?.focus();
+  }, [focusRequest]);
   const drafts = useMemo(() => {
+    if (onTheirWay === ALL_QUEUED) return [];
     const queued = review ? queuedComments(review) : [];
     const shown = new Set(onTheirWay.split(" "));
     return queued.filter((comment) => !shown.has(comment.id));
@@ -796,19 +869,33 @@ const Composer = memo(function Composer({
     const typed = session.state.get().chatDraft;
     session.setChatDraft(typed.trim() === "" ? sent : `${sent}\n\n${typed}`);
   };
+  const promptKey = useRef<() => void>(() => undefined);
+  useLayoutEffect(() => {
+    promptKey.current = copy ? () => void copyPrompt() : () => void send("now");
+  });
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!isPromptKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) promptKey.current();
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, []);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent;
     if (native.isComposing) return;
     const modEnter = native.key === "Enter" && (native.metaKey || native.ctrlKey);
     if (copy && (isSubmitKey(native) || modEnter)) {
       event.preventDefault();
-      void copyPrompt();
+      if (!native.repeat) void copyPrompt();
     } else if (modEnter && native.shiftKey) {
       event.preventDefault();
-      void send(working ? "queue" : "now");
+      if (!native.repeat) void send(working ? "queue" : "now");
     } else if (isSubmitKey(native) || modEnter) {
       event.preventDefault();
-      void send("now");
+      if (!native.repeat) void send("now");
     } else if (event.key === "Escape") {
       if (working) {
         event.preventDefault();
@@ -934,15 +1021,25 @@ const Composer = memo(function Composer({
 
 /**
  * The queued comments a message already carries on its way to the agent, which the composer stops showing: the message
- * on its way to the core, and the one the agent works on before its round is saved. Ids joined by spaces, so the
- * composer renders only when they change.
+ * on its way to the core, every one while a queued message will take them, and the ones of the message the agent works
+ * on before its round is saved. Ids joined by spaces, or `ALL_QUEUED`, so the composer renders only when they change.
  */
 function commentsOnTheirWay(view: ChatView): string {
   if (view.outgoing) return view.outgoing.item.comments.join(" ");
   const chat = view.chat;
   if (!chat || chat.status === "idle") return "";
+  if (carrierOf(chat) !== null) return ALL_QUEUED;
   const last = chat.items.findLast((item) => item.kind === "user" && item.delivery === "turn");
   return last?.kind === "user" && last.failed === undefined ? last.comments.join(" ") : "";
+}
+
+/**
+ * The queued message that takes the queued comments when it goes, once the running turn ends: the first that carries no
+ * comments of its own. Null while no turn runs, since the next message the person sends takes them then.
+ */
+function carrierOf(chat: ChatState): string | null {
+  if (chat.status === "idle") return null;
+  return chat.queue.find((entry) => !entry.held)?.id ?? null;
 }
 
 /** Whether the chat has something to show: it read its file, or it holds messages while it reads it again. */

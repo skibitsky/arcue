@@ -59,6 +59,8 @@ export interface MemoryPlatformOptions {
   agents?: AgentHost;
   /** Opens a database for the core, as a host opens `arcue.db`. Without it, as in the web host, the core keeps none. */
   openDatabase?: () => Database;
+  /** Whether the files last only while the host runs, as in the web host, rather than stand in for a disk, as in tests. */
+  transient?: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -83,6 +85,7 @@ export class MemoryPlatform implements Platform {
   readonly #lockTimeoutMs: number | undefined;
   readonly agents: AgentHost | undefined;
   readonly openDatabase: (() => Database) | undefined;
+  readonly transient: boolean;
 
   constructor(options: MemoryPlatformOptions = {}) {
     this.clock = options.clock ?? new ManualClock();
@@ -93,6 +96,7 @@ export class MemoryPlatform implements Platform {
     this.#lockTimeoutMs = options.lockTimeoutMs;
     this.agents = options.agents;
     this.openDatabase = options.openDatabase;
+    this.transient = options.transient ?? false;
     for (const [path, data] of Object.entries(options.files ?? {})) this.#write(this.#resolve(path, true), data);
     for (const [path, target] of Object.entries(options.symlinks ?? {})) this.#link(path, target);
   }

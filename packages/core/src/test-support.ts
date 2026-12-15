@@ -362,6 +362,7 @@ export class RecordingPlatform extends MemoryPlatform {
       writeClipboard: (text) => this.writeClipboard(text),
       agents: this.agents,
       ...(this.openDatabase ? { openDatabase: this.openDatabase } : {}),
+      transient: this.transient,
     };
   }
 
@@ -480,13 +481,18 @@ function inProcessWorker(importers: readonly Importer[]): ImportWorker {
   return { endpoint: coreSide, terminate: () => coreSide.close() };
 }
 
+/** A copy of a version's file in a repository's objects folder, named by its SHA-256. */
+const COPY = /\/\.arcue\/objects\/[0-9a-f]{64}$/;
+
 /**
  * The changes cores made under a reviews root or to the settings file without holding that root's or the settings'
- * lock. The test's own changes are never listed.
+ * lock. The test's own changes are never listed, nor a copy written in one step under its SHA-256, which a core writes
+ * before it takes the lock.
  */
 export function unlockedWrites(platform: RecordingPlatform): PlatformLogEntry[] {
   return platform.log.filter((entry) => {
     if (entry.actor === null || entry.op === "lock" || entry.op === "unlock") return false;
+    if (entry.op === "writeAtomic" && COPY.test(entry.path)) return false;
     const key = lockFor(platform, entry.path);
     return key !== null && !entry.held.includes(key);
   });
@@ -561,6 +567,8 @@ export async function startTestCore(
      * A function opens the file in its place, so a test can change the connection or fail to open it.
      */
     database?: boolean | ((path: string) => Database);
+    symlinks?: Record<string, string>;
+    transient?: boolean;
   } = {},
 ): Promise<TestCore> {
   const clock = new ManualClock(Date.UTC(2026, 9, 8, 14, 2));
@@ -575,6 +583,8 @@ export async function startTestCore(
     clipboard: options.clipboard ? "available" : "unavailable",
     ...(options.lockTimeoutMs === undefined ? {} : { lockTimeoutMs: options.lockTimeoutMs }),
     ...(options.agents ? { agents: options.agents } : {}),
+    ...(options.symlinks ? { symlinks: options.symlinks } : {}),
+    ...(options.transient ? { transient: true } : {}),
   });
   onTestFinished(() => expect(unlockedWrites(platform)).toEqual([]));
   const errors: unknown[] = [];
@@ -598,10 +608,16 @@ export interface SecondCore {
 /** Starts a second core, "core-2", on the test's files, clock and locks, as another process on the computer would. */
 export async function startSecondCore(
   test: TestCore,
-  options: { core?: Partial<ArcueCoreOptions>; importers?: readonly Importer[] } = {},
+  options: {
+    core?: Partial<ArcueCoreOptions>;
+    importers?: readonly Importer[];
+    /** Puts something around the core's view of the platform, such as a hold on its locks. */
+    wrap?: (platform: Platform) => Platform;
+  } = {},
 ): Promise<SecondCore> {
   const errors: unknown[] = [];
-  const platform = test.platform.forCore("core-2", options.importers ? { importers: options.importers } : {});
+  const view = test.platform.forCore("core-2", options.importers ? { importers: options.importers } : {});
+  const platform = options.wrap?.(view) ?? view;
   const core = await ArcueCore.start({
     platform,
     formatClockTime: testClockTime,

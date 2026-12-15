@@ -190,7 +190,7 @@ function Tab({
             {session ? (
               <>
                 <AssetTabLabel session={session} />
-                <ChatMark store={store} assetId={session.assetId} />
+                <ChatMark store={store} session={session} />
               </>
             ) : opening ? (
               <OpeningTabLabel opening={opening} />
@@ -403,9 +403,18 @@ function TabRename({
   );
 }
 
-/** The tab's mark while its agent chat works, or waits for the person. */
-function ChatMark({ store, assetId }: { store: WorkspaceStore; assetId: string }) {
-  const status = useSelect(store.chat(assetId).state, (view) => view.chat?.status ?? "idle");
+/**
+ * The tab's mark while its agent chat works, or waits for the person. Where agents run, it reads the chat once the model
+ * loaded, so a chat the window never showed, as after a reload, is marked too.
+ */
+function ChatMark({ store, session }: { store: WorkspaceStore; session: AssetSession }) {
+  const chat = store.chat(session.assetId);
+  const agents = useSelect(store.agents.state, (state) => (state.providers?.length ?? 0) > 0);
+  const loaded = useSelect(session.state, (state) => state.summary.status !== "loading");
+  useEffect(() => {
+    if (agents && loaded) void chat.load();
+  }, [chat, agents, loaded]);
+  const status = useSelect(chat.state, (view) => view.chat?.status ?? "idle");
   if (status === "working") return <span className="tab-mark is-working" role="img" aria-label="Agent working" />;
   if (status === "waiting") {
     return <span className="tab-mark is-waiting" role="img" aria-label="Agent waiting for you" />;

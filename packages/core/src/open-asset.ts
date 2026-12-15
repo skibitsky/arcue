@@ -168,6 +168,12 @@ export class OpenAsset {
    */
   #baseline: string | null = null;
 
+  /**
+   * The composition file Arcue itself last wrote, by its id, or null where Arcue removed it, and when, until a version
+   * shows that file: that version is Arcue's own change, unless another of its files was written later.
+   */
+  ownComposition: { id: string | null; at: number } | null = null;
+
   /** The latest agent turns in the asset's chat, oldest first: when each started, and when it ended, or null while it runs. */
   #turns: { cause: ChatCause; startedAt: number; endedAt: number | null }[] = [];
 

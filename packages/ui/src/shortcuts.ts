@@ -113,15 +113,23 @@ function paneKey(event: KeyboardEvent, session: AssetSession): boolean {
 }
 
 /**
- * Cmd+Enter or Ctrl+Enter copies the prompt from anywhere in the window, also while typing or on a button that opens a
- * menu with Enter, so it runs before the window's other keys. A focused link keeps it, since browsers open the link in
- * a new tab with it, and so does a field marked `data-keeps-mod-enter`, such as the chat's, where it sends. Returns
- * true when the key was used.
+ * Whether the key is Cmd+Enter or Ctrl+Enter, which sends the queue from anywhere in the window, also while typing or on
+ * a button that opens a menu with Enter, so it runs before the window's other keys. A focused link keeps it, since
+ * browsers open the link in a new tab with it, and so does a field marked `data-keeps-mod-enter`, such as the chat's,
+ * which handles it itself.
  */
-export function handleCopyKey(event: KeyboardEvent, session: AssetSession): boolean {
+export function isPromptKey(event: KeyboardEvent): boolean {
   if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return false;
   const target = event.target instanceof Element ? event.target : null;
-  if (event.isComposing || target?.closest("a[href], [data-keeps-mod-enter]")) return false;
+  return !event.isComposing && !target?.closest("a[href], [data-keeps-mod-enter]");
+}
+
+/**
+ * Copies the prompt on Cmd+Enter or Ctrl+Enter, as `isPromptKey` tells, in a window without an agent chat, which sends
+ * with it instead. Returns true when the key was used.
+ */
+export function handleCopyKey(event: KeyboardEvent, session: AssetSession): boolean {
+  if (!isPromptKey(event)) return false;
   if (!event.repeat) void session.copyPrompt();
   return true;
 }

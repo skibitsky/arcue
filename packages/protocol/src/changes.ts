@@ -22,12 +22,20 @@ export const changeFileSchema = z.object({
   size: z.int().nonnegative(),
 });
 
+/**
+ * The version of a change log's records. A build that adds a cause or a field raises it, so that an older build keeps a
+ * newer record as it is, and every copy it names, instead of rewriting it without what it can't read.
+ */
+export const CHANGES_FORMAT = 1;
+
 /** What made a change. */
 export const changeCauseSchema = z.discriminatedUnion("kind", [
   /** The version on screen when Arcue started keeping the model's history: the original. */
   z.object({ kind: z.literal("opened") }),
   /** The files changed while no agent worked on the model in Arcue, as when it was exported from Blender. */
   z.object({ kind: z.literal("outside") }),
+  /** Arcue changed the model's composition file, as a person asked it to in its window, or undid such a change. */
+  z.object({ kind: z.literal("arcue") }),
   /** An agent's turn in a chat, from the person's message that started it to its end. */
   z.object({
     kind: z.literal("chat"),
@@ -60,6 +68,9 @@ export const changeSchema = z.object({
   files: z.array(changeFileSchema).min(1),
   cause: changeCauseSchema,
 });
+
+/** One line of a change log: a change, and the `CHANGES_FORMAT` of the build that wrote it, which reads as 1 when absent. */
+export const changeRecordSchema = changeSchema.extend({ format: z.int().positive().optional() });
 
 /** A change as `changes.list` gives it, with whether Arcue can still show the versions on each side of it. */
 export const changeEntrySchema = changeSchema.extend({
