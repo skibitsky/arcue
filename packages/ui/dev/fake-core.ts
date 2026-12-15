@@ -70,6 +70,8 @@ export interface FakeCoreOptions {
   chats?: readonly FakeChatSeed[];
   /** Whether a path's file is gone, which `asset.open` refuses as not found, as the core does. */
   missing?: (path: string) => boolean;
+  /** How long the core takes to answer a page of the chat list. */
+  chatListDelayMs?: number;
   /** How long the agent takes to answer a message; without it, it never answers and works until `simulateChat`. */
   replyDelayMs?: number;
   /** The settings the core starts with. */
@@ -1140,8 +1142,10 @@ export class FakeCoreClient implements CoreClient {
       this.#provider();
       return { items: [], earlier: null };
     },
-    "chat.list": (args) => {
+    "chat.list": async (args) => {
       this.#provider();
+      const delay = this.#options.chatListDelayMs ?? 0;
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       return this.#listChats(args);
     },
     "settings.get": () => this.#settings,

@@ -91,7 +91,10 @@ export function devChats(now: number, count = 320): FakeChatSeed[] {
   for (let n = 0; n < count; n++) {
     const first = pick(FIRST_MESSAGES, random);
     const named = random() < 0.8;
-    const title = named ? `${pick(ASKS, random)}${n >= ASKS.length && random() < 0.3 ? " again" : ""}` : null;
+    const ask = pick(ASKS, random);
+    const title = named
+      ? `${ask}${n >= ASKS.length && !ask.endsWith("again") && random() < 0.3 ? " again" : ""}`
+      : null;
     const models: ChatModel[] = [];
     const modelCount = random() < 0.7 ? 1 : random() < 0.7 ? 2 : 3;
     while (models.length < modelCount) {

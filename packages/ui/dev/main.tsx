@@ -51,6 +51,7 @@ const client = new FakeCoreClient({
         settings: { coordinates: "y-up", agents: { codex: { connected: params.get("agents") === "connected" } } },
         chats: params.get("chats") === "none" ? [] : devChats(Date.now()),
         missing: devChatModelGone,
+        chatListDelayMs: Number(params.get("listDelay") ?? 0),
         replyDelayMs: 2500,
       }
     : {}),
