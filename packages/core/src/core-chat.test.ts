@@ -1039,6 +1039,30 @@ describe("chat", () => {
     ).resolves.toEqual({ items: [], earlier: null });
   });
 
+  it("opens a chat that grew long since it opened from its latest page again", async () => {
+    const test = await setup();
+    for (let turn = 1; turn <= 70; turn++) {
+      await test.send(`Message ${turn}`);
+      await test.untilIdle();
+    }
+    await test.settle();
+    const whole = blockItems(test.sql(), test.chatId);
+    expect(whole).toHaveLength(210);
+    const shown = await test.state();
+    expect(shown.items.length).toBeLessThan(60);
+    expect(shown.items).toEqual(whole.slice(-shown.items.length));
+    expect(shown.earlier).not.toBeNull();
+    expect(test.changes.some((change) => change.type === "reset")).toBe(true);
+    await test.send("Message 71");
+    expect(userTexts((await test.untilIdle()).items).at(-1)).toBe("Message 71");
+    expect(
+      test
+        .fake()
+        .calls("thread/resume")
+        .map((call) => call.params),
+    ).toEqual([expect.objectContaining({ threadId: "thread-1" })]);
+  });
+
   it("says so when Codex no longer has the earlier conversation", async () => {
     const test = await setup();
     await test.send("One");

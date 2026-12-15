@@ -117,6 +117,8 @@ const BEAT_MS = 5_000;
 export const DRIVER_STALE_MS = 30_000;
 /** How many chats a core keeps in memory, besides those that are busy. */
 const KEPT_CHATS = 50;
+/** How many finished items a chat holds before a window that opens it gets only its latest page again. */
+const KEPT_ITEMS = 200;
 
 const UNREADABLE = "Arcue couldn't read this chat. Start a new chat to go on.";
 const NEWER = "This chat was saved by a newer version of Arcue. Update Arcue to go on with it.";
@@ -298,10 +300,16 @@ export class ChatService {
     this.#trace = new ChatTrace(this.#clock, options.log);
   }
 
-  /** The chat as windows will have it once they applied every change sent so far; an empty new chat for an unknown id. */
+  /**
+   * The chat as windows will have it once they applied every change sent so far; an empty new chat for an unknown id. A
+   * chat that grew long since it opened starts again from its latest page.
+   */
   get(chatId: string): ChatState {
-    const chat = this.#current(chatId, false, true);
+    let chat = this.#current(chatId, false, true);
     if (chat === null) return this.#empty();
+    if (chat.logged.size > KEPT_ITEMS && !chat.following && chat.frozen === null && this.#settled(chat)) {
+      chat = this.#reload(chat);
+    }
     this.#flush(chat);
     return chat.state;
   }
