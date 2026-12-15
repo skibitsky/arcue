@@ -24,13 +24,14 @@ import {
 import { z } from "zod";
 import { oneLine, quotedName } from "./chat-context";
 import { ChatTrace } from "./chat-trace";
-import { dirname, joinPath } from "./paths";
+import { basename, dirname, joinPath } from "./paths";
 import type { Clock, Platform } from "./platform";
 import {
   lockReviews,
   prepareArcueFolder,
   type ReviewLocation,
   removeReviewFile,
+  roundFolder,
   writeReviewFile,
 } from "./review-store";
 import { Serial } from "./serial";
@@ -795,6 +796,7 @@ export class ChatService {
     }
     if (chat.closed) return turn ? unsent(null) : this.#hold(chat, text, input);
     const asset = this.#options.asset(chat.assetId);
+    input = withRoundImagesIn(input, asset.location.folder);
     const carried = carriedBy(input.tag, asset.rounds);
     const summary = asset.summary;
     const described = summary !== null && summary !== chat.described ? summary : null;
@@ -1699,6 +1701,14 @@ function blockOf(cursor: string, log: string): number | null {
 function roundOfTag(tag: string | null): number | null {
   const match = /^arcue:round-(\d+)$/.exec(tag ?? "");
   return match ? Number(match[1]) : null;
+}
+
+/** A round's screenshots where its review keeps them now, as after the model was renamed while the message waited. */
+function withRoundImagesIn(input: AgentInput, reviewFolder: string): AgentInput {
+  const round = roundOfTag(input.tag);
+  if (round === null || input.images.length === 0) return input;
+  const folder = roundFolder(reviewFolder, round);
+  return { ...input, images: input.images.map((image) => joinPath(folder, basename(image))) };
 }
 
 function commentsOf(input: AgentInput, rounds: ReadonlyMap<number, readonly string[]>): string[] {

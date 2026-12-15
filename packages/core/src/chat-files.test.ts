@@ -4,7 +4,16 @@ import type { ChatItem, ChatState } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import type { MemoryPlatform } from "./memory-platform";
 import type { AgentHost } from "./platform";
-import { HERO, HERO_REVIEW, heroFiles, openAsset, startSecondCore, startTestCore, type TestCore } from "./test-support";
+import {
+  HERO,
+  HERO_REVIEW,
+  heroFiles,
+  openAsset,
+  pinComment,
+  startSecondCore,
+  startTestCore,
+  type TestCore,
+} from "./test-support";
 
 interface ChatTest extends TestCore {
   assetId: string;
@@ -273,6 +282,31 @@ describe("chat files", () => {
     const reopened = await openAsset(test, STRIKER);
     const state = await untilIdleOf(test, reopened);
     expect({ strayedFiles, shown: userTexts(state.items) }).toEqual({ strayedFiles: [], shown: ["One", "Two"] });
+  });
+
+  it("sends the screenshots of a message that waited from where its review went when the model was renamed", async () => {
+    const test = await setup();
+    const { assetId } = test;
+    const STRIKER_REVIEW = "/work/game/.arcue/reviews/Assets/Art/Striker.fbx";
+    await test.window.client.execute("chat.send", { assetId, text: "One" });
+    await untilIdleOf(test, assetId);
+    test.fake().refuseTurn = () => new FakeRpcError(-32603, "Usage limit reached.");
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(assetId));
+    await test.window.client.execute("chat.send", { assetId, text: "Two", itemId: "arcue:user:two" });
+    expect((await untilIdleOf(test, assetId)).items.find((item) => item.id === "arcue:user:two")).toMatchObject({
+      failed: "Usage limit reached.",
+    });
+    await test.platform.rename(HERO, "/work/game/Assets/Art/Striker.fbx");
+    for (let round = 0; round < 40 && !(await test.platform.exists(STRIKER_REVIEW)); round++) await pump(test, 300, 1);
+    test.fake().refuseTurn = () => null;
+    await test.window.client.execute("chat.resume", { assetId, itemId: "arcue:user:two" });
+    await untilIdleOf(test, assetId);
+    const start = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { type: string; path?: string }[] };
+    const image = `${STRIKER_REVIEW}/rounds/round-1/${commentId}.png`;
+    expect({
+      images: start.input.filter((part) => part.type === "localImage").map((part) => part.path),
+      there: await test.platform.exists(image),
+    }).toEqual({ images: [image], there: true });
   });
 
   it("leaves no conversation behind when a message is removed while the chat clears", async () => {
