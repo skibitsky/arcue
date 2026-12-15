@@ -610,6 +610,25 @@ describe("view state and settings", () => {
     expect(reopened.viewState()).not.toHaveProperty("answers");
   });
 
+  it("puts back what was typed once, so text sent while the model loads stays sent once it shows", async () => {
+    const { client, store, session } = await openStone();
+    session.setChatDraft("Make it taller");
+    session.setAnswer("r1", "side", "Left");
+    const released = store.releaseAsset(session.assetId);
+    await client.execute("view.reportState", { assetId: session.assetId, state: released ?? fail() });
+    store.showAsset({ assetId: session.assetId });
+    const reopened = store.session(session.assetId) ?? fail();
+    await flush();
+    expect(reopened.state.get()).toMatchObject({ chatDraft: "Make it taller", answers: { r1: { side: "Left" } } });
+
+    reopened.setChatDraft("");
+    reopened.forgetAnswers("r1");
+    reopened.attachViewport(new TestViewport());
+    await flush();
+    expect(reopened.state.get().chatDraft).toBe("");
+    expect(reopened.state.get().answers).toEqual({});
+  });
+
   it("keeps the ghosts' settings with the tab's view, and leaves them out while they are the defaults", async () => {
     const { client, store, session } = await openStone();
     expect(session.viewState()).not.toHaveProperty("ghosts");

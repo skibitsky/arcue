@@ -69,7 +69,7 @@ export async function keptObjects(
       continue;
     }
     if (full || versions.has(record.to)) continue;
-    const added = record.objects.filter((sha256) => !kept.has(sha256));
+    const added = [...new Set(record.objects)].filter((sha256) => !kept.has(sha256));
     const more = added.reduce((total, sha256) => total + size(sha256), 0);
     if (versions.size > 0 && (versions.size >= limits.versions || bytes + more > limits.bytes)) {
       full = true;

@@ -91,6 +91,29 @@ describe("copies of earlier versions", () => {
     );
   });
 
+  it("counts the bytes of a version's files that are copies of each other once", async () => {
+    const platform = new MemoryPlatform();
+    const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
+    await log(platform, folder, [["a"], ["b"], ["c"]]);
+    await writeChange(
+      platform,
+      folder,
+      {
+        ...change(3, ["d"]),
+        files: [
+          { file: "Hero.fbx", sha256: sha("d"), size: 1 },
+          { file: "Left.png", sha256: sha("e"), size: 6 },
+          { file: "Right.png", sha256: sha("e"), size: 6 },
+        ],
+      },
+      "append",
+    );
+    const size = (value: string) => (value === sha("e") ? 6 : 1);
+    expect([...(await keptObjects(platform, folder, { versions: 100, bytes: 9 }, size))].sort()).toEqual(
+      ["a", "b", "c", "d", "e"].map(sha).sort(),
+    );
+  });
+
   it("finds the logs of every review folder under a root, also in a folder named like a review's own", async () => {
     const platform = new MemoryPlatform();
     const reviews = `${ROOT}/.arcue/reviews`;

@@ -64,6 +64,11 @@ function env(): Record<string, string> {
   return Object.fromEntries(Object.entries(given).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
+/** The chat's box for a message, or for a note to copy with the prompt while no agent is set up. */
+function chatField(page: Page) {
+  return page.getByLabel(/^(Message to |Note for the prompt$)/).filter({ visible: true });
+}
+
 async function connected(page: Page): Promise<Page> {
   await page.waitForFunction(
     () => (globalThis as WindowProbe).arcueWindow?.client.connectionState === "connected",
@@ -183,7 +188,7 @@ describe.skipIf(process.platform === "win32")("updating the desktop app", () => 
       (id) => (globalThis as WindowProbe).arcueWindow?.store.session(id)?.setClip("Armature|Walk", 14),
       assetId,
     );
-    await page.getByLabel("Comment without a pin").filter({ visible: true }).fill(NOTE);
+    await chatField(page).fill(NOTE);
 
     const restart = page.getByRole("button", { name: "Restart to update" });
     await restart.waitFor({ timeout: 40_000 });
@@ -217,11 +222,11 @@ describe.skipIf(process.platform === "win32")("updating the desktop app", () => 
         if (!asset) return null;
         return (await relaunchedCore.client.query("viewState.get", { assetId: asset.assetId })) as ViewState | null;
       };
-      await expect.poll(reopened, { timeout: 30_000 }).toMatchObject({ clip: "Armature|Walk", frame: 14, note: NOTE });
+      await expect.poll(reopened, { timeout: 30_000 }).toMatchObject({ clip: "Armature|Walk", frame: 14, chat: NOTE });
 
       const shown = await relaunchedWindow();
       try {
-        const field = shown.page.getByLabel("Comment without a pin").filter({ visible: true });
+        const field = chatField(shown.page);
         await expect.poll(() => field.inputValue(), { timeout: 20_000 }).toBe(NOTE);
       } finally {
         await shown.browser.close();

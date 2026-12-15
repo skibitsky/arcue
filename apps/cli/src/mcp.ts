@@ -191,9 +191,13 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
   );
 
   server.server.onclose = () => relay.dispose();
-  /** The client renders the view, so `open_model` shows the model there, through Arcue in the browser. */
+  /**
+   * The client renders the view, so `open_model` shows the model there, through Arcue in the browser. A server kept to
+   * one core shows models in that core's windows instead.
+   */
   const showsViews = () =>
-    getUiCapability(server.server.getClientCapabilities())?.mimeTypes?.includes(RESOURCE_MIME_TYPE) ?? false;
+    options.core === undefined &&
+    (getUiCapability(server.server.getClientCapabilities())?.mimeTypes?.includes(RESOURCE_MIME_TYPE) ?? false);
 
   registerAppResource(
     server,

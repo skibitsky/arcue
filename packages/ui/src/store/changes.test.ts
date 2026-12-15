@@ -197,6 +197,19 @@ describe("reading the change list", () => {
     expect(core.list.state.get().entries.map((change) => change.to)).toEqual(["v4", "v3", "v2", "v1", "v0"]);
   });
 
+  it("forgets a change the core told of before it said to read the list again, as when a turn dropped it", async () => {
+    const core = pagedCore(many(3));
+    core.hold();
+    const loading = core.list.load();
+    core.list.apply(outside(3));
+    core.list.apply(null);
+    core.letGo();
+    await loading;
+    await flush();
+    expect(core.list.state.get()).toMatchObject({ loaded: true, loading: false });
+    expect(core.list.state.get().entries.map((change) => change.to)).toEqual(["v2", "v1", "v0"]);
+  });
+
   it("says why a page could not be read, waits before reading it again, and reads it at once on retry", async () => {
     const core = pagedCore(many(22));
     core.fail(1);
