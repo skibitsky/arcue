@@ -44,7 +44,7 @@ import {
 } from "@arcue/protocol";
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
-import { standInAssetKey } from "./asset-key";
+import { AssetKeys } from "./asset-keys";
 import { blockedBy, type ChatAsset, ChatService, type SentRound } from "./chat";
 import { describeModel, describeView } from "./chat-context";
 import { ChatStore } from "./chat-store";
@@ -64,7 +64,8 @@ import {
 import type { AssetFiles, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
 import { withCopies } from "./copies-platform";
-import { ArcueDatabase } from "./database";
+import type { ArcueDatabase } from "./database";
+import { startDatabase } from "./database";
 import { readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
@@ -269,9 +270,8 @@ export class ArcueCore {
   #database: ArcueDatabase | null = null;
   /** The chats of the database, as this core reads and writes them. */
   #chatStore: ChatStore | null = null;
-  /** The permanent id of each open asset, once something asked for it. */
-  readonly #assetKeys = new WeakMap<OpenAsset, string>();
   readonly #history: VersionHistory;
+  readonly #assetKeys: AssetKeys;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
   #holds = 0;
@@ -280,7 +280,7 @@ export class ArcueCore {
   /** Creates the core, reads its settings and watches them. */
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
-    core.#openDatabase();
+    await core.#openDatabase();
     await core.#settings.start(core.#onError);
     await core.#applySignIns();
     return core;
@@ -307,6 +307,11 @@ export class ArcueCore {
     this.#onError = options.onError ?? reportListenerError;
     const log = options.log ?? (() => undefined);
     this.#log = log;
+    this.#assetKeys = new AssetKeys(
+      options.platform,
+      () => this.#database,
+      (error) => this.#onError(error),
+    );
     this.#history = new VersionHistory(options.platform, {
       limits: () => keepLimits(this.#settings.current),
       collected: (location) => this.#copiesCollected(location),
@@ -331,16 +336,13 @@ export class ArcueCore {
         const { model, effort } = agentChoice(provider.status, this.#settings.current.agents?.[provider.id]);
         return { ...(model ? { model: model.id } : {}), ...(effort ? { effort: effort.id } : {}) };
       },
-      open: (assetId) => {
-        const asset = this.#asset(assetId);
-        return { key: this.#assetKey(assetId), asset: this.#chatAsset(asset) };
+      open: async (assetId) => {
+        const key = await this.assetKey(assetId);
+        return { key, asset: this.#chatAsset(this.#asset(assetId)) };
       },
       asset: (key) => {
         for (const asset of this.#assets.values()) {
-          if (asset.ending) continue;
-          try {
-            if (this.#assetKey(asset.id) === key) return this.#chatAsset(asset);
-          } catch {}
+          if (!asset.ending && asset.session.review.asset.key === key) return this.#chatAsset(asset);
         }
         return null;
       },
@@ -440,28 +442,26 @@ export class ArcueCore {
     for (const unregister of this.#unregister.splice(0)) unregister();
   }
 
-  /** Opens Arcue's database where the host keeps one, on this build's schema. */
-  #openDatabase(): void {
-    const open = this.#platform.openDatabase;
-    if (!open) return;
-    const clock = this.#platform.clock;
-    this.#database = ArcueDatabase.open(open.call(this.#platform), { log: this.#log, now: () => clock.now() });
-    this.#chatStore = new ChatStore(this.#database, new Ulids("core_").next(clock.now()));
+  /**
+   * The permanent key of an open asset's model, which outlives its tab and follows its review through renames. A model
+   * without one gets it now, saved in its review.json.
+   */
+  async assetKey(assetId: string): Promise<string> {
+    return this.#track(this.#assetKeys.key(this.#asset(assetId).session));
   }
 
   /**
-   * The permanent id of an open asset, which chats name their models by.
-   * STAND-IN: step 1's permanent asset id replaces `standInAssetKey` here.
+   * Opens Arcue's database where the host keeps one, on this build's schema. What went wrong with it goes to `onError`,
+   * and the core starts without it or with it read only.
    */
-  #assetKey(assetId: string): string {
-    const asset = this.#asset(assetId);
-    const known = this.#assetKeys.get(asset);
-    if (known !== undefined) return known;
-    const database = this.#database;
-    if (database === null) throw new ArcueError("unavailable", "Arcue keeps no data for chats here.");
-    const key = standInAssetKey(database, asset.path, asset.session.location.workspaceRoot, this.#platform.clock.now());
-    this.#assetKeys.set(asset, key);
-    return key;
+  async #openDatabase(): Promise<void> {
+    this.#database = await startDatabase(this.#platform, {
+      log: this.#log,
+      warn: (message) => this.#onError(new Error(message)),
+    });
+    if (this.#database !== null) {
+      this.#chatStore = new ChatStore(this.#database, new Ulids("core_").next(this.#platform.clock.now()));
+    }
   }
 
   /** What a chat needs to know about an open asset. */
@@ -1212,7 +1212,9 @@ export class ArcueCore {
     }
     this.#offer(asset);
     this.#watchAsset(asset);
-    void this.#load(asset).catch(() => undefined);
+    void this.#load(asset)
+      .catch(() => undefined)
+      .then(() => this.#recordSeen(asset));
     return { assetId: asset.id, shown: shownAs(placed) };
   }
 
@@ -1354,6 +1356,7 @@ export class ArcueCore {
       asset.earlier = [];
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic: false });
       await this.#load(asset, true).catch(() => undefined);
+      this.#recordSeen(asset);
     });
   }
 
@@ -1459,6 +1462,30 @@ export class ArcueCore {
       void task().catch(() => undefined);
     });
     asset.retries.set(kind, retry);
+  }
+
+  /**
+   * Records in Arcue's database where the asset's model is, when it has a key, in the background. Callers run it after
+   * the model loads, so it never holds up what the person waits for. A reviews lock another Arcue kept busy makes it
+   * try again later.
+   */
+  #recordSeen(asset: OpenAsset): void {
+    void this.#track(
+      this.#assetKeys.record(asset.session).then(
+        () => this.#retrySucceeded(asset, "seen"),
+        (error: unknown) => {
+          if (hasCode(error, "timeout")) this.#retryLater(asset, "seen", async () => this.#recordSeen(asset));
+          else if (
+            !asset.ending &&
+            !hasCode(error, "conflict") &&
+            !hasCode(error, "forbidden") &&
+            !hasCode(error, "not-found")
+          ) {
+            this.#onError(error);
+          }
+        },
+      ),
+    );
   }
 
   /** Lets the next retry of a kind of work wait one second again, since that work succeeded. */
@@ -1734,6 +1761,7 @@ export class ArcueCore {
       this.registry.emit("asset.updated", { asset: asset.summary });
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic });
       await this.#load(asset, true).catch(() => undefined);
+      this.#recordSeen(asset);
     });
   }
 

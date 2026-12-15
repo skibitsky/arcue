@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { unwatchFile, watchFile } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import type {
   AgentHost,
   Clock,
+  Database,
   DirectoryEntry,
   EntryKind,
   FileChange,
@@ -19,6 +20,7 @@ import { acquireFileLock } from "./file-lock";
 import { FolderWatchers, isFolder } from "./folder-watchers";
 import type { PathStyle } from "./native-paths";
 import { fromNativePath, hostPathStyle, toNativePath } from "./native-paths";
+import { DATABASE_FILE, openNodeDatabase } from "./node-database";
 
 export interface NodePlatformOptions {
   /** Holds settings, and review data for assets outside a git repository, such as the desktop app's user data. */
@@ -33,6 +35,11 @@ export interface NodePlatformOptions {
   lockTimeoutMs?: number;
   /** Runs agents, such as a `NodeAgentHost`. Without it the person cannot chat with an agent. */
   agents?: AgentHost;
+  /**
+   * Gives the core Arcue's database, `arcue.db` in `appDataDir`, as the desktop app and `arcue serve` do. Without it,
+   * as for `arcue inspect`, which writes nothing, the core keeps none.
+   */
+  database?: boolean;
 }
 
 export const systemClock: Clock = {
@@ -63,6 +70,7 @@ export class NodePlatform implements Platform {
   readonly #folders = new FolderWatchers();
   readonly #lockTimeoutMs: number;
   readonly agents: AgentHost | undefined;
+  readonly openDatabase: ((log: (message: string) => void) => Database) | undefined;
 
   constructor(options: NodePlatformOptions) {
     this.#style = options.pathStyle ?? hostPathStyle;
@@ -72,6 +80,9 @@ export class NodePlatform implements Platform {
     this.#writeClipboard = options.writeClipboard ?? null;
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
     this.agents = options.agents;
+    this.openDatabase = options.database
+      ? (log) => openNodeDatabase(this.#native(joinPath(this.appDataDir, DATABASE_FILE)), log)
+      : undefined;
   }
 
   async readFile(path: string): Promise<Uint8Array> {
@@ -142,6 +153,17 @@ export class NodePlatform implements Platform {
 
   watch(path: string, listener: (change: FileChange) => void): () => void {
     return watchPath(normalizePath(path), (native) => this.#native(native), this.#folders, listener);
+  }
+
+  /** Compares the device and file numbers of what the paths reach, or their real paths where the file system has none. */
+  async sameFile(a: string, b: string): Promise<boolean> {
+    const reached = (path: string) => stat(this.#native(path), { bigint: true }).catch(() => null);
+    const [first, second] = await Promise.all([reached(a), reached(b)]);
+    if (first === null || second === null) return false;
+    if (first.ino !== 0n && second.ino !== 0n) return first.dev === second.dev && first.ino === second.ino;
+    const real = (path: string) => realpath(this.#native(path)).catch(() => null);
+    const [left, right] = await Promise.all([real(a), real(b)]);
+    return left !== null && left === right;
   }
 
   findWorkspaceRoot(path: string): Promise<string | null> {

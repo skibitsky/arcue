@@ -358,6 +358,7 @@ export class RecordingPlatform extends MemoryPlatform {
       rename: (from, to) => this.#rename(actor, from, to),
       watch: (path, listener) => this.watch(path, listener),
       findWorkspaceRoot: (path) => this.findWorkspaceRoot(path),
+      sameFile: (a, b) => this.sameFile(a, b),
       lock: (folder, name) => this.#lock(actor, folder, name),
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
@@ -374,7 +375,9 @@ export class RecordingPlatform extends MemoryPlatform {
     const check = (sql: string) => {
       if (this.failSql?.(sql, actor)) throw new Error("database is locked");
     };
+    const backUp = db.backUp?.bind(db);
     return {
+      ...(backUp ? { backUp } : {}),
       exec: (sql) => {
         if (!/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) check(sql);
         db.exec(sql);
@@ -566,11 +569,11 @@ export interface TestCore {
   core: ArcueCore;
   platform: RecordingPlatform;
   clock: ManualClock;
-  /** The SQLite file the test's cores share, when the test gave them a database. */
-  databasePath: string | null;
   window: FakeWindow;
   /** Errors from background work, which the core reports through `onError`. */
   errors: unknown[];
+  /** The test's database file, which a test may open as another connection; null without a database. */
+  databasePath: string | null;
 }
 
 const testClockTime = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -586,15 +589,19 @@ export async function startTestCore(
     core?: Partial<ArcueCoreOptions>;
     lockTimeoutMs?: number;
     agents?: AgentHost;
-    /** Gives the cores a database, in a SQLite file of the test's own that each core opens, as a host opens `arcue.db`. */
-    database?: boolean;
+    /**
+     * Gives the cores a database, in a SQLite file of the test's own that each core opens, as a host opens `arcue.db`.
+     * A function opens the file in its place, so a test can change the connection or fail to open it.
+     */
+    database?: boolean | ((path: string) => Database);
   } = {},
 ): Promise<TestCore> {
   const clock = new ManualClock(Date.UTC(2026, 9, 8, 14, 2));
   const databaseFile = options.database ? testDatabaseFile() : null;
   if (databaseFile) onTestFinished(() => databaseFile.remove());
+  const openDatabase = typeof options.database === "function" ? options.database : openTestDatabase;
   const platform = new RecordingPlatform({
-    ...(databaseFile ? { openDatabase: () => openTestDatabase(databaseFile.path) } : {}),
+    ...(databaseFile ? { openDatabase: () => openDatabase(databaseFile.path) } : {}),
     files,
     clock,
     importers: [fakeImporter],

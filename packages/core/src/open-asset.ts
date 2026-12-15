@@ -19,7 +19,7 @@ export const FIRST_RETRY_MS = 1000;
 export const LAST_RETRY_MS = 30_000;
 
 /** Background work that tries again later on its own after it met a reviews lock another Arcue kept busy. */
-export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone" | "change";
+export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone" | "change" | "seen";
 
 /** The pending retry of one kind of background work, and how long the retry after it waits. */
 export interface Retry {

@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DATABASE_FILE, openNodeDatabase } from "@arcue/platform-node";
 import type { FakeCore, FakeCoreOptions } from "@arcue/platform-node/test";
 import { startFakeCore } from "@arcue/platform-node/test";
 import {
@@ -69,6 +70,19 @@ describe("the desktop app's core", () => {
     expect(core.exits).toEqual([0]);
     expect(existsSync(join(userData, BRIDGE_INFO_FILE))).toBe(false);
     expect(lastCoreSchema.parse(JSON.parse(readFile(LAST_CORE_FILE)))).toEqual({ version: 1, kind: "desktop" });
+  });
+
+  it("opens Arcue's database in the data folder, on the core's schema", async () => {
+    const core = runCore();
+    await core.start();
+    await core.stop();
+    const db = openNodeDatabase(join(userData, DATABASE_FILE), () => undefined);
+    try {
+      expect(db.get("PRAGMA user_version")).toEqual({ user_version: 1 });
+      expect(db.all("SELECT name FROM project")).toEqual([{ name: "Main" }]);
+    } finally {
+      db.close();
+    }
   });
 
   it("lets a start that a stop interrupts finish, then stops what it started", async () => {

@@ -71,8 +71,8 @@ export interface ChatServiceOptions {
   store(): ChatStore | null;
   /** The agents a chat can use; a new chat uses the first. */
   providers: readonly AgentProvider[];
-  /** An open asset and its permanent id. Throws "not-found" when no such asset is open. */
-  open(assetId: string): { key: string; asset: ChatAsset };
+  /** An open asset and its permanent id, which a model gets once a chat needs it. Rejects "not-found" when no such asset is open. */
+  open(assetId: string): Promise<{ key: string; asset: ChatAsset }>;
   /** The open asset with the permanent id, or null while none is open. */
   asset(key: string): ChatAsset | null;
   /** Saves the asset's queued comments as a round, as copying a prompt does. */
@@ -340,7 +340,7 @@ export class ChatService {
           answer(known.failed !== undefined ? "queue" : known.delivery);
           return;
         }
-        const { key, asset } = this.#options.open(assetId);
+        const { key, asset } = await this.#options.open(assetId);
         if (text.trim() === "" && asset.queued.length === 0) {
           throw new ArcueError("invalid-input", "Write a message or add comments to send.");
         }
@@ -487,17 +487,12 @@ export class ChatService {
    * person opens the model again while the agent still works on it.
    */
   assetOpened(assetId: string): void {
-    const working = [...this.#chats.values()].filter((chat) => chat.turnModels.size > 0 && !chat.closed);
-    if (working.length === 0) return;
-    let opened: { key: string; asset: ChatAsset };
-    try {
-      opened = this.#options.open(assetId);
-    } catch {
-      return;
-    }
-    for (const chat of working) {
-      const cause = chat.turnModels.get(opened.key);
-      if (cause) opened.asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now());
+    for (const chat of this.#chats.values()) {
+      if (chat.closed) continue;
+      for (const [key, cause] of chat.turnModels) {
+        const asset = this.#options.asset(key);
+        if (asset?.id === assetId) asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now());
+      }
     }
   }
 
@@ -521,15 +516,17 @@ export class ChatService {
 
   /** The database's chats, once chats work here; null where they don't. */
   #usable(): ChatStore | null {
-    if (this.#store === null || this.#options.providers.length === 0 || this.#disposed) return null;
+    const store = this.#store;
+    if (store === null || store.missing !== null || this.#options.providers.length === 0 || this.#disposed) return null;
     this.#watch();
-    return this.#store;
+    return store;
   }
 
   #available(): ChatStore {
     const store = this.#usable();
-    if (store === null) throw new ArcueError("unavailable", UNAVAILABLE);
-    return store;
+    if (store !== null) return store;
+    const missing = this.#options.providers.length === 0 ? null : (this.#store?.missing ?? null);
+    throw new ArcueError("unavailable", missing ?? UNAVAILABLE);
   }
 
   #writableStore(): ChatStore {

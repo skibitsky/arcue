@@ -38,8 +38,8 @@ export interface ChatSetup {
   ownSignIn?: boolean;
   tools?: ToolServer;
   log?: (line: string) => void;
-  /** Whether the cores keep a database; true unless a test says otherwise. */
-  database?: boolean;
+  /** Whether the cores keep a database, or how they open it; true unless a test says otherwise. */
+  database?: boolean | ((path: string) => Database);
   /** More files besides the hero model and the settings. */
   files?: Record<string, string>;
 }

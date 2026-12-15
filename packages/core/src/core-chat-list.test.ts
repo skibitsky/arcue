@@ -10,6 +10,8 @@ import {
   storedChat,
   userTexts,
 } from "./chat-test-support";
+import { ArcueDatabase, MIGRATIONS } from "./database";
+import { openTestDatabase } from "./test-database";
 import { fakeAsset, HERO, heroSpec, startSecondCore } from "./test-support";
 
 function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
@@ -201,7 +203,7 @@ describe("chats where the database takes no writes", () => {
     await test.untilIdle();
     await test.core.shutdown();
     test.cores.splice(0, 1);
-    const revision = chatRevision(test);
+    const row = storedChat(test.sql(), test.chatId)?.row;
     test.sql().exec("PRAGMA user_version = 99");
     const later = await secondChatCore(test);
     const { chats } = await later.window.client.query("chat.list", {});
@@ -220,11 +222,33 @@ describe("chats where the database takes no writes", () => {
     await later.window.client.execute("chat.seen", { chatId: test.chatId });
     test.clock.advance(10_000);
     await test.settle();
-    expect(chatRevision(test)).toBe(revision);
-    expect(storedChat(test.sql(), test.chatId)?.row).toMatchObject({
-      read_at: expect.any(Number),
-      title: "Hello there",
+    expect(storedChat(test.sql(), test.chatId)?.row).toEqual(row);
+  });
+
+  it("says why where a failed update left the database without chats", async () => {
+    let made = false;
+    const test = await setupChat({
+      database: (path) => {
+        if (!made) {
+          made = true;
+          const options = { log: () => undefined, now: () => 0, migrations: MIGRATIONS.slice(0, 1) };
+          ArcueDatabase.open(openTestDatabase(path), options).close();
+        }
+        const db = openTestDatabase(path);
+        return {
+          ...db,
+          backUp: () => {
+            throw new Error("No space left on the disk.");
+          },
+        };
+      },
     });
+    await expect(test.state()).rejects.toMatchObject({
+      code: "unavailable",
+      message: "Arcue couldn't back up its data before updating it. Free some disk space, then restart Arcue.",
+    });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable" });
+    expect(await list(test)).toEqual({ chats: [], next: null });
   });
 });
 
@@ -250,8 +274,3 @@ describe("two cores", () => {
     expect(await second.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
   });
 });
-
-function chatRevision(test: ChatTest): number {
-  const row = test.sql().get("SELECT revision FROM chat WHERE id = ?", [test.chatId]);
-  return Number(row?.revision);
-}

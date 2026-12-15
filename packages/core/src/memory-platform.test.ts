@@ -227,6 +227,15 @@ describe("MemoryPlatform symbolic links", () => {
     await expect(platform.exists("/repo/real/a.png")).resolves.toBe(true);
   });
 
+  it("knows two paths for the same file or folder through a link, and nothing else", async () => {
+    const platform = linked();
+    await expect(platform.sameFile("/repo/folder", "/repo/real")).resolves.toBe(true);
+    await expect(platform.sameFile("/repo/folder/a.png", "/repo/real/a.png")).resolves.toBe(true);
+    await expect(platform.sameFile("/repo/link.png", "/outside/secret.png")).resolves.toBe(true);
+    await expect(platform.sameFile("/repo/real/a.png", "/outside/secret.png")).resolves.toBe(false);
+    await expect(platform.sameFile("/repo/missing.png", "/repo/missing.png")).resolves.toBe(false);
+  });
+
   it("rejects link loops", async () => {
     const platform = new MemoryPlatform({ symlinks: { "/a": "/b", "/b": "/a" } });
     await expect(platform.readFile("/a")).rejects.toMatchObject({ code: "invalid-input" });

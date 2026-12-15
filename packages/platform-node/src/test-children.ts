@@ -19,6 +19,8 @@ export interface FixtureChild {
 }
 
 export interface Fixture {
+  /** The built script, for a test that runs it in a process of its own making. */
+  readonly script: string;
   start(command: FixtureCommand, userData: string): FixtureChild;
   /** Kills the children that still run. */
   stopAll(): Promise<void>;
@@ -44,6 +46,7 @@ export async function buildFixture(): Promise<Fixture> {
   const script = join(outDir, "fixture.mjs");
   const children = new Set<FixtureChild>();
   return {
+    script,
     start(command, userData) {
       const child = startChild(script, command, userData);
       children.add(child);

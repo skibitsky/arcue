@@ -70,6 +70,12 @@ export interface Database {
   all(sql: string, params?: readonly SqlValue[]): SqlRow[];
   /** Lets go of the file. Calls after it throw. */
   close(): void;
+  /**
+   * Copies the database, which is on schema `schema`, into a backup file beside it with `VACUUM INTO`, replacing an
+   * earlier backup of that schema, and removes the backups of all but the newest `keep` schemas. Returns the backup's
+   * file name. Absent for a database that is no file of its own.
+   */
+  backUp?(schema: number, keep: number): string;
 }
 
 /**
@@ -134,7 +140,15 @@ export interface Platform {
   readonly agents?: AgentHost;
   /**
    * Opens Arcue's database, on hosts that keep one, such as the desktop app; absent in a browser. The core opens it once
-   * as it starts and closes it as it stops. A file SQLite can't open is moved aside and a new one starts.
+   * as it starts, holding the lock `database` of `appDataDir`, and closes it as it stops. A file SQLite can't read as a
+   * database is moved aside with its `-wal` and `-shm` files and a new one starts, which `log` hears about. Throws when
+   * the file can't be opened at all.
    */
-  openDatabase?(): Database;
+  openDatabase?(log: (message: string) => void): Database;
+  /**
+   * Whether two paths reach the same file or folder, as through a link, or as two spellings of one name on a file
+   * system that ignores case. False when either is missing. Without it, the core takes two paths for one only when they
+   * are spelled alike.
+   */
+  sameFile?(a: string, b: string): Promise<boolean>;
 }

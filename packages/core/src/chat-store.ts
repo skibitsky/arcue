@@ -85,9 +85,14 @@ export class ChatStore {
   /** This core's id, which marks the chats it drives and the changes it made. */
   readonly core: string;
 
+  /** Why the database keeps no chats, as when a failed update left it on a schema without them; null when it does. */
+  readonly missing: string | null;
+
   constructor(db: ArcueDatabase, core: string) {
     this.#db = db;
     this.core = core;
+    const found = db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'chat_model'");
+    this.missing = found ? null : (db.readOnly ?? "Arcue's data keeps no chats.");
   }
 
   /** Why the database takes no writes, or null when it does. */
