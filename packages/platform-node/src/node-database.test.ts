@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import type { Database, ImportWorker } from "@arcue/core";
 import { ArcueCore } from "@arcue/core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -326,14 +327,36 @@ describe("NodePlatform's database", () => {
     expect(existsSync(file)).toBe(true);
 
     rmSync(file);
+    const warns = join(folder, "warns.mjs");
+    writeFileSync(
+      warns,
+      `const load = process.getBuiltinModule;
+      process.getBuiltinModule = (id) => {
+        if (id === "node:sqlite") {
+          process.emitWarning("SQLite is an experimental feature and might change at any time", "ExperimentalWarning");
+          process.emitWarning("Sound is an experimental feature and might change at any time", "ExperimentalWarning");
+          process.emitWarning("SQLite is an experimental feature, said another program", "Warning");
+        }
+        return load.call(process, id);
+      };`,
+    );
     const child = spawnSync(
       process.execPath,
-      [fixture.script, JSON.stringify({ mode: "database-hold", userData: folder, ms: 0 })],
+      [
+        "--import",
+        pathToFileURL(warns).href,
+        fixture.script,
+        JSON.stringify({ mode: "database-hold", userData: folder, ms: 0 }),
+      ],
       { env: outsideSessions(), encoding: "utf8" },
     );
     expect(child.status).toBe(0);
-    expect(child.stderr).toBe("");
     expect(child.stdout).toBe("");
+    const warnings = child.stderr.split("\n").filter((line) => line.startsWith("(node:"));
+    expect(warnings.map((line) => line.replace(/^\(node:\d+\) /, ""))).toEqual([
+      "ExperimentalWarning: Sound is an experimental feature and might change at any time",
+      "Warning: SQLite is an experimental feature, said another program",
+    ]);
   });
 });
 

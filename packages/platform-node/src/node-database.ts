@@ -123,15 +123,14 @@ function migrated(db: DatabaseSync): boolean {
 }
 
 /**
- * Node's SQLite, loaded once. Node 22 warns that it is experimental as it loads; that warning is dropped, so it never
- * reaches the command line's output or a person.
+ * Node's SQLite, loaded once. Node 22 warns that it is experimental as it loads; that warning alone is dropped, so it
+ * never reaches the command line's output or a person.
  */
 function loadSqlite(): Sqlite {
   if (sqlite) return sqlite;
   const emitWarning = process.emitWarning;
   process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
-    if (typeof warning === "string" && warning.startsWith("SQLite is an experimental feature")) return;
-    Reflect.apply(emitWarning, process, [warning, ...rest]);
+    if (!isSqliteWarning(warning, rest[0])) Reflect.apply(emitWarning, process, [warning, ...rest]);
   }) as typeof process.emitWarning;
   try {
     const loaded = process.getBuiltinModule("node:sqlite") as Sqlite | undefined;
@@ -141,6 +140,16 @@ function loadSqlite(): Sqlite {
   } finally {
     process.emitWarning = emitWarning;
   }
+}
+
+/** Whether a warning is the one Node 22 gives as it loads SQLite: `emitWarning(message, "ExperimentalWarning")`. */
+function isSqliteWarning(warning: string | Error, type: unknown): boolean {
+  const kind = typeof type === "object" && type !== null && "type" in type ? type.type : type;
+  return (
+    typeof warning === "string" &&
+    kind === "ExperimentalWarning" &&
+    warning.startsWith("SQLite is an experimental feature")
+  );
 }
 
 function connect(file: string, log: (message: string) => void): Database {
