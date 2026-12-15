@@ -287,22 +287,53 @@ export function meshFingerprint(scene: SceneDescription): string | null {
   return fingerprint;
 }
 
-/** Cameras that frame the scene's rest pose from the front, from three quarters and from the side. */
+/** Cameras that frame the scene's rest pose from the front, from three quarters and from the side, each as close as fits. */
 export function lookCameras(scene: SceneDescription): CameraAnchor[] {
   const { min, max } = scene.bounds;
-  const center: [number, number, number] = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
-  const size = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
-  const radius = Number.isFinite(size) ? Math.max(0.01, size / 2) : 1;
-  const distance = (radius / Math.sin((FOV * Math.PI) / 360)) * 1.05;
+  const finite = [...min, ...max].every(Number.isFinite);
+  const low: Vector = finite ? [min[0], min[1], min[2]] : [-1, -1, -1];
+  const high: Vector = finite ? [max[0], max[1], max[2]] : [1, 1, 1];
+  const center: Vector = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2];
+  const half: Vector = [(high[0] - low[0]) / 2, (high[1] - low[1]) / 2, (high[2] - low[2]) / 2];
+  const near = Math.max(0.01, Math.hypot(...half)) * 0.1;
+  const tan = Math.tan((FOV * Math.PI) / 360);
   return VIEWS.map(({ direction }) => {
-    const length = Math.hypot(...direction);
-    const position: [number, number, number] = [
-      center[0] + (direction[0] / length) * distance,
-      center[1] + (direction[1] / length) * distance,
-      center[2] + (direction[2] / length) * distance,
+    const back = unit(direction);
+    const right = unit(cross([0, 1, 0], back));
+    const up = cross(back, right);
+    let distance = 0;
+    for (const sign of CORNERS) {
+      const offset: Vector = [sign[0] * half[0], sign[1] * half[1], sign[2] * half[2]];
+      const across = Math.max(Math.abs(dot(offset, right)), Math.abs(dot(offset, up)));
+      const toward = dot(offset, back);
+      distance = Math.max(distance, (across * MARGIN) / tan + toward, toward + near);
+    }
+    const position: Vector = [
+      center[0] + back[0] * distance,
+      center[1] + back[1] * distance,
+      center[2] + back[2] * distance,
     ];
     return { position, target: center, up: [0, 1, 0], fov: FOV };
   });
+}
+
+type Vector = [number, number, number];
+
+const CORNERS = [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [-1, 1].map((z): Vector => [x, y, z])));
+/** How much wider than the model's box a look's screenshot is. */
+const MARGIN = 1.05;
+
+function dot(a: Vector, b: Vector): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function cross(a: Vector, b: Vector): Vector {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function unit(vector: readonly [number, number, number]): Vector {
+  const length = Math.hypot(...vector);
+  return [vector[0] / length, vector[1] / length, vector[2] / length];
 }
 
 /** The names of the parts a default view shows, as the file names them, up to `NAMES` of them. */

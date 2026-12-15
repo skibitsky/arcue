@@ -508,26 +508,59 @@ describe("meshFingerprint", () => {
 });
 
 describe("lookCameras", () => {
-  it("frames the whole model from the front, three quarters and the side, all at one distance", () => {
-    const scene = fakeScene({ meshes: [{ name: "Body", grid: 3, size: 2 }] });
+  it("frames the whole model from the front, three quarters and the side, each as close as it fits", () => {
+    const scene = {
+      ...fakeScene(heroSpec),
+      bounds: { min: [-2, 0, -0.5], max: [2, 3, 0.5] },
+    } satisfies SceneDescription;
+    const center = [0, 1.5, 0];
     const cameras = lookCameras(scene);
-    const { min, max } = scene.bounds;
-    const center = [0, 1, 2].map((axis) => ((min[axis] ?? 0) + (max[axis] ?? 0)) / 2);
-    expect(cameras.map((camera) => camera.target)).toEqual([center, center, center]);
-    const distances = cameras.map((camera) =>
-      Math.hypot(...camera.position.map((value, axis) => value - (center[axis] ?? 0))),
-    );
-    expect(distances[1]).toBeCloseTo(distances[0] ?? 0);
-    expect(distances[2]).toBeCloseTo(distances[0] ?? 0);
-    const radius = Math.hypot(...[0, 1, 2].map((axis) => (max[axis] ?? 0) - (min[axis] ?? 0))) / 2;
-    expect((distances[0] ?? 0) * Math.sin((15 * Math.PI) / 180)).toBeGreaterThan(radius);
-    const [front, , side] = cameras;
-    expect((front?.position[2] ?? 0) - (center[2] ?? 0)).toBeGreaterThan(0.9 * (distances[0] ?? 0));
-    expect((side?.position[0] ?? 0) - (center[0] ?? 0)).toBeGreaterThan(0.9 * (distances[0] ?? 0));
-    expect(cameras.every((camera) => camera.fov === 30 && camera.projection === undefined)).toBe(true);
+    const tan = Math.tan((15 * Math.PI) / 180);
+    const corners = [-2, 2].flatMap((x) => [0, 3].flatMap((y) => [-0.5, 0.5].map((z) => [x, y, z])));
+    const fits = cameras.map((camera) => {
+      expect(camera.target).toEqual(center);
+      expect(camera.fov).toBe(30);
+      expect(camera.up).toEqual([0, 1, 0]);
+      const back = unit(camera.position.map((value, axis) => value - (center[axis] ?? 0)));
+      const right = unit(cross([0, 1, 0], back));
+      const up = cross(back, right);
+      return Math.max(
+        ...corners.map((corner) => {
+          const offset = corner.map((value, axis) => value - (camera.position[axis] ?? 0));
+          const depth = -dot(offset, back);
+          expect(depth).toBeGreaterThan(0);
+          return Math.max(Math.abs(dot(offset, right)), Math.abs(dot(offset, up))) / depth / tan;
+        }),
+      );
+    });
+    for (const fit of fits) {
+      expect(fit).toBeLessThan(1);
+      expect(fit).toBeGreaterThan(0.9);
+    }
+    const [front, threeQuarter, side] = cameras.map((camera) => camera.position);
+    expect(front?.[2]).toBeGreaterThan(Math.abs(front?.[0] ?? 0));
+    expect(side?.[0]).toBeGreaterThan(Math.abs(side?.[2] ?? 0));
+    expect(threeQuarter?.[0]).toBeLessThan(0);
+    expect(threeQuarter?.[2]).toBeGreaterThan(0);
+    expect(cameras.every((camera) => (camera.position[1] ?? 0) > 1.5)).toBe(true);
     expect(LOOK_SIZE).toBe(512);
   });
 });
+
+function dot(a: readonly number[], b: readonly number[]): number {
+  return a.reduce((sum, value, axis) => sum + value * (b[axis] ?? 0), 0);
+}
+
+function cross(a: readonly number[], b: readonly number[]): number[] {
+  const [ax = 0, ay = 0, az = 0] = a;
+  const [bx = 0, by = 0, bz = 0] = b;
+  return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+}
+
+function unit(vector: readonly number[]): number[] {
+  const length = Math.hypot(...vector);
+  return vector.map((value) => value / length);
+}
 
 describe("lookText", () => {
   it("keeps the answer on one line, without bold marks", () => {
