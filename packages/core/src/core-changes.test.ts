@@ -159,7 +159,7 @@ describe("the change history", () => {
   it("lets go of copies past the settings' limits, an hour later, but never of the original or what it holds", async () => {
     const test = await startTestCore({
       ...heroFiles(),
-      "/app-data/settings.json": JSON.stringify({ versions: { keep: 2 } }),
+      "/app-data/settings.json": JSON.stringify({ versionHistory: { maxVersionsPerModel: 2 } }),
     });
     const assetId = await openAsset(test);
     const events = recorded(test, assetId);
@@ -180,7 +180,7 @@ describe("the change history", () => {
       [versions[1], false],
       [versions[0], true],
     ]);
-    await test.core.client.execute("settings.set", { versions: { keep: 1 } });
+    await test.core.client.execute("settings.set", { versionHistory: { maxVersionsPerModel: 1 } });
     await test.core.idle();
     expect(await objects(test)).toHaveLength(2);
   });

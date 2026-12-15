@@ -35,6 +35,7 @@ import {
   writeReviewFile,
 } from "./review-store";
 import { Serial } from "./serial";
+import { SETTINGS_FILE } from "./settings";
 import type { ChatCause } from "./version-history";
 
 type ChatUserItem = Extract<ChatItem, { kind: "user" }>;
@@ -297,6 +298,7 @@ export class ChatService {
   readonly #closedSaves = new Set<Promise<void>>();
   readonly #clock: Clock;
   readonly #tools: ToolServer | null;
+  readonly #settingsPath: string;
   readonly #trace: ChatTrace;
   readonly #chatIds = new Ulids("chat_");
 
@@ -304,6 +306,7 @@ export class ChatService {
     this.#options = options;
     this.#clock = options.platform.clock;
     this.#tools = options.tools ?? null;
+    this.#settingsPath = joinPath(options.platform.appDataDir, SETTINGS_FILE);
     this.#trace = new ChatTrace(this.#clock, options.log);
   }
 
@@ -760,7 +763,7 @@ export class ChatService {
     if (chat.closed) return turn ? unsent(null) : this.#hold(chat, text, input);
     const carried = carriedBy(input.tag, this.#options.asset(chat.assetId).rounds);
     const notes = [
-      chat.briefing ? briefing(this.#options.asset(chat.assetId), this.#tools) : null,
+      chat.briefing ? briefing(this.#options.asset(chat.assetId), this.#tools, this.#settingsPath) : null,
       chat.handoff === null
         ? null
         : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
@@ -980,7 +983,7 @@ export class ChatService {
       cwd: asset.location.workspaceRoot ?? dirname(asset.path),
       access: "workspace-write",
       approvals: "auto",
-      instructions: instructions(asset, this.#tools),
+      instructions: instructions(asset, this.#tools, this.#settingsPath),
       resume: chat.threadId,
       ...(this.#tools ? { tools: this.#tools } : {}),
     });
@@ -1705,11 +1708,11 @@ export function handoffText(items: readonly ChatItem[], name: string): string | 
 }
 
 /** The instructions again, for a conversation the agent started before they changed. */
-function briefing(asset: ChatAsset, tools: ToolServer | null): string {
-  return `Arcue's notes for this conversation, which replace any it gave before:\n${instructions(asset, tools)}`;
+function briefing(asset: ChatAsset, tools: ToolServer | null, settings: string): string {
+  return `Arcue's notes for this conversation, which replace any it gave before:\n${instructions(asset, tools, settings)}`;
 }
 
-function instructions(asset: ChatAsset, tools: ToolServer | null): string {
+function instructions(asset: ChatAsset, tools: ToolServer | null, settings: string): string {
   return [
     "You are working with the person in Arcue, an app for reviewing 3D models and animations.",
     'They talk to you in Arcue\'s chat, beside the model, so Arcue is where they already are: say "I opened the comparison", not "I opened it in Arcue".',
@@ -1719,6 +1722,7 @@ function instructions(asset: ChatAsset, tools: ToolServer | null): string {
     "Arcue adds what the person sees to their messages inside <arcue-review> tags: the clip, frame and camera, or a review round of comments on the model with the vertices, bones, frame and camera they point at, with screenshots attached as images. Rely on these before reading the model file.",
     "Arcue shows the model again whenever its file changes, so the person sees your edits. Comments are anchored to vertex numbers and mesh paths: keep the model's path and each mesh's name and parent, and when a change needs no new geometry, move vertices rather than adding, removing or reordering them.",
     "Don't write in .arcue/ except composition files: Arcue keeps its reviews there.",
+    `Arcue's own settings are in ${settings}, with a comment above each one that says what it does and the values it takes. Arcue applies a saved edit at once. Change them only when the person asks, and leave each agent's connected and ownSignIn to Arcue.`,
     "Run Blender from the PATH, or on macOS from /Applications/Blender.app/Contents/MacOS/Blender. When it isn't there, ask the person where it is rather than searching the disk.",
     ...(tools
       ? [

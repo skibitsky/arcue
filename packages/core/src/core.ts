@@ -227,8 +227,8 @@ function lastWritten(files: AssetFiles): number | null {
 
 function keepLimits(settings: Settings): { versions: number; bytes: number } {
   return {
-    versions: settings.versions?.keep ?? DEFAULT_VERSIONS_KEPT,
-    bytes: (settings.versions?.limitMB ?? DEFAULT_VERSIONS_LIMIT_MB) * BYTES_PER_MB,
+    versions: settings.versionHistory?.maxVersionsPerModel ?? DEFAULT_VERSIONS_KEPT,
+    bytes: (settings.versionHistory?.maxMegabytesPerModel ?? DEFAULT_VERSIONS_LIMIT_MB) * BYTES_PER_MB,
   };
 }
 

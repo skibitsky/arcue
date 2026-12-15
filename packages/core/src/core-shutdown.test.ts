@@ -1,5 +1,6 @@
 import type { Importer } from "@arcue/scene";
 import { describe, expect, it, vi } from "vitest";
+import { parseJsonc } from "./jsonc";
 import type { RecordingPlatform, TestCore } from "./test-support";
 import {
   fakeImporter,
@@ -54,7 +55,7 @@ describe("ArcueCore.shutdown", () => {
       await unlock();
       await Promise.all([coordinates, author, shutdown]);
     }
-    expect(await readJson(test.platform, `${folder}/settings.json`)).toEqual({
+    expect(parseJsonc(await test.platform.readText(`${folder}/settings.json`))).toMatchObject({
       coordinates: "z-up-blender",
       authorName: "Ana",
     });
