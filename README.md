@@ -76,7 +76,7 @@ Install the [desktop app](INSTALL.md#desktop-app) and paste each round of commen
 
 ## Run from source
 
-You need Node 22.12 or later and pnpm.
+You need Node 22.16 or later and pnpm.
 
 ```sh
 pnpm install
