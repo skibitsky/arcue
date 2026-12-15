@@ -3,13 +3,16 @@ import { ArcueError } from "@arcue/protocol";
 import { changesFolder, changesNewestFirst, changesPage, latestChange, parseChange, writeChange } from "./change-log";
 import { Ulids } from "./comment-ids";
 import { contentHash } from "./hash";
-import { collectObjects, type KeepLimits, objectsFolder, sha256Of } from "./objects";
+import { collectObjects, copiesFolder, type KeepLimits, sha256Of } from "./objects";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
-import { lockReviews, prepareArcueFolder, type ReviewLocation } from "./review-store";
+import { checkReviewPath, lockReviews, prepareArcueFolder, type ReviewLocation } from "./review-store";
 
 /** The cause of a change an agent's chat turn made. */
 export type ChatCause = Extract<ChangeCause, { kind: "chat" }>;
+
+/** What made a version, when the core knows it as it records the version: an agent's turn, or Arcue's own edit. */
+export type KnownCause = Extract<ChangeCause, { kind: "chat" | "arcue" }>;
 
 /** How long after a turn ended a change of the model still counts as the turn's, as the agent's last write arrives. */
 export const TURN_GRACE_MS = 10_000;
@@ -28,13 +31,15 @@ export interface VersionSource {
   hash: string;
 }
 
-/** The files of a version as a change records them, and the bytes of those that had no copy when they were read. */
+/** The files of a version as a change records them, each of which has a copy unless Arcue keeps none there. */
 export interface PreparedVersion {
   files: ChangeFile[];
-  bytes: Map<string, Uint8Array<ArrayBuffer>>;
   /** Where each file is, by its SHA-256, to read it again when its copy went missing since. */
   sources: Map<string, VersionSource>;
 }
+
+/** The file in a repository's objects folder that keeps git out of it. */
+const IGNORE_FILE = ".gitignore";
 
 /** How many files' SHA-256 a history remembers, so the files of the latest versions don't read again. */
 const DIGESTS_KEPT = 512;
@@ -51,7 +56,9 @@ const encoder = new TextEncoder();
 
 /**
  * Records each change of a model in its change log and keeps copies of the files of its versions, named by their
- * SHA-256, in the objects folder of its reviews root, which it lets go of once no change log keeps them.
+ * SHA-256, in the objects folder of its reviews root, which it lets go of once no change log keeps them. A copy is
+ * written before the reviews lock is taken, a file at a time; a collection leaves it for `OBJECT_GRACE_MS`, and the
+ * change that names it writes it again under the lock when it went missing meanwhile.
  */
 export class VersionHistory {
   readonly #platform: Platform;
@@ -61,8 +68,6 @@ export class VersionHistory {
   readonly #ids = new Ulids("change_");
   /** The SHA-256 and size of the bytes a file had, by its path and content hash. */
   readonly #digests = new Map<string, { sha256: string; size: number }>();
-  /** The objects known to be on disk, by objects folder. */
-  readonly #present = new Map<string, Set<string>>();
   /** When the latest collection under each reviews root started, by the lock it takes. */
   readonly #collected = new Map<string, number>();
   /** The collection running under each reviews root, by the lock it takes. */
@@ -84,11 +89,46 @@ export class VersionHistory {
   }
 
   /**
-   * Reads the version's files and works out their SHA-256, without the reviews lock, so recording holds the lock only
-   * to write the copies that are missing and the change. Null when a file changed since the load read it.
+   * Reads the version's files a file at a time, works out their SHA-256 and writes the copies that are missing, without
+   * the reviews lock, so recording holds the lock only to check the copies and write the change. A file reads again only
+   * when Arcue does not know its SHA-256 or lacks its copy. Null when a file changed since the load read it.
    */
   async prepare(location: ReviewLocation, sources: readonly VersionSource[]): Promise<PreparedVersion | null> {
-    return this.#files(objectsFolder(this.#platform, location), sources);
+    const objects = await this.#objectsMade(location);
+    const files: ChangeFile[] = [];
+    const where = new Map<string, VersionSource>();
+    for (const source of sources) {
+      const key = `${source.path}\n${source.hash}`;
+      let digest = this.#digests.get(key);
+      if (!digest || (objects !== null && !(await this.#has(objects, digest)))) {
+        const bytes = await this.#read(source);
+        if (bytes === null) return null;
+        digest = { sha256: await sha256Of(bytes), size: bytes.byteLength };
+        if (objects !== null && !(await this.#has(objects, digest)))
+          await this.#storeEarly(objects, digest.sha256, bytes);
+      }
+      this.#digests.delete(key);
+      this.#digests.set(key, digest);
+      if (this.#digests.size > DIGESTS_KEPT) {
+        const oldest = this.#digests.keys().next().value;
+        if (oldest !== undefined) this.#digests.delete(oldest);
+      }
+      files.push({ file: source.label, ...digest });
+      where.set(digest.sha256, source);
+    }
+    return { files, sources: where };
+  }
+
+  /** The newest change of the model's log, with what Arcue can show of it, when it ends at `version`; null otherwise. */
+  async latest(
+    location: ReviewLocation,
+    version: string,
+    holds: (version: string) => boolean,
+  ): Promise<ChangeEntry | null> {
+    const page = await changesPage(this.#platform, changesFolder(location), null);
+    const [change, previous = page.previous] = page.changes;
+    if (change?.to !== version) return null;
+    return this.#entry(await copiesFolder(this.#platform, location), change, previous, holds);
   }
 
   /**
@@ -100,38 +140,28 @@ export class VersionHistory {
     location: ReviewLocation,
     version: string,
     read: PreparedVersion,
-    cause: ChatCause | null,
+    cause: KnownCause | null,
     holds: (version: string) => boolean,
   ): Promise<PlannedChange | null> {
     const folder = changesFolder(location);
     const { change: latest, newest } = await latestChange(this.#platform, folder);
     if (latest?.to === version) return null;
-    const objects = objectsFolder(this.#platform, location);
+    const objects = await copiesFolder(this.#platform, location);
     const at = new Date(this.#platform.clock.now()).toISOString();
     const last = newest?.lines.at(-1);
     const sameTurn =
-      cause !== null &&
+      cause?.kind === "chat" &&
       latest?.cause.kind === "chat" &&
       latest.cause.message === cause.message &&
       latest.from !== null &&
       last !== undefined &&
       parseChange(last)?.id === latest.id;
-    const store = async () => {
-      await prepareArcueFolder(this.#platform, location);
-      for (const file of read.files) {
-        const path = joinPath(objects, file.sha256);
-        if ((await this.#platform.stat(path))?.kind === "file") continue;
-        const bytes = read.bytes.get(file.sha256) ?? (await this.#reread(read, file.sha256));
-        if (bytes === null) throw new ArcueError("conflict", `${file.file} changed while Arcue kept a copy of it.`);
-        await this.#platform.writeFileAtomic(path, bytes);
-        this.#known(objects).add(file.sha256);
-      }
-    };
     if (sameTurn && latest.from === version) {
       let undo: () => Promise<void> = async () => undefined;
       return {
         entry: null,
         write: async () => {
+          await checkReviewPath(this.#platform, location, folder);
           undo = await writeChange(this.#platform, folder, latest, "drop");
         },
         rollback: () => undo(),
@@ -157,13 +187,12 @@ export class VersionHistory {
       mode = "append";
     }
     let undo: () => Promise<void> = async () => undefined;
-    const from = change.from;
-    const showsFrom =
-      from !== null && (holds(from) || (previous?.to === from && (await this.#kept(objects, previous))));
+    const from = await this.#showsFrom(objects, change, previous, holds);
     return {
-      entry: { ...change, shows: { from: showsFrom, to: true } },
+      entry: { ...change, shows: { from, to: true } },
       write: async () => {
-        await store();
+        await this.#keepCopies(location, read);
+        await checkReviewPath(this.#platform, location, folder);
         undo = await writeChange(this.#platform, folder, change, mode);
       },
       rollback: () => undo(),
@@ -181,15 +210,10 @@ export class VersionHistory {
       throw new ArcueError("invalid-input", `${before} is no cursor of changes.list.`);
     }
     const page = await changesPage(this.#platform, changesFolder(location), cursor);
-    const objects = objectsFolder(this.#platform, location);
+    const objects = await copiesFolder(this.#platform, location);
     const changes: ChangeEntry[] = [];
     for (const [index, change] of page.changes.entries()) {
-      const previous = page.changes[index + 1] ?? page.previous;
-      const to = holds(change.to) || (await this.#kept(objects, change));
-      const from =
-        change.from !== null &&
-        (holds(change.from) || (previous?.to === change.from && (await this.#kept(objects, previous))));
-      changes.push({ ...change, shows: { from, to } });
+      changes.push(await this.#entry(objects, change, page.changes[index + 1] ?? page.previous, holds));
     }
     return { changes, earlier: page.earlier === null ? null : String(page.earlier) };
   }
@@ -202,11 +226,10 @@ export class VersionHistory {
     return null;
   }
 
-  /** Where the copy of a file is, once Arcue checked it is there; null when it is gone. */
-  async objectPath(location: ReviewLocation, sha256: string): Promise<string | null> {
-    const path = joinPath(objectsFolder(this.#platform, location), sha256);
-    const stat = await this.#platform.stat(path).catch(() => null);
-    return stat?.kind === "file" ? path : null;
+  /** Where the copy of a file is, once Arcue checked it is there whole; null when it is gone. */
+  async objectPath(location: ReviewLocation, file: ChangeFile): Promise<string | null> {
+    const objects = await copiesFolder(this.#platform, location);
+    return objects !== null && (await this.#has(objects, file)) ? joinPath(objects, file.sha256) : null;
   }
 
   /**
@@ -236,15 +259,33 @@ export class VersionHistory {
       unlock = await lockReviews(this.#platform, location);
       if (this.#disposed) return;
       const removed = await collectObjects(this.#platform, location, this.#limits());
-      if (removed > 0) {
-        this.#present.delete(objectsFolder(this.#platform, location));
-        this.#gone(location);
-      }
+      if (removed > 0) this.#gone(location);
     } catch (error) {
       if (!(error instanceof ArcueError && error.code === "timeout")) this.#onError(error);
     } finally {
       await unlock?.();
     }
+  }
+
+  /** The change with whether Arcue holds or kept the versions on each side of it; `previous` is the change before it. */
+  async #entry(
+    objects: string | null,
+    change: Change,
+    previous: Change | null,
+    holds: (version: string) => boolean,
+  ): Promise<ChangeEntry> {
+    const to = holds(change.to) || (await this.#kept(objects, change));
+    return { ...change, shows: { from: await this.#showsFrom(objects, change, previous, holds), to } };
+  }
+
+  async #showsFrom(
+    objects: string | null,
+    change: Change,
+    previous: Change | null,
+    holds: (version: string) => boolean,
+  ): Promise<boolean> {
+    const from = change.from;
+    return from !== null && (holds(from) || (previous?.to === from && (await this.#kept(objects, previous))));
   }
 
   /** The change before `change` in the log, which tells what `change` started from. */
@@ -257,57 +298,86 @@ export class VersionHistory {
     return null;
   }
 
-  /** Whether the objects folder has every file of the change's version. */
-  async #kept(objects: string, change: Change): Promise<boolean> {
-    for (const file of change.files) if (!(await this.#has(objects, file.sha256))) return false;
-    return true;
-  }
-
-  async #has(objects: string, sha256: string): Promise<boolean> {
-    const known = this.#known(objects);
-    if (known.has(sha256)) return true;
-    const stat = await this.#platform.stat(joinPath(objects, sha256)).catch(() => null);
-    if (stat?.kind !== "file") return false;
-    known.add(sha256);
-    return true;
-  }
-
-  #known(objects: string): Set<string> {
-    let known = this.#present.get(objects);
-    if (!known) {
-      known = new Set();
-      this.#present.set(objects, known);
+  /**
+   * The objects folder, made under the reviews lock when it is missing, or null where Arcue keeps no copies. The lock
+   * is taken only to make the folder, and let go before any copy is written.
+   */
+  async #objectsMade(location: ReviewLocation): Promise<string | null> {
+    const objects = await copiesFolder(this.#platform, location);
+    if (objects === null || ((await this.#ready(objects)) && (await this.#ignored(location, objects)))) return objects;
+    const unlock = await lockReviews(this.#platform, location);
+    try {
+      return await this.#makeObjects(location);
+    } finally {
+      await unlock();
     }
-    return known;
   }
 
   /**
-   * The version's files by their SHA-256, and the bytes of those the objects folder lacks. A file reads again only when
-   * Arcue does not know its SHA-256 or lacks its copy. Null when a file no longer has the bytes the load read.
+   * Makes the objects folder when it is missing, and in a repository its `.gitignore` when that is missing, so the
+   * copies stay out of git even where the repository shares its reviews. The caller holds the reviews lock. Null where
+   * Arcue keeps no copies.
    */
-  async #files(objects: string, sources: readonly VersionSource[]): Promise<PreparedVersion | null> {
-    const files: ChangeFile[] = [];
-    const bytesOf = new Map<string, Uint8Array<ArrayBuffer>>();
-    const where = new Map<string, VersionSource>();
-    for (const source of sources) {
-      const key = `${source.path}\n${source.hash}`;
-      let digest = this.#digests.get(key);
-      if (!digest || !(await this.#has(objects, digest.sha256))) {
-        const bytes = await this.#read(source);
-        if (bytes === null) return null;
-        digest = { sha256: await sha256Of(bytes), size: bytes.byteLength };
-        if (!(await this.#has(objects, digest.sha256))) bytesOf.set(digest.sha256, bytes);
-      }
-      this.#digests.delete(key);
-      this.#digests.set(key, digest);
-      if (this.#digests.size > DIGESTS_KEPT) {
-        const oldest = this.#digests.keys().next().value;
-        if (oldest !== undefined) this.#digests.delete(oldest);
-      }
-      files.push({ file: source.label, ...digest });
-      where.set(digest.sha256, source);
+  async #makeObjects(location: ReviewLocation): Promise<string | null> {
+    const objects = await copiesFolder(this.#platform, location);
+    if (objects === null) return null;
+    const stat = await this.#platform.stat(objects);
+    if (stat !== null && stat.kind !== "directory") return null;
+    await prepareArcueFolder(this.#platform, location);
+    if (location.workspaceRoot === null) await this.#platform.mkdir(objects);
+    else if (!(await this.#ignored(location, objects))) {
+      await this.#platform.writeFileAtomic(joinPath(objects, IGNORE_FILE), "*\n");
     }
-    return { files, bytes: bytesOf, sources: where };
+    return objects;
+  }
+
+  async #ready(objects: string): Promise<boolean> {
+    return (await this.#platform.stat(objects))?.kind === "directory";
+  }
+
+  /** Whether git ignores the objects folder's copies, as its own `.gitignore` tells it to; outside a repository, always. */
+  async #ignored(location: ReviewLocation, objects: string): Promise<boolean> {
+    return location.workspaceRoot === null || (await this.#platform.exists(joinPath(objects, IGNORE_FILE)));
+  }
+
+  /**
+   * Writes a copy before the reviews lock is taken, while the objects folder is there, so the write never makes the
+   * folder, nor `.arcue/` around it, without the `.gitignore` that `#makeObjects` writes under the lock.
+   */
+  async #storeEarly(objects: string, sha256: string, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+    if (await this.#ready(objects)) await this.#store(objects, sha256, bytes);
+  }
+
+  /**
+   * Checks that every file of the version has its copy, with the reviews lock held, and writes again a copy that went
+   * missing since it was prepared, or that is not whole.
+   */
+  async #keepCopies(location: ReviewLocation, read: PreparedVersion): Promise<void> {
+    const objects = await this.#makeObjects(location);
+    if (objects === null) return;
+    for (const file of read.files) {
+      if (await this.#has(objects, file)) continue;
+      const bytes = await this.#reread(read, file.sha256);
+      if (bytes === null) throw new ArcueError("conflict", `${file.file} changed while Arcue kept a copy of it.`);
+      await this.#store(objects, file.sha256, bytes);
+    }
+  }
+
+  async #store(objects: string, sha256: string, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+    await this.#platform.writeFileAtomic(joinPath(objects, sha256), bytes);
+  }
+
+  /** Whether the objects folder has every file of the change's version. */
+  async #kept(objects: string | null, change: Change): Promise<boolean> {
+    if (objects === null) return false;
+    for (const file of change.files) if (!(await this.#has(objects, file))) return false;
+    return true;
+  }
+
+  /** Whether the copy of a file is there, and whole: a copy of another size was cut short or damaged. */
+  async #has(objects: string, file: { sha256: string; size: number }): Promise<boolean> {
+    const stat = await this.#platform.stat(joinPath(objects, file.sha256)).catch(() => null);
+    return stat?.kind === "file" && stat.size === file.size;
   }
 
   /** The bytes of a file whose copy went missing after its SHA-256 was worked out, when they still match it. */

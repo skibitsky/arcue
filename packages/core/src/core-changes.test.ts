@@ -15,6 +15,8 @@ import {
   heroSpec,
   looseComment,
   openAsset,
+  type SecondCore,
+  startSecondCore,
   startTestCore,
   type TestCore,
 } from "./test-support";
@@ -44,7 +46,10 @@ function recorded(test: TestCore, assetId: string): (ChangeEntry | null)[] {
 }
 
 async function objects(test: TestCore): Promise<string[]> {
-  return (await test.platform.list(OBJECTS)).map((entry) => entry.name).sort();
+  return (await test.platform.list(OBJECTS))
+    .map((entry) => entry.name)
+    .filter((name) => /^[0-9a-f]{64}$/.test(name))
+    .sort();
 }
 
 describe("the change history", () => {
@@ -65,6 +70,7 @@ describe("the change history", () => {
     });
     expect(await objects(test)).toEqual([sha]);
     await expect(test.platform.readText("/work/game/.arcue/.gitignore")).resolves.toBe("*\n");
+    await expect(test.platform.readText(`${OBJECTS}/.gitignore`)).resolves.toBe("*\n");
 
     const second = await exportVersion(test, assetId, raised(0.1));
     expect(events).toHaveLength(1);
@@ -158,7 +164,7 @@ describe("the change history", () => {
   it("lets go of copies past the settings' limits, an hour later, but never of the original or what it holds", async () => {
     const test = await startTestCore({
       ...heroFiles(),
-      "/app-data/settings.json": JSON.stringify({ versions: { keep: 2 } }),
+      "/app-data/settings.json": JSON.stringify({ versionHistory: { maxVersionsPerModel: 2 } }),
     });
     const assetId = await openAsset(test);
     const events = recorded(test, assetId);
@@ -179,14 +185,224 @@ describe("the change history", () => {
       [versions[1], false],
       [versions[0], true],
     ]);
-    await test.core.client.execute("settings.set", { versions: { keep: 1 } });
+    await test.core.client.execute("settings.set", { versionHistory: { maxVersionsPerModel: 1 } });
     await test.core.idle();
     expect(await objects(test)).toHaveLength(2);
   });
 });
 
-function chatSetup(onTurn: (turn: TurnScript) => void | Promise<void>): Promise<ChatTest> {
+describe("the change history's copies", () => {
+  it("reads the model once when Arcue opens it again at the version its log ends at", async () => {
+    const test = await startTestCore(heroFiles());
+    await openAsset(test);
+    await test.core.shutdown();
+    const second = await startSecondCore(test);
+    let reads = 0;
+    test.platform.beforeRead = (path) => {
+      if (path === HERO) reads++;
+    };
+    const { assetId } = await second.window.client.execute("asset.open", { path: HERO });
+    await second.core.idle();
+    expect((await second.window.client.query("changes.list", { assetId })).changes).toHaveLength(1);
+    expect(reads).toBe(1);
+  });
+
+  it("writes a copy again when the one on disk is not the size its change records", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    const original = (await changes(test, assetId)).changes[0]?.files[0];
+    const copy = `${OBJECTS}/${original?.sha256}`;
+    await test.platform.writeFile(copy, "");
+    await exportVersion(test, assetId, raised(0.1));
+    await exportVersion(test, assetId, heroSpec);
+    expect((await changes(test, assetId)).changes[0]?.files[0]?.sha256).toBe(original?.sha256);
+    expect((await test.platform.stat(copy))?.size).toBe(original?.size);
+  });
+
+  it("keeps the copies out of git with their own .gitignore when the repository shares its reviews", async () => {
+    const test = await startTestCore({ ...heroFiles(), "/work/game/.arcue/reviews/README.md": "shared" });
+    await openAsset(test);
+    expect(await objects(test)).toHaveLength(1);
+    expect(await test.platform.exists("/work/game/.arcue/.gitignore")).toBe(false);
+    await expect(test.platform.readText(`${OBJECTS}/.gitignore`)).resolves.toBe("*\n");
+  });
+
+  it("keeps no copies where files last only while the host runs, as in the web host, and still lists the changes", async () => {
+    const test = await startTestCore({ [HERO]: fakeAsset(heroSpec) }, { transient: true });
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    const second = await exportVersion(test, assetId, raised(0.1));
+    const listed = (await changes(test, assetId)).changes;
+    expect(listed.map((change) => [change.to, change.shows])).toEqual([
+      [second, { from: true, to: true }],
+      [first, { from: false, to: true }],
+    ]);
+    expect(await test.platform.exists("/app-data/objects")).toBe(false);
+  });
+
+  it("keeps no copies in an objects folder reached through a link, which it could never let go of", async () => {
+    const test = await startTestCore(
+      { ...heroFiles(), "/work/game/.arcue/.gitignore": "*\n", "/disk2/objects/notes.txt": "mine" },
+      { symlinks: { [OBJECTS]: "/disk2/objects" } },
+    );
+    const assetId = await openAsset(test);
+    await exportVersion(test, assetId, raised(0.1));
+    expect((await changes(test, assetId)).changes).toHaveLength(2);
+    expect((await test.platform.list("/disk2/objects")).map((entry) => entry.name)).toEqual(["notes.txt"]);
+  });
+
+  it("never writes the change log through a link", async () => {
+    const test = await startTestCore(
+      { ...heroFiles(), "/elsewhere/changes/notes.txt": "mine" },
+      { symlinks: { [`${HERO_REVIEW}/changes`]: "/elsewhere/changes" } },
+    );
+    await openAsset(test);
+    await test.core.idle();
+    expect((await test.platform.list("/elsewhere/changes")).map((entry) => entry.name)).toEqual(["notes.txt"]);
+    expect(test.errors).toEqual([expect.objectContaining({ code: "conflict" })]);
+  });
+
+  it("reads an earlier version of a model with an animation file back after the model was renamed in its tab", async () => {
+    const wave = fakeAsset({ meshes: [], clips: [{ name: "Wave", frames: 11 }] });
+    const test = await startTestCore({ ...heroFiles(), "/work/game/Assets/Art/Hero@Wave.fbx": wave });
+    const assetId = await openAsset(test);
+    const first = (await changes(test, assetId)).changes[0]?.to ?? "";
+    await exportVersion(test, assetId, raised(0.1));
+    await test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" });
+    await test.core.idle();
+    await test.core.shutdown();
+    const core = await ArcueCore.start({
+      platform: test.platform.forCore("core-3"),
+      onError: (error) => test.errors.push(error),
+    });
+    const window = new FakeWindow(core, "window-3");
+    const { assetId: renamed } = await window.client.execute("asset.open", {
+      path: "/work/game/Assets/Art/Striker.fbx",
+    });
+    await core.idle();
+    const listed = (await window.client.query("changes.list", { assetId: renamed })).changes;
+    expect(listed.map((change) => change.to)).toContain(first);
+    await expect(core.client.query("scene.get", { assetId: renamed, version: first })).resolves.toMatchObject({
+      version: first,
+    });
+    await core.shutdown();
+  });
+});
+
+describe("the change history of a composition", () => {
+  it("names a change of the composition in Arcue's own window as Arcue's, and its undo too", async () => {
+    const test = await startTestCore({
+      ...heroFiles(),
+      "/work/game/Assets/Art/Prop.fbx": fakeAsset({ meshes: [{ name: "Prop", grid: 2 }], clips: [] }),
+    });
+    const assetId = await openAsset(test);
+    await test.window.client.execute("composition.addFile", { assetId, file: "Prop.fbx", role: "set" });
+    await test.core.idle();
+    const added = (await changes(test, assetId)).changes;
+    expect(added.map((change) => change.cause)).toEqual([{ kind: "arcue" }, { kind: "opened" }]);
+    expect(added[0]?.files.map((file) => file.file)).toContain("composition.json");
+    await test.window.client.execute("review.undo", { assetId });
+    await test.core.idle();
+    expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual([
+      "arcue",
+      "arcue",
+      "opened",
+    ]);
+    await exportVersion(test, assetId, raised(0.1));
+    expect((await changes(test, assetId)).changes[0]?.cause).toEqual({ kind: "outside" });
+  });
+});
+
+describe("the change history with two cores", () => {
+  async function both(): Promise<{ test: TestCore; second: SecondCore; a: string; b: string }> {
+    const test = await startTestCore(heroFiles());
+    const second = await startSecondCore(test);
+    const a = await openAsset(test);
+    const { assetId: b } = await second.window.client.execute("asset.open", { path: HERO });
+    await second.core.idle();
+    await test.core.idle();
+    return { test, second, a, b };
+  }
+
+  it("keeps one log in order when two cores show the model as it changes", async () => {
+    const { test, second, a, b } = await both();
+    const versions: string[] = [];
+    for (let step = 1; step <= 3; step++) {
+      await test.platform.writeFile(HERO, fakeAsset(raised(step / 10)));
+      const [one] = await Promise.all([
+        test.core.client.execute("asset.reload", { assetId: a }),
+        second.core.client.execute("asset.reload", { assetId: b }),
+      ]);
+      versions.push(one.version);
+      await test.core.idle();
+      await second.core.idle();
+    }
+    const listed = (await changes(test, a)).changes;
+    expect(listed.map((change) => change.to).slice(0, 3)).toEqual([...versions].reverse());
+    expect(listed).toHaveLength(4);
+    const lines = (await test.platform.readText(`${HERO_REVIEW}/changes/000000.jsonl`)).trim().split("\n");
+    expect(lines).toHaveLength(4);
+  });
+
+  it("tells both cores' windows of a change that both cores show", async () => {
+    const { test, second, a, b } = await both();
+    const first = recorded(test, a);
+    const other: (ChangeEntry | null)[] = [];
+    second.window.client.subscribe("changes.updated", (event) => other.push(event.change));
+    await test.platform.writeFile(HERO, fakeAsset(raised(0.1)));
+    await Promise.all([
+      test.core.client.execute("asset.reload", { assetId: a }),
+      second.core.client.execute("asset.reload", { assetId: b }),
+    ]);
+    await test.core.idle();
+    await second.core.idle();
+    expect((await changes(test, a)).changes).toHaveLength(2);
+    expect(first.map((change) => change?.id)).toEqual(other.map((change) => change?.id));
+    expect(first).toHaveLength(1);
+  });
+
+  it("records no version whose files changed before it got the reviews lock", async () => {
+    const test = await startTestCore(heroFiles());
+    const gate = Promise.withResolvers<void>();
+    let holding = false;
+    const second = await startSecondCore(test, {
+      wrap: (platform) => ({
+        ...platform,
+        lock: async (folder, name) => {
+          if (holding) await gate.promise;
+          return platform.lock(folder, name);
+        },
+      }),
+    });
+    const a = await openAsset(test);
+    const { assetId: b } = await second.window.client.execute("asset.open", { path: HERO });
+    await second.core.idle();
+    const original = (await changes(test, a)).changes[0]?.to;
+    test.platform.beforeWrite = (path, _op, actor) => {
+      if (actor === "core-2" && path === `${HERO_REVIEW}/review.json`) holding = true;
+    };
+    await test.platform.writeFile(HERO, fakeAsset(raised(0.1)));
+    await second.core.client.execute("asset.reload", { assetId: b });
+    expect(holding).toBe(true);
+    await test.core.client.execute("asset.reload", { assetId: a });
+    await test.core.idle();
+    await test.platform.writeFile(HERO, fakeAsset(heroSpec));
+    await test.core.client.execute("asset.reload", { assetId: a });
+    await test.core.idle();
+    gate.resolve();
+    await second.core.idle();
+    const listed = (await changes(test, a)).changes;
+    expect(listed[0]?.to).toBe(original);
+    expect(listed).toHaveLength(3);
+  });
+});
+
+function chatSetup(
+  onTurn: (turn: TurnScript) => void | Promise<void>,
+  files: Record<string, string> = {},
+): Promise<ChatTest> {
   return setupChat({
+    files,
     prepare: (fake) => {
       fake.onTurn = onTurn;
       fake.onEphemeralTurn = () => undefined;
@@ -254,6 +470,7 @@ describe("changes an agent makes", () => {
     expect(events).toEqual([null]);
     expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual(["opened"]);
   });
+
   it("names the change of a turn that went on while its model was closed after the message, once the model opens", async () => {
     let finish: () => void = () => undefined;
     const test = await chatSetup((turn) => {
@@ -279,5 +496,29 @@ describe("changes an agent makes", () => {
       to: last,
       cause: { kind: "chat", chat: test.chatId, message: "arcue:user:taller", text: "Make it taller" },
     });
+  });
+
+  it("keeps a change Arcue makes to the composition during a turn apart from the turn's change", async () => {
+    let finish: () => void = () => undefined;
+    const test = await chatSetup(
+      (turn) => {
+        finish = () => turn.complete();
+      },
+      { "/work/game/Assets/Art/Prop.fbx": fakeAsset({ meshes: [{ name: "Prop", grid: 2 }], clips: [] }) },
+    );
+    const { assetId } = test;
+    await test.core.idle();
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
+    await untilTurn(test);
+    await exportVersion(test, assetId, raised(0.1));
+    await test.window.client.execute("composition.addFile", { assetId, file: "Prop.fbx", role: "set" });
+    await test.core.idle();
+    finish();
+    await test.untilIdle();
+    expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual([
+      "arcue",
+      "chat",
+      "opened",
+    ]);
   });
 });

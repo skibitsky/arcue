@@ -329,7 +329,9 @@ describe("the desktop app's core beside Arcue in the browser", () => {
     ]);
 
     const both = { authorName: "Robin", coordinates: "z-up-blender" };
-    expect(JSON.parse(readFileSync(join(userData, "settings.json"), "utf8"))).toEqual(both);
+    const written = readFileSync(join(userData, "settings.json"), "utf8");
+    expect(written).toContain('"authorName": "Robin",');
+    expect(written).toContain('"coordinates": "z-up-blender",');
     for (const client of [serve, app]) {
       await vi.waitFor(async () => expect(await client.query("settings.get", {})).toEqual(both), {
         timeout: 10_000,

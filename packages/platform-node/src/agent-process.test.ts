@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { ThreadEvent } from "@arcue/agents";
 import { afterEach, describe, expect, it } from "vitest";
 import { ARCUE_GUIDE } from "./agent-guide";
-import { codexCommand, findCodex, NodeAgentHost, personalFolders } from "./agent-process";
+import { codexCommand, findCodex, NodeAgentHost, personalFolders, taskkillPath } from "./agent-process";
 import { systemClock } from "./node-platform";
 
 const fakeServer = fileURLToPath(new URL("../dev/fake-codex-server.ts", import.meta.url));
@@ -230,6 +230,76 @@ describe("NodeAgentHost", () => {
     },
     20_000,
   );
+
+  it.skipIf(process.platform === "win32")(
+    "falls back to the person's own Codex when the one Arcue downloaded can't start",
+    async () => {
+      const folder = await tempFolder();
+      const data = join(folder, "data");
+      const platform = `${process.platform}-${process.arch}`;
+      await executable(join(data, "agents", "codex", `0.177.4-${platform}`, "bin", "codex"), "#!/nowhere/sh\n");
+      await executable(join(folder, "path", "codex"), `#!/bin/sh\necho '{"method":"own"}'\nexec cat >/dev/null\n`);
+      const lines: string[] = [];
+      const host = new NodeAgentHost({
+        clientVersion: "0.2.0",
+        dataFolder: data,
+        env: { HOME: folder, PATH: join(folder, "path"), SHELL: "/bin/false" },
+        log: (line) => lines.push(line),
+      });
+      const { channel, bundled } = await host.start("codex");
+      const line = await new Promise<string>((resolve) => channel.onLine(resolve));
+      channel.close();
+      expect({ line, bundled }).toEqual({ line: '{"method":"own"}', bundled: false });
+      expect(lines.some((entry) => entry.startsWith("Arcue skipped") && entry.includes("data"))).toBe(true);
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "finds a Codex only the login shell's PATH has, even when the shell ends before what it printed arrives",
+    async () => {
+      const folder = await tempFolder();
+      await executable(join(folder, "shell-bin", "codex"), "#!/bin/sh\nexec cat >/dev/null\n");
+      const shell = join(folder, "slow-shell");
+      await executable(
+        shell,
+        `#!/bin/sh\n(sleep 0.2; printf '__ARCUE_PATH__%s__ARCUE_PATH__' '${join(folder, "shell-bin")}') &\nexit 0\n`,
+      );
+      const host = new NodeAgentHost({
+        clientVersion: "0.2.0",
+        env: { SHELL: shell, PATH: "/usr/bin:/bin", HOME: folder },
+      });
+      const { channel } = await host.start("codex");
+      channel.close();
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reads the login shell's PATH again after it could not be read",
+    async () => {
+      const folder = await tempFolder();
+      await executable(join(folder, "shell-bin", "codex"), "#!/bin/sh\nexec cat >/dev/null\n");
+      const shell = join(folder, "fickle-shell");
+      await executable(
+        shell,
+        `#!/bin/sh\nif [ -e '${join(folder, "tried")}' ]; then printf '__ARCUE_PATH__%s__ARCUE_PATH__' '${join(folder, "shell-bin")}'; else : > '${join(folder, "tried")}'; fi\n`,
+      );
+      const host = new NodeAgentHost({
+        clientVersion: "0.2.0",
+        env: { SHELL: shell, PATH: "/usr/bin:/bin", HOME: folder },
+      });
+      await expect(host.start("codex")).rejects.toMatchObject({ reason: "missing" });
+      const { channel } = await host.start("codex");
+      channel.close();
+    },
+    20_000,
+  );
+
+  it("ends a process tree on Windows with the system's own taskkill, never one found in the working folder", () => {
+    expect(taskkillPath({ SystemRoot: "D:\\Win" })).toBe("D:\\Win\\System32\\taskkill.exe");
+    expect(taskkillPath({})).toBe("C:\\Windows\\System32\\taskkill.exe");
+  });
 
   it("offers to download Codex only where it keeps downloads and Codex has a build", () => {
     const clock = systemClock;

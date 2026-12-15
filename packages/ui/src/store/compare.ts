@@ -48,6 +48,8 @@ export function changeTitle(cause: ChangeCause): string {
       return "Original";
     case "outside":
       return "Edited outside Arcue";
+    case "arcue":
+      return "Changed in Arcue";
     case "chat": {
       const line = cause.text
         .split("\n")

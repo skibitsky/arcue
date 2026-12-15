@@ -15,6 +15,9 @@ export const SETTINGS_LOCK = "settings";
 /** The folder at a repository's root that holds Arcue's review data. */
 export const ARCUE_FOLDER = ".arcue";
 
+/** The name of the folder that keeps copies of the files of earlier versions, beside the reviews root. */
+export const OBJECTS_FOLDER = "objects";
+
 /** Where one asset's review data lives. */
 export interface ReviewLocation {
   /** The git repository root, or null when the asset is outside any repository. */
@@ -110,16 +113,18 @@ export async function removeReviewFile(platform: Platform, location: ReviewLocat
 }
 
 /**
- * Call before writing into a review folder. When the repository has no `.arcue/` folder yet, or only an empty one that
- * a failed first write left behind, it writes `.arcue/.gitignore` containing `*`, so git ignores the reviews until
- * someone deletes that file to share them. An `.arcue/` folder with anything in it, or a link, is left as it is, the
- * repository's own `.gitignore` is never touched, and outside a repository nothing happens.
+ * Call before writing into a review folder. When the repository has no `.arcue/` folder yet, or only one that a failed
+ * first write left empty, or that holds only the objects folder, which copies written before the reviews lock may have
+ * made, it writes `.arcue/.gitignore` containing `*`, so git ignores the reviews until someone deletes that file to
+ * share them. An `.arcue/` folder with anything else in it, or a link, is left as it is, the repository's own
+ * `.gitignore` is never touched, and outside a repository nothing happens.
  */
 export async function prepareArcueFolder(platform: Platform, location: ReviewLocation): Promise<void> {
   if (location.workspaceRoot === null) return;
   const folder = joinPath(location.workspaceRoot, ARCUE_FOLDER);
   const stat = await platform.stat(folder);
-  if (stat !== null && (stat.kind !== "directory" || (await platform.list(folder)).length > 0)) return;
+  if (stat !== null && stat.kind !== "directory") return;
+  if (stat !== null && (await platform.list(folder)).some((entry) => entry.name !== OBJECTS_FOLDER)) return;
   await platform.writeFileAtomic(joinPath(folder, ".gitignore"), "*\n");
 }
 

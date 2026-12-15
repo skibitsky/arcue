@@ -1062,8 +1062,8 @@ describe("Workspace", () => {
     );
     await act(() => flush());
     const line = within(chat).getByRole("alert");
-    expect(line.textContent).toBe("Error sending the messageRetry");
-    expect(line.title).toBe("Lost the connection to OpenAI.");
+    expect(line.textContent).toBe("Error sending the messageRetryLost the connection to OpenAI.");
+    expect(within(line).getByText("Lost the connection to OpenAI.")).toBeTruthy();
     expect(
       within(chat)
         .getByText("Widen the shoulder plates", { selector: ".cm-user p" })
@@ -1173,6 +1173,49 @@ describe("Workspace", () => {
     expect(stops).toHaveLength(1);
   });
 
+  it("sends the queue through the chat with Ctrl+Enter outside its box, and never copies it where the chat runs", async () => {
+    const { client, session, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    await screen.findByRole("complementary", { name: "Agent chat" });
+    const queued = session.state.get().review?.queue.length ?? 0;
+    expect(queued).toBeGreaterThan(0);
+    const sends = holdCommand(client, "chat.send");
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: "Playback speed: 1×" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await act(() => flush());
+    expect(sends).toHaveLength(1);
+
+    act(() => store.toggleChat());
+    screen.getByRole("button", { name: "Playback speed: 1×" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await act(() => flush());
+    expect(sends).toHaveLength(1);
+    expect(client.calls.filter((call) => call.name === "round.copy")).toHaveLength(0);
+    expect(session.state.get().review?.queue.length).toBe(queued);
+  });
+
+  it("marks the tab and the chat's button for a chat the window never showed, as after a reload", async () => {
+    const context = setup({ agents: [CODEX], settings: CONNECTED });
+    act(() => context.store.toggleChat());
+    render(
+      <Workspace
+        store={context.store}
+        createViewport={(options) => new TestViewport(options)}
+        samples={[]}
+        now={() => NOW}
+      />,
+    );
+    const { assetId } = await act(async () => {
+      const opened = await context.client.execute("asset.open", { path: STONE_RESONATOR_PATH });
+      await flush(10);
+      return opened;
+    });
+    act(() => context.client.simulateChat(assetId, [{ type: "state", ...WORKING }]));
+    await act(() => flush(10));
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: "Agent chat, working" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Agent working" })).toBeTruthy();
+  });
+
   it("marks a tab whose agent works, and opens the agent settings from the picker", async () => {
     const { client, session, store } = await renderStone({
       agents: [{ ...CODEX, usage: { windows: [{ minutes: 300, usedPercent: 38, resetsAt: null }] } }],
@@ -1205,15 +1248,15 @@ describe("Workspace", () => {
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "100" }));
     await act(() => flush());
     expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
-      versions: { keep: 100 },
+      versionHistory: { maxVersionsPerModel: 100 },
     });
     await user.click(within(dialog).getByRole("button", { name: "Space for versions: 2 GB" }));
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "500 MB" }));
     await act(() => flush());
     expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
-      versions: { limitMB: 500 },
+      versionHistory: { maxMegabytesPerModel: 500 },
     });
-    expect(store.state.get().settings?.versions).toEqual({ keep: 100, limitMB: 500 });
+    expect(store.state.get().settings?.versionHistory).toEqual({ maxVersionsPerModel: 100, maxMegabytesPerModel: 500 });
     expect(within(dialog).getByText(/the original is always kept/)).toBeTruthy();
   });
 

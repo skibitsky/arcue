@@ -151,4 +151,9 @@ export interface Platform {
    * are spelled alike.
    */
   sameFile?(a: string, b: string): Promise<boolean>;
+  /**
+   * True where files last only while the host runs, as in the web host's memory. The core then keeps no copies of
+   * earlier versions, which would only fill that memory, and shows only the versions it holds.
+   */
+  readonly transient?: boolean;
 }
