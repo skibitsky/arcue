@@ -458,13 +458,12 @@ export class ChatService {
   /** Takes the chat out of the list: a running turn stops and the agent's conversation closes. Restore brings it back. */
   delete(chatId: string): void {
     const store = this.#writableStore();
-    const removed = store.remove(chatId, this.#clock.now());
     const chat = this.#chats.get(chatId);
     if (chat) {
       chat.deleted = true;
       this.#release(chat, true);
     }
-    if (removed) this.#options.removed(chatId);
+    if (store.remove(chatId, this.#clock.now())) this.#options.removed(chatId);
   }
 
   restore(chatId: string): void {
@@ -1190,11 +1189,17 @@ export class ChatService {
    * The chat's conversation with the agent, opened again when the agent let go of it, in the folder of the message's
    * model. Says so when the agent no longer had the earlier conversation, and when it may only read.
    */
+  /**
+   * The chat's conversation with the agent, opened in the folder of the message's model. A message on a model in another
+   * folder opens the conversation again there, unless a turn runs.
+   */
   async #open(chat: Chat, key: string | null): Promise<AgentThread> {
-    if (chat.thread && !chat.thread.closed) return chat.thread;
-    const reopened = chat.thread !== null;
-    if (chat.thread) this.#closeThread(chat);
     const context = this.#context(chat, key);
+    const current = chat.thread;
+    if (current && !current.closed && (current.running || chat.cwd === null || chat.cwd === context.cwd))
+      return current;
+    const reopened = current !== null;
+    if (current) this.#closeThread(chat);
     const thread = await chat.provider.openThread({
       cwd: context.cwd,
       access: "workspace-write",
@@ -1908,7 +1913,7 @@ function blockOf(cursor: string): number | null {
 function previewOf(text: string, asset: ChatAsset): string {
   const first = asset.queued[0];
   const shown = text.trim() !== "" ? text : first === undefined ? "" : (asset.commentText(first) ?? "");
-  return shown.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS);
+  return Array.from(shown.replace(/\s+/g, " ").trim()).slice(0, PREVIEW_CHARS).join("");
 }
 
 /** A name the agent gave, as the chat shows it: its first line without quotes or a full stop; null when none is left. */

@@ -196,6 +196,30 @@ describe("chats by id", () => {
   });
 });
 
+describe("a chat on models in two folders", () => {
+  it("goes on with the conversation in the folder of the model each message was sent on", async () => {
+    const test = await setupChat({
+      files: { "/work/props/.git/HEAD": "ref: refs/heads/main", "/work/props/Rock.fbx": fakeAsset(heroSpec) },
+    });
+    await test.send("On the hero");
+    await test.untilIdle();
+    const { assetId: rock } = await test.window.client.execute("asset.open", { path: "/work/props/Rock.fbx" });
+    await test.settle();
+    await test.send("On the rock", { assetId: rock });
+    await test.untilIdle();
+    await test.send("On the hero again");
+    await test.untilIdle();
+    const fake = test.fake();
+    expect(fake.keptCalls("thread/start").map((call) => (call.params as { cwd?: string }).cwd)).toEqual(["/work/game"]);
+    expect(fake.calls("thread/resume").map((call) => call.params)).toEqual([
+      expect.objectContaining({ threadId: "thread-1", cwd: "/work/props" }),
+      expect.objectContaining({ threadId: "thread-1", cwd: "/work/game" }),
+    ]);
+    const shown = await test.state();
+    expect(userTexts(shown.items)).toEqual(["On the hero", "On the rock", "On the hero again"]);
+  });
+});
+
 describe("chats where the database takes no writes", () => {
   it("shows the chats a newer Arcue's database keeps, and changes none", async () => {
     const test = await setupChat();
