@@ -1054,7 +1054,7 @@ describe("chat", () => {
     expect(userTexts((await later.untilIdle()).items)).toEqual(["Two", "Three"]);
   });
 
-  it("keeps a chat a newer Arcue saved as it is, and asks to update", async () => {
+  it("keeps a chat a newer Arcue saved as it is, and asks to update, while a new chat works", async () => {
     const test = await setup();
     await test.send("One");
     await test.untilIdle();
@@ -1068,6 +1068,9 @@ describe("chat", () => {
       text: expect.stringContaining("newer version of Arcue"),
     });
     await expect(later.send("Hi")).rejects.toThrow("newer version of Arcue");
+    const fresh = newChatId();
+    await later.send("Hi", { chatId: fresh });
+    expect(userTexts((await later.untilIdle(fresh)).items)).toEqual(["Hi"]);
     test.clock.advance(10_000);
     await test.settle();
     expect(test.sql().get("SELECT head FROM chat WHERE id = ?", [test.chatId])?.head).toBe(newer);
