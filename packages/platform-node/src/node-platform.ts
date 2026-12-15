@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile
 import type {
   AgentHost,
   Clock,
+  Database,
   DirectoryEntry,
   EntryKind,
   FileChange,
@@ -19,6 +20,7 @@ import { acquireFileLock } from "./file-lock";
 import { FolderWatchers, isFolder } from "./folder-watchers";
 import type { PathStyle } from "./native-paths";
 import { fromNativePath, hostPathStyle, toNativePath } from "./native-paths";
+import { DATABASE_FILE, openNodeDatabase } from "./node-database";
 
 export interface NodePlatformOptions {
   /** Holds settings, and review data for assets outside a git repository, such as the desktop app's user data. */
@@ -33,6 +35,11 @@ export interface NodePlatformOptions {
   lockTimeoutMs?: number;
   /** Runs agents, such as a `NodeAgentHost`. Without it the person cannot chat with an agent. */
   agents?: AgentHost;
+  /**
+   * Gives the core Arcue's database, `arcue.db` in `appDataDir`, as the desktop app and `arcue serve` do. Without it,
+   * as for `arcue inspect`, which writes nothing, the core keeps none.
+   */
+  database?: boolean;
 }
 
 export const systemClock: Clock = {
@@ -63,6 +70,7 @@ export class NodePlatform implements Platform {
   readonly #folders = new FolderWatchers();
   readonly #lockTimeoutMs: number;
   readonly agents: AgentHost | undefined;
+  readonly openDatabase: ((log: (message: string) => void) => Database) | undefined;
 
   constructor(options: NodePlatformOptions) {
     this.#style = options.pathStyle ?? hostPathStyle;
@@ -72,6 +80,9 @@ export class NodePlatform implements Platform {
     this.#writeClipboard = options.writeClipboard ?? null;
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
     this.agents = options.agents;
+    this.openDatabase = options.database
+      ? (log) => openNodeDatabase(this.#native(joinPath(this.appDataDir, DATABASE_FILE)), log)
+      : undefined;
   }
 
   async readFile(path: string): Promise<Uint8Array> {
