@@ -95,6 +95,7 @@ export {
   mergeKeyTimes,
   secondsToFrame,
 } from "./time";
+export { restWorldMatrices } from "./transform";
 export { unshownUvSetWarnings, VIEWPORT_UV_SETS } from "./uv-sets";
 export { VertexIndex } from "./vertex-index";
 export { viewLabel } from "./view-label";
