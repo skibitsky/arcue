@@ -1676,6 +1676,69 @@ describe("CodexProvider", () => {
     expect(fake().calls("turn/interrupt")).toHaveLength(1);
   });
 
+  it("stops a workflow cancelled while its conversation opens or its turn starts, without waiting for Codex", async () => {
+    const cancellable = () => {
+      let cancel: () => void = () => undefined;
+      const until = new Promise<void>((resolve) => {
+        cancel = resolve;
+      });
+      return { until, cancel };
+    };
+    const outcome = (asking: Promise<string>) => {
+      const seen: { error?: unknown } = {};
+      asking.catch((error: unknown) => {
+        seen.error = error;
+      });
+      return seen;
+    };
+
+    const first = setup();
+    await first.provider.check();
+    let open: () => void = () => undefined;
+    first.fake().handle(
+      "thread/start",
+      () =>
+        new Promise((resolve) => {
+          open = () => resolve({ thread: { id: "ephemeral-9", turns: [] }, sandbox: { type: "readOnly" } });
+        }),
+    );
+    const opening = cancellable();
+    const whileOpening = outcome(
+      askOnce(first.provider, { cwd: "/work", instructions: "", prompt: "Name it", until: opening.until }),
+    );
+    await settle();
+    opening.cancel();
+    await settle();
+    expect(whileOpening.error).toMatchObject({ problem: { code: "stopped" } });
+    open();
+    await settle();
+    expect(first.fake().calls("turn/start")).toHaveLength(0);
+    expect(first.fake().calls("thread/unsubscribe")).toHaveLength(1);
+
+    const second = setup();
+    await second.provider.check();
+    let answer: () => void = () => undefined;
+    second.fake().handle(
+      "turn/start",
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ turn: { id: "turn-9", status: "inProgress", items: [] } });
+        }),
+    );
+    const starting = cancellable();
+    const whileStarting = outcome(
+      askOnce(second.provider, { cwd: "/work", instructions: "", prompt: "Name it", until: starting.until }),
+    );
+    for (let index = 0; index < 3; index++) await settle();
+    expect(second.fake().calls("turn/start")).toHaveLength(1);
+    starting.cancel();
+    await settle();
+    expect(whileStarting.error).toMatchObject({ problem: { code: "stopped" } });
+    answer();
+    await settle();
+    expect(second.fake().calls("turn/interrupt")[0]?.params).toMatchObject({ turnId: "turn-9" });
+  });
+
   it("stops Codex when disposed and fails what runs", async () => {
     const { provider, fake } = setup();
     fake().onTurn = () => undefined;
