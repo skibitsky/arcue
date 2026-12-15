@@ -240,7 +240,10 @@ export const chatStateSchema = z.object({
   earlier: z.string().nullable().default(null),
   /** Why the chat takes no messages, as a notice in it says: Arcue can't keep this chat. Null when it can. */
   frozen: z.string().nullable().default(null),
-  /** The model the chat's latest message was about, where Arcue last saw it; null before then or with no model. */
+  /**
+   * The model of the chat's latest model line, where Arcue last saw it: the model its latest message with a model was
+   * about. Null before the chat's first message with a model.
+   */
   model: chatModelSchema.nullable().default(null),
 });
 
@@ -276,6 +279,8 @@ export const chatChangeSchema = z.discriminatedUnion("type", [
     paused: z.boolean(),
     loading: z.boolean(),
     retrying: z.string().nullable(),
+    /** The chat's model, as `ChatState.model`; absent when it didn't change. */
+    model: chatModelSchema.nullable().optional(),
   }),
 ]);
 
