@@ -5,7 +5,7 @@ import type { Database, SqlRow, SqlValue } from "./platform";
 
 /** How many chats a page of the list holds. */
 export const LIST_PAGE = 30;
-/** How many of a chat's models the list names, the latest first. */
+/** How many of a chat's models the list names, the latest first, each path once. */
 const LISTED_MODELS = 20;
 /** How long the start of a chat's first message is in the list. */
 export const PREVIEW_CHARS = 200;
@@ -409,7 +409,10 @@ export class ChatStore {
       for (const row of found) {
         const list = models.get(text(row.chat_id)) ?? [];
         models.set(text(row.chat_id), list);
-        if (list.length < LISTED_MODELS) list.push({ name: basename(text(row.path)), path: text(row.path) });
+        const path = text(row.path);
+        if (list.length < LISTED_MODELS && !list.some((model) => model.path === path)) {
+          list.push({ name: basename(path), path });
+        }
       }
     }
     return rows.flatMap((row): ChatSummary[] => {

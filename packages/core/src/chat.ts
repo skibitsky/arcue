@@ -276,8 +276,11 @@ interface Chat {
   name: string | null;
   /** The folder the agent last worked in. */
   cwd: string | null;
-  /** The messages the running turn works for on each model, by the model's permanent id, for its change history. */
-  turnModels: Map<string, ChatCause>;
+  /**
+   * The messages the running turn works for on each model, by the model's permanent id, for its change history, and the
+   * open assets told of it by their id, which hear of its end whatever key their model has by then.
+   */
+  turnModels: Map<string, { cause: ChatCause; told: Map<string, ChatAsset> }>;
   /** When a window or a message last used the chat, which keeps it in memory. */
   usedAt: number;
 }
@@ -516,9 +519,11 @@ export class ChatService {
   assetOpened(assetId: string): void {
     for (const chat of this.#chats.values()) {
       if (chat.closed) continue;
-      for (const [key, cause] of chat.turnModels) {
+      for (const [key, { cause, told }] of chat.turnModels) {
         const asset = this.#options.asset(key);
-        if (asset?.id === assetId) asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now());
+        if (asset?.id !== assetId) continue;
+        asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now());
+        told.set(asset.id, asset);
       }
     }
   }
@@ -1114,20 +1119,30 @@ export class ChatService {
       ...(message.round === undefined ? {} : { round: message.round }),
       provider: chat.provider.id,
     };
-    chat.turnModels.set(key, cause);
-    this.#options.asset(key)?.startTurn(cause, this.#clock.now());
+    const told = new Map<string, ChatAsset>();
+    const asset = this.#options.asset(key);
+    asset?.startTurn(cause, this.#clock.now());
+    if (asset) told.set(asset.id, asset);
+    chat.turnModels.set(key, { cause, told });
   }
 
-  /** Tells the models the agent worked on that its turn is over, where they are open. */
+  /**
+   * Tells the models the agent worked on that its turn is over: the assets told of it, though their model took another
+   * key since, as after `review.relink`, and the asset open with the key now.
+   */
   #endTurn(chat: Chat): void {
     if (chat.turnModels.size === 0) return;
     const models = [...chat.turnModels];
     chat.turnModels.clear();
-    for (const [key, cause] of models) {
-      try {
-        this.#options.asset(key)?.endTurn(cause.message);
-      } catch (error) {
-        if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+    for (const [key, { cause, told }] of models) {
+      const current = this.#options.asset(key);
+      if (current) told.set(current.id, current);
+      for (const asset of told.values()) {
+        try {
+          asset.endTurn(cause.message);
+        } catch (error) {
+          if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+        }
       }
     }
   }

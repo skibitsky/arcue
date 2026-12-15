@@ -115,7 +115,7 @@ describe("the chat list", () => {
     expect(store.list({ search: "%" }, 0).chats[0]).toMatchObject({ preview: "Scale it to 50% please" });
   });
 
-  it("names a chat's models, the latest first", () => {
+  it("names a chat's models, the latest first, and a path two keys share once", () => {
     const { db, store, ids } = setup();
     for (let index = 0; index < 25; index++) addAsset(db, `asset_${index}`, `/work/game/Model${index}.fbx`);
     const id = ids.next(1);
@@ -129,6 +129,8 @@ describe("the chat list", () => {
         ) ?? -1;
     }
     revision = store.write(id, change({ revision, now: 2_000, models: [{ asset: "asset_3", at: 2_000 }] })) ?? -1;
+    addAsset(db, "asset_again", "/work/game/Model24.fbx");
+    revision = store.write(id, change({ revision, now: 1_500, models: [{ asset: "asset_again", at: 1_500 }] })) ?? -1;
     const [chat] = store.list({}, 0).chats;
     expect(chat?.models).toHaveLength(20);
     expect(chat?.models.slice(0, 3)).toEqual([

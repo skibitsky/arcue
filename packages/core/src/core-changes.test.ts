@@ -1,7 +1,7 @@
 import type { TurnScript } from "@arcue/agents/testing";
 import type { ChangeEntry, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { type ChatTest, setupChat } from "./chat-test-support";
+import { type ChatTest, newChatId, setupChat } from "./chat-test-support";
 import { ArcueCore } from "./core";
 import { OBJECT_GRACE_MS, sha256Of } from "./objects";
 import { HELD_VERSIONS } from "./open-asset";
@@ -496,6 +496,37 @@ describe("changes an agent makes", () => {
       to: last,
       cause: { kind: "chat", chat: test.chatId, message: "arcue:user:taller", text: "Make it taller" },
     });
+  });
+
+  it("ends a turn on its model after the review of an earlier path took the model's place and key", async () => {
+    const finishes: (() => void)[] = [];
+    const test = await chatSetup((turn) => {
+      finishes.push(() => turn.complete());
+    });
+    await test.send("Name the parts");
+    await untilTurn(test);
+    finishes.shift()?.();
+    await test.untilIdle();
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.core.idle();
+    await test.platform.remove(HERO);
+    const striker = "/work/game/Assets/Art/Striker.fbx";
+    await test.platform.writeFile(striker, fakeAsset(raised(0.5)));
+    const assetId = await openAsset(test, striker);
+    const chatId = newChatId();
+    await test.send("Make it taller", { chatId, assetId, itemId: "arcue:user:taller" });
+    for (let attempt = 0; attempt < 50 && finishes.length === 0; attempt++) await test.settle();
+    const before = (await test.core.client.query("review.get", { assetId })).asset.key;
+    await test.window.client.execute("review.relink", { assetId, from: HERO });
+    await test.core.idle();
+    expect((await test.core.client.query("review.get", { assetId })).asset.key).not.toBe(before);
+    finishes.shift()?.();
+    await test.untilIdle(chatId);
+    test.clock.advance(TURN_GRACE_MS + 1);
+    await test.platform.writeFile(striker, fakeAsset(raised(0.6)));
+    await test.core.client.execute("asset.reload", { assetId });
+    await test.core.idle();
+    expect((await changes(test, assetId)).changes[0]?.cause).toEqual({ kind: "outside" });
   });
 
   it("keeps a change Arcue makes to the composition during a turn apart from the turn's change", async () => {
