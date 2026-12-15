@@ -210,10 +210,10 @@ function Tab({
             className="tab-x"
             aria-label="Close tab"
             tabIndex={active ? 0 : -1}
-            onPointerDown={() => {
+            onClick={() => {
               closing.current = renaming;
+              void store.closeTab(tab.id);
             }}
-            onClick={() => void store.closeTab(tab.id)}
           >
             <Icon name="x" />
           </button>
@@ -280,9 +280,9 @@ function TabMenu({
 
 /**
  * The model's name as a field, with its extension beside it, which a rename keeps. Enter or a click elsewhere renames
- * the file; Escape, an empty name or the same name leaves it as it is. A click elsewhere renames once the pointer comes
- * up, so the tab keeps its width until the click lands. While the window is in the background the field stays open,
- * so switching to another app never renames the file.
+ * the file; Escape, an empty name, the same name or closing the tab leaves it as it is. A click or tap elsewhere
+ * renames once it has landed, so the tab keeps its width until then. While the window is in the background the field
+ * stays open, so switching to another app never renames the file.
  */
 function TabRename({
   session,
@@ -366,7 +366,7 @@ function TabRename({
           const document = event.currentTarget.ownerDocument;
           if (!document.hasFocus()) return;
           const view = document.defaultView;
-          if (!pointerDown.current || !view) {
+          if (!view) {
             finish(true, false);
             return;
           }
@@ -375,6 +375,10 @@ function TabRename({
             view.removeEventListener("pointercancel", landed);
             view.setTimeout(() => finish(true, false), 0);
           };
+          if (!pointerDown.current) {
+            landed();
+            return;
+          }
           view.addEventListener("pointerup", landed);
           view.addEventListener("pointercancel", landed);
         }}

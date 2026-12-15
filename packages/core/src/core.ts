@@ -1144,6 +1144,7 @@ export class ArcueCore {
           );
         }
         await checkReviewPath(this.#platform, location, location.folder);
+        if (how.kind === "rename") await this.#checkReviewTaken(asset, location, path);
         const renamed: { undo?: () => Promise<void> } = {};
         try {
           await asset.session.moveTo(location, async () => {
@@ -1158,15 +1159,18 @@ export class ArcueCore {
             });
           });
         } catch (error) {
-          const { undo } = renamed;
-          if (undo && !(await this.#reviewMoved(asset.location, location))) {
-            await undoAfter(
-              error,
-              undo,
-              `${basename(path)} keeps its new name, and its review stays with ${asset.name}.`,
-            );
+          if (how.kind !== "rename" || asset.session.location.folder !== location.folder) {
+            const { undo } = renamed;
+            if (undo && !(await this.#reviewMoved(asset.location, location))) {
+              await undoAfter(
+                error,
+                undo,
+                `${basename(path)} keeps its new name, and its review stays with ${asset.name}.`,
+              );
+            }
+            throw error;
           }
-          throw error;
+          this.#onError(error);
         }
         if (asset.ending) return false;
         asset.cancelStabilityCheck();
@@ -1185,6 +1189,17 @@ export class ArcueCore {
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic });
       await this.#load(asset, true).catch(() => undefined);
     });
+  }
+
+  /**
+   * Refuses a rename onto a name that has a review while the asset's own review is gone from disk, since the asset would
+   * take that review as its own.
+   */
+  async #checkReviewTaken(asset: OpenAsset, location: ReviewLocation, path: string): Promise<void> {
+    if (await this.#platform.exists(reviewFilePath(asset.location))) return;
+    if (await this.#platform.exists(reviewFilePath(location))) {
+      throw new ArcueError("conflict", `${basename(path)} already has a review, so ${asset.name} keeps its name.`);
+    }
   }
 
   /** Whether a review left `from` for `to`, so a rename that it followed must stay. A check that fails counts as moved. */
@@ -2102,8 +2117,8 @@ function extensionOf(name: string): string {
 const FORBIDDEN_NAME_CHARACTERS = /[<>:"/\\|?*]/;
 /** Names Windows keeps for devices, with any extension. */
 const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
-/** The longest file name most file systems take, in bytes of UTF-8. */
-const MAX_NAME_BYTES = 255;
+/** The longest file name most file systems take, 255 bytes of UTF-8, less the room a Unity `.meta` file needs. */
+const MAX_NAME_BYTES = 250;
 
 /**
  * Refuses a new name for the model `current` that is no plain file name on every system, changes its extension, or

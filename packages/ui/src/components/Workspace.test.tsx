@@ -1352,8 +1352,14 @@ describe("the tab menu", () => {
     const user = userEvent.setup();
     await user.keyboard("Resonator");
     expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.contextMenu(screen.getByRole("textbox", { name: "File name" }));
+    const field = screen.getByRole("textbox", { name: "File name" });
+    fireEvent.contextMenu(field);
     expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "New tab" }));
+    act(() => field.blur());
+    await act(() => flush());
+    expect(field.isConnected).toBe(true);
+    fireEvent.pointerUp(screen.getByRole("button", { name: "New tab" }));
     await user.click(screen.getByRole("button", { name: "New tab" }));
     await act(() => flush());
     expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({ name: "Resonator.fbx" });
@@ -1364,11 +1370,17 @@ describe("the tab menu", () => {
   it("drops the rename when its tab closes", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const { client, store } = await startRename();
+    const held = holdCommand(client, "asset.close");
     const user = userEvent.setup();
     await user.keyboard("Resonator");
     await user.click(screen.getByRole("button", { name: "Close tab" }));
     await act(() => flush());
+    expect(store.state.get().tabs).toHaveLength(1);
     expect(client.calls.filter((call) => call.name === "asset.rename")).toEqual([]);
+    await act(async () => {
+      held[0]?.release();
+      await flush();
+    });
     expect(store.state.get().tabs).toEqual([]);
   });
 

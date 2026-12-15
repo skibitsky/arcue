@@ -417,8 +417,8 @@ export class WindowManager {
     ipcMain.handle(channels.revealFile, async (event, payload: unknown) => {
       const entry = this.#sender(event);
       const path = revealFileSchema.safeParse(payload);
-      if (!entry || !path.success || !entry.tabs.tabs.some((tab) => tab.path === path.data)) return false;
-      return revealModel(path.data, (native) => shell.showItemInFolder(native));
+      if (!entry || !path.success) return false;
+      return revealModel(path.data, entry.tabs, (native) => shell.showItemInFolder(native));
     });
     ipcMain.on(channels.editText, (event, payload: unknown) => {
       const edit = textEditSchema.safeParse(payload);
