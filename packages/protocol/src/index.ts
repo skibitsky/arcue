@@ -10,10 +10,12 @@ export type {
   ChatAnswer,
   ChatChange,
   ChatItem,
+  ChatModel,
   ChatQueued,
   ChatState,
   ChatStatus,
   ChatStepTool,
+  ChatSummary,
 } from "./agents";
 export {
   ARCUE_TOOL_TITLES,
@@ -26,8 +28,11 @@ export {
   CHAT_FORMAT,
   chatAnswerSchema,
   chatChangeSchema,
+  chatIdSchema,
   chatItemSchema,
+  chatModelSchema,
   chatStateSchema,
+  chatSummarySchema,
 } from "./agents";
 export type { FrameRange, TimeSelection } from "./anchors";
 export {
@@ -94,7 +99,6 @@ export {
   changeFileSchema,
   changeIdSchema,
   changeSchema,
-  chatIdSchema,
   sha256Schema,
 } from "./changes";
 export type { ConnectionState, CoreClient, Unsubscribe } from "./client";

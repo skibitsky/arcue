@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentProviderIdSchema, chatAnswerSchema, chatQueuedSchema } from "./agents";
+import { agentProviderIdSchema, chatAnswerSchema, chatIdSchema, chatQueuedSchema } from "./agents";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 import { assetIdSchema, bytesSchema, commentIdSchema } from "./assets";
 import { memberRoleSchema, textureSlotSchema } from "./composition";
@@ -25,6 +25,7 @@ import { viewNameSchema } from "./views";
 
 const assetRef = { assetId: assetIdSchema };
 const commentRef = { assetId: assetIdSchema, commentId: commentIdSchema };
+const chatRef = { chatId: chatIdSchema };
 const commentTextSchema = z.string().trim().min(1);
 /** The id of a message the person wrote in an agent chat, which a window picks so it can show the message at once. */
 const userItemId = z.string().regex(/^arcue:user:[\w-]{1,64}$/);
@@ -258,11 +259,13 @@ export const commands = {
   }),
   "chat.send": command({
     description:
-      'Send a message to the asset\'s agent chat, with the comments in the asset\'s queue, which become a round. While a turn runs, "now" steers it and "queue" waits for it to end. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
+      'Send a message to an agent chat, with the comments in the queue of the asset on screen, which become a round. A chat id no chat has yet starts a new chat, on that asset, with this message. While a turn runs, "now" steers it and "queue" waits for it to end. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
     runsIn: "core",
     internal: true,
     input: z.object({
-      ...assetRef,
+      ...chatRef,
+      /** The asset on screen as the person sends, whose comments go with the message. */
+      assetId: assetIdSchema,
       text: z.string().max(100_000),
       when: z.enum(["now", "queue"]).default("now"),
       /** The id the message takes in the chat, so a window can show it before the core does. */
@@ -271,40 +274,61 @@ export const commands = {
     output: z.object({ delivered: z.enum(["turn", "steer", "queue"]) }),
   }),
   "chat.stop": command({
-    description: "Stop the asset's running turn. Queued messages wait until chat.resume or the next send.",
+    description: "Stop the chat's running turn. Queued messages wait until chat.resume or the next send.",
     runsIn: "core",
     internal: true,
-    input: z.object(assetRef),
+    input: z.object(chatRef),
     output: z.void(),
   }),
   "chat.resume": command({
     description:
-      "Start the asset's queued messages after a stop. With an item id, send that message, which failed to send, again first.",
+      "Start the chat's queued messages after a stop. With an item id, send that message, which failed to send, again first.",
     runsIn: "core",
     internal: true,
-    input: z.object({ ...assetRef, itemId: userItemId.optional() }),
+    input: z.object({ ...chatRef, itemId: userItemId.optional() }),
     output: z.void(),
   }),
   "chat.unqueue": command({
-    description: "Take a message out of the asset's queue, to delete it or to edit it in the composer.",
+    description: "Take a message out of the chat's queue, to delete it or to edit it in the composer.",
     runsIn: "core",
     internal: true,
-    input: z.object({ ...assetRef, id: z.string().min(1) }),
+    input: z.object({ ...chatRef, id: z.string().min(1) }),
     output: z.object({ queued: chatQueuedSchema.nullable() }),
   }),
   "chat.answer": command({
-    description:
-      "Answer a request the agent made in the asset's chat: allow or decline a step, or answer its questions.",
+    description: "Answer a request the agent made in the chat: allow or decline a step, or answer its questions.",
     runsIn: "core",
     internal: true,
-    input: z.object({ ...assetRef, itemId: z.string().min(1), answer: chatAnswerSchema }),
+    input: z.object({ ...chatRef, itemId: z.string().min(1), answer: chatAnswerSchema }),
     output: z.void(),
   }),
-  "chat.clear": command({
-    description: "Start a new conversation for the asset. The earlier one stays with the agent.",
+  "chat.rename": command({
+    description: "Name a chat, in place of the name the agent gave it.",
     runsIn: "core",
     internal: true,
-    input: z.object(assetRef),
+    input: z.object({ ...chatRef, title: z.string().trim().min(1).max(80) }),
+    output: z.void(),
+  }),
+  "chat.delete": command({
+    description:
+      "Take a chat out of the list of chats; a running turn stops. chat.restore brings it back, as Undo does.",
+    runsIn: "core",
+    internal: true,
+    input: z.object(chatRef),
+    output: z.void(),
+  }),
+  "chat.restore": command({
+    description: "Bring back a chat chat.delete took out of the list.",
+    runsIn: "core",
+    internal: true,
+    input: z.object(chatRef),
+    output: z.void(),
+  }),
+  "chat.seen": command({
+    description: "A window shows the chat to the person, so the list no longer marks it unread.",
+    runsIn: "core",
+    internal: true,
+    input: z.object(chatRef),
     output: z.void(),
   }),
   "composition.addFile": command({

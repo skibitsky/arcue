@@ -1,5 +1,6 @@
 import type { CameraAnchor } from "@arcue/scene";
 import { z } from "zod";
+import { chatIdSchema } from "./agents";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 
 export const displayModeSchema = z.enum(["lit", "clay", "wireframe"]);
@@ -182,10 +183,12 @@ export const savedTabSchema = z.object({
   view: viewStateSchema.nullable(),
 });
 
-/** A window's asset tabs, in order, and the index of the active one. */
+/** A window's asset tabs, in order, the index of the active one, and the agent chat it shows. */
 export const windowTabsSchema = z.object({
   tabs: z.array(savedTabSchema).max(500),
   active: z.int().min(0).nullable(),
+  /** The chat beside the tabs; null or left out for a new chat. */
+  chat: chatIdSchema.nullable().optional(),
 });
 
 export type DisplayMode = z.output<typeof displayModeSchema>;
