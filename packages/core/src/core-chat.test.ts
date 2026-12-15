@@ -218,9 +218,11 @@ describe("chat", () => {
     };
     expect(start.clientUserMessageId).toBe("arcue:round-1");
     expect(start.input[0]).toEqual({ type: "text", text: "Fix these two", text_elements: [] });
-    expect(start.input[1]?.text).toBe(
-      `<arcue-review>\n${await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`)}\n</arcue-review>`,
+    const prompt = await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`);
+    expect(start.input[1]?.text).toMatch(
+      /^<arcue-review>\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh/,
     );
+    expect(start.input[1]?.text?.endsWith(`\n\n${prompt}\n</arcue-review>`)).toBe(true);
     expect(start.input.slice(2)).toEqual([{ type: "localImage", path: `${HERO_REVIEW}/rounds/round-1/${pinned}.png` }]);
 
     expect(state.items).toEqual([
@@ -327,7 +329,7 @@ describe("chat", () => {
     expect((await test.state()).title).toBe("Wider thumb pose");
   });
 
-  it("tells Codex about the model, and what the person looks at when a message carries no comments", async () => {
+  it("tells Codex about the model with the first message, and what the person looks at when a message carries no comments", async () => {
     const test = await setup();
     const { assetId } = test;
     await test.settle();
@@ -345,14 +347,21 @@ describe("chat", () => {
     });
     await test.send("What is this?");
     await test.untilIdle();
+    await test.send("And now?");
+    await test.untilIdle();
     const thread = test.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(thread).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "auto_review" });
-    expect(thread.developerInstructions).toContain("The model has 1 mesh");
+    expect(thread.developerInstructions).toContain('They are looking at "Hero.fbx" (/work/game/Assets/Art/Hero.fbx).');
+    expect(thread.developerInstructions).not.toContain("The model has");
     expect(thread.developerInstructions).toContain("Never wait or sleep for their answer.");
-    const start = test.fake().keptCalls("turn/start")[0]?.params as { input: { type: string; text?: string }[] };
-    expect(start.input[1]?.text).toBe(
-      "<arcue-review>\nThe person is looking at the rest pose, from the left side, in wireframe.\n</arcue-review>",
-    );
+    const contexts = test
+      .fake()
+      .keptCalls("turn/start")
+      .map((call) => (call.params as { input: { type: string; text?: string }[] }).input[1]?.text);
+    const view = "The person is looking at the rest pose, from the left side, in wireframe.";
+    expect(contexts[0]).toMatch(/^<arcue-review>\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh, /);
+    expect(contexts[0]?.endsWith(`\n\n${view}\n</arcue-review>`)).toBe(true);
+    expect(contexts[1]).toBe(`<arcue-review>\n${view}\n</arcue-review>`);
   });
 
   it("gives Codex Arcue's own tools where the host has them, and says what they are for", async () => {
@@ -382,6 +391,12 @@ describe("chat", () => {
     const plain = without.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(plain).not.toHaveProperty("config");
     expect(plain.developerInstructions).not.toContain("MCP server");
+    for (const instructions of [thread.developerInstructions, plain.developerInstructions]) {
+      expect(instructions).toContain(
+        "Arcue's own settings are in /app-data/settings.json, with a comment above each one",
+      );
+      expect(instructions).toContain("leave each agent's connected and ownSignIn to Arcue");
+    }
   });
 
   it("logs each turn with its timings: the message, the first text, every step and how the turn ended", async () => {
@@ -851,7 +866,7 @@ describe("chat", () => {
       test
         .fake()
         .keptCalls("turn/start")
-        .map((call) => (call.params as { input: { text: string }[] }).input.at(-1)?.text);
+        .map((call) => (call.params as { input: { text: string }[] }).input[0]?.text);
     expect(texts()).toEqual(["Taller", "Wider"]);
     const state = await test.state();
     expect(state.items.filter((item) => item.kind === "user")).toMatchObject([

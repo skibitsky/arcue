@@ -194,6 +194,37 @@ describe("chats by id", () => {
     expect((await list(test, { search: "rock" })).chats.map((chat) => chat.id)).toEqual([test.chatId]);
     expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
   });
+
+  it("tells the agent about each model with the first message on it, and again once the model changed", async () => {
+    const rockSpec = { ...heroSpec, meshes: [{ name: "Rock", grid: 2 }] };
+    const test = await setupChat({ files: { "/work/game/Assets/Art/Rock.fbx": fakeAsset(rockSpec) } });
+    const { assetId: rock } = await test.window.client.execute("asset.open", {
+      path: "/work/game/Assets/Art/Rock.fbx",
+    });
+    await test.settle();
+    for (const [text, assetId] of [
+      ["On the hero", test.assetId],
+      ["On the rock", rock],
+      ["On the hero again", test.assetId],
+    ] as const) {
+      await test.send(text, { assetId });
+      await test.untilIdle();
+    }
+    await test.platform.writeFile(
+      HERO,
+      fakeAsset({ ...heroSpec, meshes: [...heroSpec.meshes, { name: "Horn", grid: 1 }] }),
+    );
+    await test.window.client.execute("asset.reload", { assetId: test.assetId });
+    await test.settle();
+    await test.send("After the export");
+    await test.untilIdle();
+    const described = test
+      .fake()
+      .keptCalls("turn/start")
+      .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "")
+      .map((context) => /"(\w+\.fbx)", as its file describes it:\nThe model has (\d) mesh/.exec(context)?.slice(1));
+    expect(described).toEqual([["Hero.fbx", "1"], ["Rock.fbx", "1"], undefined, ["Hero.fbx", "2"]]);
+  });
 });
 
 describe("a chat on models in two folders", () => {
