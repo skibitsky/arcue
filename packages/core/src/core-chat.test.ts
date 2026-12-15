@@ -1170,7 +1170,13 @@ describe("chat", () => {
   it("refuses a new chat over a chat a newer Arcue saved", async () => {
     const test = await setup();
     await test.window.client.execute("asset.close", { assetId: test.assetId });
-    const newer = JSON.stringify({ format: CHAT_FORMAT + 1, provider: "codex", threadId: "thread-7", queue: [], items: [] });
+    const newer = JSON.stringify({
+      format: CHAT_FORMAT + 1,
+      provider: "codex",
+      threadId: "thread-7",
+      queue: [],
+      items: [],
+    });
     await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, newer);
     await test.platform.writeFile(`${HERO_REVIEW}/chat/000000.jsonl`, '{"items":[]}\n');
     const reopened = await openAsset(test);
