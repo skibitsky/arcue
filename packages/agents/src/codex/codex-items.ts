@@ -150,18 +150,24 @@ function serverName(server: string): string {
 }
 
 /**
- * The command a shell runs, as `/bin/zsh -lc '…'` wraps it, so a person reads what runs; other commands as they are.
- * "/bin/zsh -lc 'npm test'" reads as "npm test".
+ * The command a shell runs, as `/bin/zsh -lc '…'` or `powershell.exe -NoProfile -Command '…'` wraps it, so a person
+ * reads what runs; other commands as they are. "/bin/zsh -lc 'npm test'" reads as "npm test".
  */
 export function unwrapShell(command: string): string {
-  const match = SHELL_WRAPPER.exec(command.trim());
+  const trimmed = command.trim();
+  const match = POSIX_SHELL.exec(trimmed) ?? POWERSHELL.exec(trimmed);
   if (match?.[1] !== undefined) return match[1].replaceAll("'\\''", "'");
   if (match?.[2] !== undefined) return match[2];
   return command;
 }
 
-const SHELL_WRAPPER =
-  /^(?:\S*[\\/])?(?:bash|zsh|sh|pwsh|powershell)(?:\.exe)?\s+-l?c\s+(?:'((?:[^']|'\\'')*)'|"((?:[^"\\]|\\.)*)")$/;
+const QUOTED_SCRIPT = String.raw`(?:'((?:[^']|'\\'')*)'|"((?:[^"\\]|\\.)*)")`;
+const POSIX_SHELL = new RegExp(String.raw`^(?:\S*[\\/])?(?:bash|zsh|sh)(?:\.exe)?\s+-l?c\s+${QUOTED_SCRIPT}$`);
+/** PowerShell, whose options can come before its script and are read in any case. */
+const POWERSHELL = new RegExp(
+  String.raw`^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?:NoProfile|NoLogo|NonInteractive|ExecutionPolicy\s+\S+))*\s+-(?:Command|c)\s+${QUOTED_SCRIPT}$`,
+  "i",
+);
 
 function fileChangeTitle(item: z.output<typeof fileChange>): string {
   const [first] = item.changes;
@@ -176,15 +182,18 @@ function humanize(type: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+const COMPACTION_TEXTS = {
+  running: "Summarizing the earlier conversation to make room…",
+  done: "Summarized the earlier conversation to make room.",
+  stopped: "Stopped summarizing the earlier conversation.",
+} as const;
+
 /**
  * The quiet line that says Codex summarized the earlier conversation to fit the model's context, which it does on its
- * own in the middle of a turn: while it does, and once it did.
+ * own in the middle of a turn: while it does, once it did, and when the turn ended before it finished.
  */
-export function compaction(id: string, done: boolean): ChatItem {
-  const text = done
-    ? "Summarized the earlier conversation to make room."
-    : "Summarizing the earlier conversation to make room…";
-  return { kind: "notice", id, tone: "info", text, problem: null };
+export function compaction(id: string, state: keyof typeof COMPACTION_TEXTS): ChatItem {
+  return { kind: "notice", id, tone: "info", text: COMPACTION_TEXTS[state], problem: null };
 }
 
 const HIDDEN = new Set(["userMessage", "reasoning", "hookPrompt", "functionCallOutput", "exitedReviewMode"]);
@@ -233,7 +242,7 @@ export function chatItemOf(item: RawItem, tools: ToolTitles = {}): ChatItem | nu
     case "plan":
       return step(id, "think", "Made a plan", "done");
     case "contextCompaction":
-      return compaction(id, true);
+      return compaction(id, "done");
     case "enteredReviewMode":
       return step(id, "think", "Reviewed the changes", "done");
     case "sleep":

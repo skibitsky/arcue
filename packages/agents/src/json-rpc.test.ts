@@ -74,6 +74,25 @@ describe("JsonRpcConnection", () => {
     expect(rpc.closed).toBe(true);
   });
 
+  it("fails a request at once when its line can't be written", async () => {
+    const channel: LineChannel = {
+      send: () => {
+        throw new Error("Codex is not running.");
+      },
+      onLine: () => () => undefined,
+      onClose: () => () => undefined,
+      close: () => undefined,
+    };
+    const malformed: string[] = [];
+    const rpc = new JsonRpcConnection(channel, new TestClock(), {
+      onMalformed: (_line, reason) => malformed.push(reason),
+    });
+    await expect(rpc.request("turn/start", { threadId: "t" }, { timeoutMs: 60_000 })).rejects.toBeInstanceOf(
+      ChannelClosedError,
+    );
+    expect(malformed).toEqual(["Could not write to the agent: Codex is not running."]);
+  });
+
   it("answers the other side's requests, with an error when there is no handler or it throws", async () => {
     const { rpc, written, receive } = pair();
     receive({ id: 7, method: "ask", params: {} });

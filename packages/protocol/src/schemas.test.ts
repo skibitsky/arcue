@@ -318,6 +318,20 @@ describe("reviewFileSchema", () => {
     expect(reviewFileSchema.safeParse(negative).success).toBe(false);
   });
 
+  it("keeps a model's key and refuses one that is no asset key", () => {
+    const valid = review();
+    const keyed = { ...valid, asset: { ...valid.asset, key: "asset_01m4gp93004tff59tdwh9edd1r" } };
+    expect(reviewFileSchema.parse(keyed)).toEqual(keyed);
+    for (const key of [
+      "01m4gp93004tff59tdwh9edd1r",
+      "asset_01M4GP93004TFF59TDWH9EDD1R",
+      "asset_01m4gp93004tff59tdwh9edd1",
+      "asset_01m4gp93004tff59tdwh9eddlu",
+    ]) {
+      expect(reviewFileSchema.safeParse({ ...valid, asset: { ...valid.asset, key } }).success).toBe(false);
+    }
+  });
+
   it("rejects other schema versions", () => {
     expect(reviewFileSchema.safeParse({ ...review(), schemaVersion: 2 }).success).toBe(false);
   });

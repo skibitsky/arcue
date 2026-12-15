@@ -177,7 +177,8 @@ export function Workspace(props: WorkspaceProps) {
 /**
  * Shows or hides the agent chat. It is the last button of the tabs row: in the chat's header while the chat shows, at the
  * title bar's end while it is hidden. It carries the mark of the window's chat: a spinner while the agent works, a dot
- * while it waits for the person.
+ * while it waits for the person. Until the window read the chat, as while it stays hidden after a restart, the list
+ * tells.
  */
 function ChatToggle({ store, open, focus }: { store: WorkspaceStore; open: boolean; focus: { current: boolean } }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -187,7 +188,9 @@ function ChatToggle({ store, open, focus }: { store: WorkspaceStore; open: boole
     ref.current?.focus();
   }, [focus]);
   const chatId = useSelect(store.state, (state) => state.chat.id);
-  const status = useSelect(store.chat(chatId).state, (view) => view.chat?.status ?? "idle");
+  const read = useSelect(store.chat(chatId).state, (view) => view.chat?.status ?? null);
+  const listed = useSelect(store.chats.state, () => store.chats.summary(chatId)?.status ?? null);
+  const status = read ?? listed ?? "idle";
   const label =
     status === "waiting" ? "Agent chat, waiting for you" : status === "working" ? "Agent chat, working" : "Agent chat";
   return (
@@ -240,7 +243,7 @@ function AssetView({
     let spaceUsed = false;
     const shown = () => rootRef.current !== null && rootRef.current.closest("[hidden]") === null;
     const onCopyKey = (event: KeyboardEvent) => {
-      if (shown() && handleCopyKey(event, session)) {
+      if (shown() && !agentChat && handleCopyKey(event, session)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -266,7 +269,7 @@ function AssetView({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [active, session, historyKeys]);
+  }, [active, session, historyKeys, agentChat]);
 
   return (
     <main

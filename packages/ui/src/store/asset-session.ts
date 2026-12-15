@@ -251,6 +251,8 @@ export class AssetSession {
     note: "",
     rename: null,
   };
+  /** Whether the first refresh read the view the tab starts from, so a report before it never replaces that view. */
+  #savedViewRead = false;
   #disposed = false;
 
   constructor(summary: AssetSummary, host: SessionHost) {
@@ -332,7 +334,11 @@ export class AssetSession {
       client.query("review.candidates", { assetId: this.assetId }).catch(() => null),
     ]);
     if (this.#disposed) return true;
-    if (savedView && !this.#initialViewApplied) this.#savedView = savedView;
+    if (savedView && !this.#initialViewApplied) {
+      this.#savedView = savedView;
+      this.#restoreTyped(savedView);
+    }
+    if (initial) this.#savedViewRead = true;
     if (savedView?.relinkOfferDismissed) this.#offerDismissed = true;
     if (candidates) this.setOffer(candidates.candidates[0] ?? null);
     if (review && reviewSequence === this.#reviewSequence) this.setReview(review);
@@ -557,7 +563,8 @@ export class AssetSession {
   }
 
   #applyInitialView(viewport: Viewport, scene: SceneDescription): void {
-    const saved = this.#savedView;
+    const restored = this.#savedView;
+    const saved = restored?.unseen ? null : restored;
     const pending = this.#pendingShow;
     this.#savedView = null;
     this.#pendingShow = null;
@@ -584,12 +591,21 @@ export class AssetSession {
     } else {
       this.setClip(scene.clips[0]?.name ?? null, 0);
     }
-    if (saved?.box) this.#restoreBox(saved.box);
-    if (saved?.note && this.state.get().note === "") this.state.patch({ note: saved.note });
-    if (saved?.rename !== undefined && this.state.get().rename === null) this.state.patch({ rename: saved.rename });
+    if (restored?.box) this.#restoreBox(restored.box);
+    if (restored) this.#restoreTyped(restored);
     if (saved?.compare && !this.state.get().compare) {
       void this.compare(saved.compare.version, { heatmap: saved.compare.heatmap }).catch(() => {});
     }
+  }
+
+  /** Puts back the text a saved view kept that is no comment or name yet, where the tab has none typed. */
+  #restoreTyped(saved: ViewState): void {
+    const { note, rename } = this.state.get();
+    const restored: Partial<SessionState> = {
+      ...(saved.note && note === "" ? { note: saved.note } : {}),
+      ...(saved.rename !== undefined && rename === null ? { rename: saved.rename } : {}),
+    };
+    this.state.patch(restored);
   }
 
   /**
@@ -1890,7 +1906,7 @@ export class AssetSession {
   }
 
   #scheduleReport(): void {
-    if (!this.#initialViewApplied) return;
+    if (!this.#initialViewApplied && !this.#savedViewRead) return;
     this.#cancelReport?.();
     this.#cancelReport = this.#host.setTimer(REPORT_DELAY_MS, () => {
       this.#cancelReport = null;
@@ -1900,9 +1916,9 @@ export class AssetSession {
 
   viewState(): ViewState | null {
     const viewport = this.#viewport;
-    if (!viewport || !this.#initialViewApplied) return null;
-    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, box, note, rename, compare } =
-      this.state.get();
+    if (!this.#initialViewApplied) return this.#unshownViewState();
+    if (!viewport) return null;
+    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, compare } = this.state.get();
     const panes = viewport.getLayout();
     return {
       camera: viewport.getCamera(),
@@ -1914,13 +1930,52 @@ export class AssetSession {
       parts,
       outlineOpen,
       ...(this.#offerDismissed ? { relinkOfferDismissed: true } : {}),
-      ...(box ? { box: savedBox(box) } : {}),
-      ...(note !== "" ? { note } : {}),
-      ...(rename !== null ? { rename } : {}),
+      ...this.#typed(),
       ...(isPaneSplit(panes.panes) && panes.compared === null
         ? { split: { panes: panes.panes, focused: panes.focused } }
         : {}),
       ...(compare ? { compare } : {}),
+    };
+  }
+
+  /**
+   * The view state of a tab that has not shown its model, as while it loads or after it failed: the view it starts from,
+   * with what the person typed meanwhile. Without one, a view marked unseen keeps what they typed. Null until the tab
+   * read the view it starts from, so a report never replaces that view, and while there is nothing to keep.
+   */
+  #unshownViewState(): ViewState | null {
+    if (!this.#savedViewRead) return null;
+    const typed = this.#typed();
+    const offer = this.#offerDismissed ? { relinkOfferDismissed: true } : {};
+    const saved = this.#savedView;
+    if (saved) {
+      const { box, note: _note, rename: _rename, ...view } = saved;
+      return { ...view, ...offer, ...(box ? { box } : {}), ...typed };
+    }
+    const viewport = this.#viewport;
+    if (!viewport || (Object.keys(typed).length === 0 && !this.#offerDismissed)) return null;
+    const { clip, range, displayMode, skeleton, parts, outlineOpen } = this.state.get();
+    return {
+      camera: viewport.getCamera(),
+      clip,
+      frame: 0,
+      range,
+      display: { mode: displayMode, skeleton },
+      parts,
+      outlineOpen,
+      unseen: true,
+      ...offer,
+      ...typed,
+    };
+  }
+
+  /** What the person typed in the tab that is no comment or name yet, as a view state keeps it. */
+  #typed(): Pick<ViewState, "box" | "note" | "rename"> {
+    const { box, note, rename } = this.state.get();
+    return {
+      ...(box ? { box: savedBox(box) } : {}),
+      ...(note !== "" ? { note } : {}),
+      ...(rename !== null ? { rename } : {}),
     };
   }
 

@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, constants as osConstants, setPriority } from "node:os";
-import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, extname, join, resolve, win32 } from "node:path";
 import {
   type AgentClock,
   type AgentInstaller,
@@ -135,22 +135,23 @@ export class NodeAgentHost implements AgentHost {
     const managed = this.#codexFolder && !this.#env.ARCUE_CODEX_PATH ? await installedCodex(this.#codexFolder) : [];
     const candidates = [...new Set([...managed, ...(await codexCandidates(this.#env, path))])];
     if (candidates.length === 0) throw new AgentStartError("missing", "Arcue couldn't find Codex on this computer.");
-    let failure = "";
+    let failure: AgentStartError | null = null;
     for (const found of candidates) {
-      let command: AgentCommand;
       try {
-        command = await codexCommand(found, path);
+        const command = await codexCommand(found, path);
+        this.#log(`Starting ${provider}: ${command.command} ${command.args.join(" ")}`);
+        const env: NodeJS.ProcessEnv = { ...this.#env, PATH: path, ...(home ? { CODEX_HOME: home } : {}) };
+        for (const name of [...SESSION_VARIABLES, "ELECTRON_RUN_AS_NODE", ...command.unset]) delete env[name];
+        return { channel: await spawnChannel(command, { ...env, ...command.env }), bundled: managed.includes(found) };
       } catch (error) {
-        failure = error instanceof Error ? error.message : String(error);
-        this.#log(`Arcue skipped ${found}: ${failure}`);
-        continue;
+        failure =
+          error instanceof AgentStartError
+            ? error
+            : new AgentStartError("failed", error instanceof Error ? error.message : String(error));
+        this.#log(`Arcue skipped ${found}: ${failure.message}`);
       }
-      this.#log(`Starting ${provider}: ${command.command} ${command.args.join(" ")}`);
-      const env: NodeJS.ProcessEnv = { ...this.#env, PATH: path, ...(home ? { CODEX_HOME: home } : {}) };
-      for (const name of [...SESSION_VARIABLES, "ELECTRON_RUN_AS_NODE", ...command.unset]) delete env[name];
-      return { channel: await spawnChannel(command, { ...env, ...command.env }), bundled: managed.includes(found) };
     }
-    throw new AgentStartError("failed", failure);
+    throw failure ?? new AgentStartError("failed", "Arcue couldn't start Codex.");
   }
 
   /** Writes Arcue's guide where the agent finds it, once a run. Without it the agent still chats. */
@@ -175,14 +176,19 @@ export class NodeAgentHost implements AgentHost {
     return home;
   }
 
-  /** The PATH the agent gets: this process's, then the login shell's, so it finds the tools the person uses. */
+  /**
+   * The PATH the agent gets: this process's, then the login shell's, so it finds the tools the person uses. The shell's
+   * is read once a run, and again the next time when it could not be read.
+   */
   async #searchPath(): Promise<string> {
     const own = this.#env.PATH ?? this.#env.Path ?? "";
-    this.#shellPath ??= loginShellPath(this.#env);
-    const shell = await this.#shellPath.catch((error: unknown) => {
+    const reading = this.#shellPath ?? loginShellPath(this.#env);
+    this.#shellPath = reading;
+    const shell = await reading.catch((error: unknown) => {
       this.#log(`Arcue could not read the login shell's PATH: ${String(error)}`);
       return null;
     });
+    if (shell === null && this.#shellPath === reading) this.#shellPath = null;
     return mergePaths(own, shell ?? "");
   }
 }
@@ -203,7 +209,8 @@ function mergePaths(...lists: string[]): string {
 
 /**
  * The PATH of the person's login shell, or null when it cannot be read. The shell gets a few seconds; one that does not
- * finish is ended with everything it started.
+ * finish is ended with everything it started. What it printed counts once its output closed, which can be after it
+ * ended.
  */
 function loginShellPath(env: NodeJS.ProcessEnv): Promise<string | null> {
   if (process.platform === "win32") return Promise.resolve(null);
@@ -240,7 +247,7 @@ function loginShellPath(env: NodeJS.ProcessEnv): Promise<string | null> {
       if (new RegExp(`${marker}.*${marker}`, "s").test(text)) finish();
     });
     child.once("error", finish);
-    child.once("exit", finish);
+    child.once("close", finish);
   });
 }
 
@@ -249,7 +256,7 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (pid === undefined) return;
   if (process.platform === "win32") {
-    spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on(
+    spawn(taskkillPath(), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on(
       "error",
       () => undefined,
     );
@@ -260,6 +267,14 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   } catch {
     // The group has ended already.
   }
+}
+
+/**
+ * Windows' taskkill by its full path, so that no program of that name in the working folder or on the PATH runs in its
+ * place.
+ */
+export function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+  return win32.join(env.SystemRoot || env.windir || "C:\\Windows", "System32", "taskkill.exe");
 }
 
 async function isFile(path: string): Promise<boolean> {

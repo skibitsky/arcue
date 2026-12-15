@@ -1,10 +1,12 @@
 import type { AgentProblem, ChatItem, Comment } from "@arcue/protocol";
 import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { plural } from "../format";
 import { Markdown } from "../markdown";
 import type { AssetSession } from "../store/asset-session";
 import type { ChatSession } from "../store/chat";
-import { currentMessage, messageForRound } from "../store/history";
+import { currentMessage, messageForRound, queuedComments } from "../store/history";
 import { useSelect } from "../store/observable";
+import type { WorkspaceStore } from "../store/workspace-store";
 import { type ChatFold, foldLabel } from "./chat-turns";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
@@ -17,10 +19,12 @@ export interface ItemContext {
   company: string;
   /** The program that runs the agent on this computer, such as "Codex". */
   program: string;
-  /** Tries the failed reply again. */
+  /** Tries the failed reply again, with the comments waiting to be sent. */
   retry(): void;
   /** Starts a new conversation, with the person's last message back in the box to send there. */
   restart(): void;
+  /** The window, which keeps the answers started for the agent's questions until they are sent. */
+  store: WorkspaceStore;
 }
 
 /** One entry of the conversation. `last` says whether nothing came after it, so a failed reply can be tried again. */
@@ -73,7 +77,7 @@ export const Item = memo(function Item({
     case "turn":
       return null;
     case "request":
-      return <Request item={item} chat={chat} />;
+      return <Request item={item} chat={chat} store={context.store} />;
     case "notice":
       if (item.tone === "info" || !item.problem) {
         return (
@@ -83,7 +87,9 @@ export const Item = memo(function Item({
           </div>
         );
       }
-      return <FailedLine problem={item.problem} text={item.text} offer={last && idle} context={context} />;
+      return (
+        <FailedLine problem={item.problem} text={item.text} offer={last && idle} session={session} context={context} />
+      );
   }
 });
 
@@ -160,14 +166,17 @@ function Unsent({
   offer: boolean;
 }) {
   return (
-    <p className="cm-unsent" role="alert" title={item.failed}>
-      Error sending the message
-      {offer ? (
-        <button type="button" className="chat-link" onClick={() => void chat.retry(item.id)}>
-          Retry
-        </button>
-      ) : null}
-    </p>
+    <div className="cm-unsent" role="alert">
+      <p className="cm-unsent-line">
+        Error sending the message
+        {offer ? (
+          <button type="button" className="chat-link" onClick={() => void chat.retry(item.id)}>
+            Retry
+          </button>
+        ) : null}
+      </p>
+      {item.failed ? <p className="cm-unsent-why">{item.failed}</p> : null}
+    </div>
   );
 }
 
@@ -176,13 +185,16 @@ function FailedLine({
   problem,
   text,
   offer,
+  session,
   context,
 }: {
   problem: AgentProblem;
   text: string;
   offer: boolean;
+  session: AssetSession;
   context: ItemContext;
 }) {
+  const waiting = useSelect(session.state, (view) => (view.review ? queuedComments(view.review).length : 0));
   const said =
     problem.code === "network"
       ? `Lost the connection to ${context.company}.`
@@ -200,7 +212,7 @@ function FailedLine({
           </button>
         ) : offer ? (
           <button type="button" className="chat-link" onClick={context.retry}>
-            Retry
+            {waiting > 0 ? `Retry with ${plural(waiting, "comment")}` : "Retry"}
           </button>
         ) : null}
       </span>
@@ -317,19 +329,32 @@ const REQUEST_LABELS: Record<Extract<ChatItem, { kind: "request" }>["request"], 
   question: "Question",
 };
 
-const NO_ANSWERS: Readonly<Record<string, string>> = {};
-
-function Request({ item, chat }: { item: Extract<ChatItem, { kind: "request" }>; chat: ChatSession }) {
-  const answers = useSelect(chat.answers, (all) => all[item.id] ?? NO_ANSWERS);
+function Request({
+  item,
+  chat,
+  store,
+}: {
+  item: Extract<ChatItem, { kind: "request" }>;
+  chat: ChatSession;
+  store: WorkspaceStore;
+}) {
+  const { chatId } = chat;
+  const answers = useSelect(store.answers, () => store.answersOf(chatId, item.id));
   const pending = item.state === "pending";
+  useEffect(() => {
+    if (!pending) store.forgetAnswers(chatId, item.id);
+  }, [pending, store, chatId, item.id]);
   const typed = item.questions.some((question) => question.other || question.options.length === 0);
   const complete = item.questions.every((question) => (answers[question.id] ?? "").trim() !== "");
+  const send = (sent: Readonly<Record<string, string>>) => {
+    void chat.answer(item.id, { type: "answers", answers: { ...sent } }).then((taken) => {
+      if (taken) store.forgetAnswers(chatId, item.id);
+    });
+  };
   const choose = (id: string, value: string) => {
     const next = { ...answers, [id]: value };
-    chat.setAnswer(item.id, id, value);
-    if (!typed && item.questions.every((question) => next[question.id] !== undefined)) {
-      void chat.answer(item.id, { type: "answers", answers: next });
-    }
+    store.setAnswer(chatId, item.id, id, value);
+    if (!typed && item.questions.every((question) => next[question.id] !== undefined)) send(next);
   };
   return (
     <div className={`cm-request${pending ? " is-pending" : ""}`}>
@@ -345,7 +370,7 @@ function Request({ item, chat }: { item: Extract<ChatItem, { kind: "request" }>;
           className="cm-questions"
           onSubmit={(event) => {
             event.preventDefault();
-            if (pending && complete) void chat.answer(item.id, { type: "answers", answers });
+            if (pending && complete) send(answers);
           }}
         >
           {item.questions.map((question) => (
@@ -356,6 +381,7 @@ function Request({ item, chat }: { item: Extract<ChatItem, { kind: "request" }>;
                   key={option}
                   type="button"
                   className={answers[question.id] === option ? "cm-option is-chosen" : "cm-option"}
+                  aria-pressed={answers[question.id] === option}
                   onClick={() => choose(question.id, option)}
                 >
                   {visible(option)}
@@ -370,7 +396,9 @@ function Request({ item, chat }: { item: Extract<ChatItem, { kind: "request" }>;
                   aria-label={question.options.length > 0 ? "Other answer" : "Answer"}
                   placeholder={question.options.length > 0 ? "Other" : "Answer"}
                   value={question.options.includes(answers[question.id] ?? "") ? "" : (answers[question.id] ?? "")}
-                  onChange={(event) => chat.setAnswer(item.id, question.id, event.target.value)}
+                  onChange={(event) =>
+                    store.setAnswer(chatId, item.id, question.id, event.target.value, question.secret)
+                  }
                 />
               ) : null}
             </fieldset>

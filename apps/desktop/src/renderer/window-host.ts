@@ -91,7 +91,7 @@ export class WindowHost {
       bridge.onUpdateState((state) => this.update.set({ state })),
       bridge.onNotice((notice) => this.store.notify(notice)),
       this.store.state.subscribe(() => this.#onStateChange()),
-      this.store.drafts.subscribe(() => this.#scheduleReport()),
+      this.store.subscribeTyped(() => this.#scheduleReport()),
       this.#interval(),
     );
     bridge.connectCore();

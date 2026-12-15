@@ -9,7 +9,7 @@ import type {
   FileRole,
   IncomingRequest,
   Settings,
-  VersionSettings,
+  VersionHistorySettings,
   ViewLayout,
   ViewState,
   WindowTabs,
@@ -68,6 +68,25 @@ export interface ChatRenaming {
 }
 
 const NOT_RENAMING: ChatRenaming = { chatId: null, name: "" };
+
+/** Answers started for the agent's questions in one chat, by the request's item id and the question's id. */
+export type ChatAnswers = Readonly<Record<string, Readonly<Record<string, string>>>>;
+
+const NO_ANSWERS: ChatAnswers = {};
+
+const NO_REQUEST_ANSWERS: Readonly<Record<string, string>> = {};
+
+/** The last `MAX_CHAT_DRAFTS` entries, by chat, with the shown chat's in place of the oldest when it would drop out. */
+function latest<T>(entries: readonly (readonly [string, T])[], shown: string): (readonly [string, T])[] {
+  const kept = entries.slice(-MAX_CHAT_DRAFTS);
+  const current = entries.find(([chatId]) => chatId === shown);
+  if (current && !kept.includes(current)) kept.splice(0, 1, current);
+  return kept;
+}
+
+function answerKey(chatId: string, itemId: string, questionId: string): string {
+  return `${chatId}\u0000${itemId}\u0000${questionId}`;
+}
 
 /** The longest text the window keeps typed in a chat's box. */
 const MAX_DRAFT_CHARS = 100_000;
@@ -152,6 +171,15 @@ type ViewHandlers = {
 
 const TOAST_MS = 3200;
 const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, rows: 2, quad: 4 };
+/** Windows this narrow show the chat over the model rather than beside it, as `workspace.css` lays them out. */
+const NARROW_WINDOW = "(max-width: 760px)";
+
+/** Whether the window is too narrow to show the chat beside the model, so it starts hidden. */
+function narrowWindow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(NARROW_WINDOW).matches
+    : false;
+}
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
@@ -198,6 +226,10 @@ export class WorkspaceStore {
   readonly drafts = new Store<Readonly<Record<string, string>>>({});
   /** The chat being renamed, in its row in the list or in the chat's title, with the name typed so far. */
   readonly renaming = new Store<ChatRenaming>(NOT_RENAMING);
+  /** Answers started for the agent's questions and not sent yet, by chat, the most recently typed last. */
+  readonly answers = new Store<Readonly<Record<string, ChatAnswers>>>({});
+  /** The answers that hide what is typed, which the saved session leaves out. */
+  readonly #secretAnswers = new Set<string>();
   readonly #sessions = new Map<string, AssetSession>();
   /** The chats the window read, the one shown last at the end. */
   readonly #chats = new Map<string, ChatSession>();
@@ -237,7 +269,7 @@ export class WorkspaceStore {
       connection: options.client.connectionState,
       settings: null,
       dropPrompt: null,
-      chatOpen: true,
+      chatOpen: !narrowWindow(),
       chat: { id: this.#name(), list: false },
       settingsPage: null,
     });
@@ -388,39 +420,102 @@ export class WorkspaceStore {
     this.drafts.set(text === "" ? rest : { ...rest, [chatId]: text });
   }
 
+  /** The answers started for one of the agent's requests in a chat. */
+  answersOf(chatId: string, itemId: string): Readonly<Record<string, string>> {
+    return this.answers.get()[chatId]?.[itemId] ?? NO_REQUEST_ANSWERS;
+  }
+
+  /**
+   * Keeps a started answer to one of the agent's questions until it is sent. A secret one, such as a password, stays
+   * out of the window's saved session.
+   */
+  setAnswer(chatId: string, itemId: string, questionId: string, value: string, secret = false): void {
+    const key = answerKey(chatId, itemId, questionId);
+    if (secret) this.#secretAnswers.add(key);
+    else this.#secretAnswers.delete(key);
+    const { [chatId]: chat = NO_ANSWERS, ...rest } = this.answers.get();
+    if (chat[itemId]?.[questionId] === value) return;
+    this.answers.set({ ...rest, [chatId]: { ...chat, [itemId]: { ...chat[itemId], [questionId]: value } } });
+  }
+
+  /** Drops the answers started for one of the agent's requests in a chat, as once they were sent. */
+  forgetAnswers(chatId: string, itemId: string): void {
+    const all = this.answers.get();
+    const chat = all[chatId];
+    if (!chat || !(itemId in chat)) return;
+    const { [itemId]: _sent, ...kept } = chat;
+    const { [chatId]: _chat, ...rest } = all;
+    const prefix = answerKey(chatId, itemId, "");
+    for (const key of [...this.#secretAnswers]) if (key.startsWith(prefix)) this.#secretAnswers.delete(key);
+    this.answers.set(Object.keys(kept).length > 0 ? { ...rest, [chatId]: kept } : rest);
+  }
+
+  /** Calls the listener whenever text typed in the window's chats changes: in a box, an answer or a chat's name. */
+  subscribeTyped(listener: () => void): () => void {
+    const stops = [
+      this.drafts.subscribe(listener),
+      this.answers.subscribe(listener),
+      this.renaming.subscribe(listener),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }
+
   /**
    * The chat a restored window showed and the text typed in its chats, from the window's saved session. It applies once,
    * before the person chose a chat or typed in one. A chat being renamed other than the one that shows is renamed in
    * the list.
    */
-  restoreChat({ chat, drafts, renaming }: Pick<WindowTabs, "chat" | "drafts" | "renaming">): void {
+  restoreChat({ chat, drafts, answers, renaming }: Pick<WindowTabs, "chat" | "drafts" | "answers" | "renaming">): void {
     if (this.#chatRestored) return;
     this.#chatRestored = true;
     const current = this.state.get().chat;
-    if (Object.keys(this.drafts.get()).length > 0 || this.renaming.get().chatId !== null || !this.#isNew(current.id)) {
-      return;
-    }
+    const typed =
+      Object.keys(this.drafts.get()).length > 0 ||
+      Object.keys(this.answers.get()).length > 0 ||
+      this.renaming.get().chatId !== null;
+    if (typed || !this.#isNew(current.id)) return;
     if (drafts) this.drafts.set({ ...drafts });
+    if (answers) this.answers.set({ ...answers });
     const id = chat ?? current.id;
     this.#setChat({ id, list: renaming !== undefined && renaming.chatId !== id });
     if (renaming) this.renaming.set({ ...renaming });
   }
 
   /** The window's chat and the text typed in its chats, for the window's saved session. */
-  savedChat(): Pick<WindowTabs, "chat" | "drafts" | "renaming"> {
+  savedChat(): Pick<WindowTabs, "chat" | "drafts" | "answers" | "renaming"> {
     const id = this.state.get().chat.id;
-    const entries = Object.entries(this.drafts.get()).filter(([, text]) => text.length <= MAX_DRAFT_CHARS);
-    const kept = entries.slice(-MAX_CHAT_DRAFTS);
-    const current = this.drafts.get()[id];
-    if (current !== undefined && current.length <= MAX_DRAFT_CHARS && !kept.some(([chatId]) => chatId === id)) {
-      kept.splice(0, 1, [id, current]);
-    }
+    const drafts = latest(
+      Object.entries(this.drafts.get()).filter(([, text]) => text.length <= MAX_DRAFT_CHARS),
+      id,
+    );
+    const answers = latest(
+      Object.entries(this.answers.get()).flatMap(([chatId, chat]) => {
+        const shown = this.#shownAnswers(chatId, chat);
+        return shown ? [[chatId, shown] as const] : [];
+      }),
+      id,
+    );
     const { chatId, name } = this.renaming.get();
     return {
       chat: id,
-      ...(kept.length === 0 ? {} : { drafts: Object.fromEntries(kept) }),
+      ...(drafts.length === 0 ? {} : { drafts: Object.fromEntries(drafts) }),
+      ...(answers.length === 0 ? {} : { answers: Object.fromEntries(answers) }),
       ...(chatId === null ? {} : { renaming: { chatId, name: name.slice(0, 200) } }),
     };
+  }
+
+  /** The started answers of a chat that its saved session keeps: all but the empty and secret ones, or null. */
+  #shownAnswers(chatId: string, chat: ChatAnswers): ChatAnswers | null {
+    const kept: Record<string, Record<string, string>> = {};
+    for (const [itemId, questions] of Object.entries(chat)) {
+      for (const [questionId, value] of Object.entries(questions)) {
+        if (value === "" || this.#secretAnswers.has(answerKey(chatId, itemId, questionId))) continue;
+        kept[itemId] = { ...kept[itemId], [questionId]: value };
+      }
+    }
+    return Object.keys(kept).length > 0 ? kept : null;
   }
 
   /**
@@ -496,11 +591,20 @@ export class WorkspaceStore {
   #chatGone(chatId: string): void {
     const text = this.draft(chatId);
     this.setDraft(chatId, "");
+    this.#forgetChatAnswers(chatId);
     if (this.renaming.get().chatId === chatId) this.renaming.set(NOT_RENAMING);
     this.#chats.delete(chatId);
     if (this.state.get().chat.id !== chatId) return;
     this.#startNewChat(this.state.get().chat.list);
     if (text !== "") this.setDraft(this.state.get().chat.id, text);
+  }
+
+  #forgetChatAnswers(chatId: string): void {
+    const { [chatId]: gone, ...rest } = this.answers.get();
+    if (!gone) return;
+    const prefix = `${chatId}\u0000`;
+    for (const key of [...this.#secretAnswers]) if (key.startsWith(prefix)) this.#secretAnswers.delete(key);
+    this.answers.set(rest);
   }
 
   /** Once the core reports an agent, reads the list of chats and shows a new chat as new without asking. */
@@ -960,15 +1064,21 @@ export class WorkspaceStore {
   }
 
   /** Sets how many versions of each model Arcue keeps copies of, or how much space they may take. */
-  async setVersions(change: VersionSettings): Promise<void> {
+  async setVersionHistory(change: VersionHistorySettings): Promise<void> {
     const previous = this.state.get().settings;
     if (!previous) return;
-    const versions: VersionSettings = { ...previous.versions, ...change };
-    if (previous.versions?.keep === versions.keep && previous.versions?.limitMB === versions.limitMB) return;
-    const optimistic = { ...previous, versions };
+    const versionHistory: VersionHistorySettings = { ...previous.versionHistory, ...change };
+    const before = previous.versionHistory;
+    if (
+      before?.maxVersionsPerModel === versionHistory.maxVersionsPerModel &&
+      before?.maxMegabytesPerModel === versionHistory.maxMegabytesPerModel
+    ) {
+      return;
+    }
+    const optimistic = { ...previous, versionHistory };
     this.state.patch({ settings: optimistic });
     try {
-      this.state.patch({ settings: await this.client.execute("settings.set", { versions: change }) });
+      this.state.patch({ settings: await this.client.execute("settings.set", { versionHistory: change }) });
     } catch (error) {
       if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
       this.notify({ message: messageOf(error), kind: "alert" });

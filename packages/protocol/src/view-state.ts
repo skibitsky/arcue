@@ -163,6 +163,11 @@ export const viewStateSchema = z.object({
   box: savedBoxSchema.optional(),
   /** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
   note: z.string().max(100_000).optional(),
+  /**
+   * True when the tab never showed the model, as while it loaded or after it failed to load: only what the person typed
+   * and the comment box count, and the rest stands in for a view it never had.
+   */
+  unseen: z.literal(true).optional(),
   /** Text typed in the tab's field for the model's new file name, without its extension, while the field is open. */
   rename: z.string().max(1_000).optional().catch(undefined),
   /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
@@ -186,7 +191,7 @@ export const MAX_CHAT_DRAFTS = 50;
 
 /**
  * A window's asset tabs, in order, the index of the active one, the agent chat it shows, and the text typed in its
- * chats that is not sent yet, as in a chat's name.
+ * chats that is not sent yet, as in a chat's box, its answers to the agent or its name.
  */
 export const windowTabsSchema = z.object({
   tabs: z.array(savedTabSchema).max(500),
@@ -197,6 +202,15 @@ export const windowTabsSchema = z.object({
   drafts: z
     .record(chatIdSchema, z.string().min(1).max(100_000))
     .refine((drafts) => Object.keys(drafts).length <= MAX_CHAT_DRAFTS)
+    .optional()
+    .catch(undefined),
+  /**
+   * Answers typed or chosen for the agent's questions and not sent yet, by chat, then by the request's item id and the
+   * question's id. Answers to questions that hide what is typed, such as a password, stay out.
+   */
+  answers: z
+    .record(chatIdSchema, z.record(z.string().min(1), z.record(z.string().min(1), z.string().max(10_000))))
+    .refine((answers) => Object.keys(answers).length <= MAX_CHAT_DRAFTS)
     .optional()
     .catch(undefined),
   /** A chat's name as the person types it, before they name the chat with it. */

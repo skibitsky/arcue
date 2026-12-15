@@ -30,7 +30,7 @@ function withCurrent(choices: readonly number[], current: number): readonly numb
   return choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b);
 }
 
-/** App settings, a page at a time. */
+/** App settings, a page at a time, in a dialog of one size whose page scrolls. */
 export function SettingsDialog({ store }: { store: WorkspaceStore }) {
   const page = useSelect(store.state, (state) => state.settingsPage);
   const settings = useSelect(store.state, (state) => state.settings);
@@ -74,11 +74,13 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
                 <Icon name="x" />
               </Dialog.Close>
             </div>
-            {page === "agents" ? (
-              <AgentsPage store={store} settings={settings} />
-            ) : (
-              <GeneralPage store={store} settings={settings} />
-            )}
+            <div className="settings-pane">
+              {page === "agents" ? (
+                <AgentsPage store={store} settings={settings} />
+              ) : (
+                <GeneralPage store={store} settings={settings} />
+              )}
+            </div>
           </div>
         </Dialog.Content>
       </Dialog.Portal>
@@ -89,8 +91,8 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
 function GeneralPage({ store, settings }: { store: WorkspaceStore; settings: Settings | null }) {
   if (!settings) return null;
   const current = CONVENTIONS.find((option) => option.value === settings.coordinates) ?? CONVENTIONS[0];
-  const kept = settings.versions?.keep ?? DEFAULT_VERSIONS_KEPT;
-  const space = settings.versions?.limitMB ?? DEFAULT_VERSIONS_LIMIT_MB;
+  const kept = settings.versionHistory?.maxVersionsPerModel ?? DEFAULT_VERSIONS_KEPT;
+  const space = settings.versionHistory?.maxMegabytesPerModel ?? DEFAULT_VERSIONS_LIMIT_MB;
   return (
     <>
       <section className="settings-sect">
@@ -119,7 +121,7 @@ function GeneralPage({ store, settings }: { store: WorkspaceStore; settings: Set
               value={String(kept)}
               shown={String(kept)}
               options={withCurrent(KEPT_CHOICES, kept).map((count) => ({ value: String(count), label: String(count) }))}
-              onChange={(value) => void store.setVersions({ keep: Number(value) })}
+              onChange={(value) => void store.setVersionHistory({ maxVersionsPerModel: Number(value) })}
             />
           </span>
         </div>
@@ -134,7 +136,7 @@ function GeneralPage({ store, settings }: { store: WorkspaceStore; settings: Set
                 value: String(megabytes),
                 label: spaceName(megabytes),
               }))}
-              onChange={(value) => void store.setVersions({ limitMB: Number(value) })}
+              onChange={(value) => void store.setVersionHistory({ maxMegabytesPerModel: Number(value) })}
             />
           </span>
         </div>

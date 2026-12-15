@@ -4259,12 +4259,27 @@ button.slot-pick:hover .nm {
 }
 
 .cm-unsent {
+  max-width: 92%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--alert);
+  font-size: var(--text-sm);
+}
+
+.cm-unsent-line {
   display: flex;
   align-items: baseline;
   gap: var(--space-4);
   margin: 0;
-  color: var(--alert);
-  font-size: var(--text-sm);
+}
+
+.cm-unsent-why {
+  margin: 0;
+  color: var(--text-faint);
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .chat-error .chat-error-x {
@@ -5043,8 +5058,7 @@ button.slot-pick:hover .nm {
 
 .settings {
   width: min(820px, calc(100% - 32px));
-  min-height: min(404px, calc(100% - 64px));
-  max-height: calc(100% - 64px);
+  height: min(520px, calc(100% - 64px));
   display: flex;
 }
 
@@ -5095,17 +5109,37 @@ button.slot-pick:hover .nm {
 .settings-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-14);
-  padding: var(--space-16) 22px;
-  overflow-y: auto;
+  padding-top: var(--space-16);
+}
+
+.settings-head,
+.settings-pane {
+  padding-inline: 22px;
+  scrollbar-gutter: stable;
 }
 
 .settings-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin-block: calc(-1 * var(--space-4));
+  padding-block: var(--space-4);
+  overflow: hidden;
+}
+
+.settings-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+  padding-bottom: var(--space-16);
+  overflow-y: auto;
 }
 
 .settings-title {
@@ -5115,7 +5149,7 @@ button.slot-pick:hover .nm {
 }
 
 .settings-lead {
-  margin: -6px 0 2px;
+  margin: 0 0 2px;
   color: var(--text-muted);
   line-height: var(--line-height-text);
 }
@@ -5189,9 +5223,14 @@ button.slot-pick:hover .nm {
 }
 
 @media (max-width: 760px) {
+  .arcue-window:has(> .window-row > .chat-column) {
+    height: 100%;
+    overflow: hidden;
+  }
+
   .chat-column {
     position: fixed;
-    inset: 0;
+    inset: var(--size-titlebar) 0 0;
     z-index: 30;
     width: auto;
     border-left: 0;

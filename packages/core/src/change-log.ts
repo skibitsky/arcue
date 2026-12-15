@@ -1,4 +1,4 @@
-import { type Change, changeSchema } from "@arcue/protocol";
+import { CHANGES_FORMAT, type Change, changeRecordSchema } from "@arcue/protocol";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import type { ReviewLocation } from "./review-store";
@@ -48,14 +48,24 @@ export async function readLogFile(platform: Platform, folder: string, start: num
   return { start, lines: text.split(/\r?\n/).filter((line) => line.trim() !== "") };
 }
 
-/** The change a line records, or null for a line this build can't read, as one a newer Arcue wrote. */
+/**
+ * The change a line records, or null for a line this build can't read in full: one in a newer `CHANGES_FORMAT`, which
+ * may hold fields this build would drop, or one that is not a change it knows.
+ */
 export function parseChange(line: string): Change | null {
   try {
-    const parsed = changeSchema.safeParse(JSON.parse(line));
-    return parsed.success ? parsed.data : null;
+    const parsed = changeRecordSchema.safeParse(JSON.parse(line));
+    if (!parsed.success) return null;
+    const { format, ...change } = parsed.data;
+    return (format ?? 1) > CHANGES_FORMAT ? null : change;
   } catch {
     return null;
   }
+}
+
+/** The line that records a change, in this build's format. */
+function lineOf(change: Change): string {
+  return JSON.stringify({ format: CHANGES_FORMAT, ...change });
 }
 
 function changesOf(file: LogFile): Change[] {
@@ -94,8 +104,9 @@ export async function firstChange(platform: Platform, folder: string): Promise<C
 
 /**
  * Writes a change into the log: "append" adds it, in a new file once the newest is full; "replace" puts it in place of
- * the newest line, which must record the same change; "drop" removes the newest line, which must record it. Only the
- * newest file is ever written. The caller holds the reviews lock. Returns what undoes the write.
+ * the newest line, which must record the same change in a format this build reads; "drop" removes the newest line,
+ * which must record it. Only the newest file is ever written. The caller holds the reviews lock and checked the folder
+ * for links. Returns what undoes the write.
  */
 export async function writeChange(
   platform: Platform,
@@ -106,7 +117,7 @@ export async function writeChange(
   const starts = await logFiles(platform, folder);
   const last = starts.at(-1);
   const newest = last === undefined ? null : await readLogFile(platform, folder, last);
-  const line = JSON.stringify(change);
+  const line = lineOf(change);
   let file: LogFile;
   if (mode === "append") {
     file =

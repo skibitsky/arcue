@@ -19,7 +19,7 @@ export const FIRST_RETRY_MS = 1000;
 export const LAST_RETRY_MS = 30_000;
 
 /** Background work that tries again later on its own after it met a reviews lock another Arcue kept busy. */
-export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone" | "change";
+export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone" | "change" | "seen";
 
 /** The pending retry of one kind of background work, and how long the retry after it waits. */
 export interface Retry {
@@ -167,6 +167,12 @@ export class OpenAsset {
    * the file several times, so a comparison shows the change as a whole.
    */
   #baseline: string | null = null;
+
+  /**
+   * The composition file Arcue itself last wrote, by its id, or null where Arcue removed it, and when, until a version
+   * shows that file: that version is Arcue's own change, unless another of its files was written later.
+   */
+  ownComposition: { id: string | null; at: number } | null = null;
 
   /** The latest agent turns in the asset's chat, oldest first: when each started, and when it ended, or null while it runs. */
   #turns: { cause: ChatCause; startedAt: number; endedAt: number | null }[] = [];

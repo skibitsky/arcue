@@ -173,7 +173,7 @@ export class LocalHost {
     if (saved) this.#restore.restoreSession(saved);
     this.#stops.push(
       this.store.state.subscribe(() => this.#scheduleSave()),
-      this.store.drafts.subscribe(() => this.#scheduleSave()),
+      this.store.subscribeTyped(() => this.#scheduleSave()),
       this.#saveEvery(),
     );
     this.#connect();
