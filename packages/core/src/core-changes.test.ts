@@ -174,6 +174,21 @@ describe("the change history", () => {
     expect(read.version).toBe(first);
   });
 
+  it("reads an earlier version back with an image it found in a folder that is gone since", async () => {
+    const finding = (step: number): FakeAssetSpec => ({ ...raised(step), foundTextures: ["Body.png"] });
+    const test = await startTestCore({
+      ...heroFiles(finding(0)),
+      "/work/game/Assets/Art/Textures/Body.png": "body",
+    });
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    await test.platform.remove("/work/game/Assets/Art/Textures");
+    for (let step = 1; step <= HELD_VERSIONS + 1; step++) await exportVersion(test, assetId, finding(step / 10));
+    const read = await test.core.client.query("scene.get", { assetId, version: first });
+    expect(read.version).toBe(first);
+    expect(read.scene.textures.map((texture) => texture.foundPath)).toEqual(["Textures/Body.png"]);
+  });
+
   it("copies a file again when its copy went missing since Arcue last saw it", async () => {
     const test = await startTestCore(heroFiles());
     const assetId = await openAsset(test);
