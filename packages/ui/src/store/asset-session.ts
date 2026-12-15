@@ -610,7 +610,6 @@ export class AssetSession {
       this.setClip(scene.clips[0]?.name ?? null, 0);
     }
     if (restored?.box) this.#restoreBox(restored.box);
-    if (restored) this.#restoreTyped(restored);
     if (saved?.compare && !this.state.get().compare) {
       void this.compare(saved.compare.version, { heatmap: saved.compare.heatmap }).catch(() => {});
     }
