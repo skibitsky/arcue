@@ -1,14 +1,17 @@
 import { spawnSync } from "node:child_process";
 import type { PathLike } from "node:fs";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,26 +133,28 @@ describe("openNodeDatabase", () => {
     ["a damaged header", () => damaged((bytes) => bytes.fill(0x7f, 16, 100))],
     ["a damaged schema", () => damaged((bytes) => bytes.fill(0xff, 100, 4096))],
     ["a cut-off file", () => damaged((bytes) => bytes.subarray(0, 50))],
-  ])("moves a file that holds %s aside with its -wal and -shm files and starts a new one", (_kind, bytes) => {
-    const content = bytes();
-    writeFileSync(file, content);
-    writeFileSync(`${file}-wal`, "wal");
-    writeFileSync(`${file}-shm`, "shm");
-    const logged: string[] = [];
-    const db = connect((message) => logged.push(message));
-    db.exec("CREATE TABLE fresh (id TEXT)");
-    expect(value(db, "PRAGMA journal_mode")).toBe("wal");
-    const moved = readdirSync(folder).filter((name) => name.includes("-unreadable-"));
-    const [main] = moved.filter((name) => name.endsWith(".db"));
-    expect(main).toMatch(/^arcue-unreadable-\d{8}T\d{6}Z\.db$/);
-    expect(moved.sort()).toEqual([main, `${main}-shm`, `${main}-wal`]);
-    expect(readFileSync(join(folder, main ?? "")).equals(content)).toBe(true);
-    expect(readFileSync(join(folder, `${main}-wal`), "utf8")).toBe("wal");
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toMatch(
-      new RegExp(`could not be read \\(.+\\), so it was moved to ${main} and a new one started\\.$`),
-    );
-  });
+  ])(
+    "moves a file that holds %s aside with its -shm file, and its -wal file checked in, and starts a new one",
+    (_kind, bytes) => {
+      const content = bytes();
+      writeFileSync(file, content);
+      writeFileSync(`${file}-wal`, "wal");
+      writeFileSync(`${file}-shm`, "shm");
+      const logged: string[] = [];
+      const db = connect((message) => logged.push(message));
+      db.exec("CREATE TABLE fresh (id TEXT)");
+      expect(value(db, "PRAGMA journal_mode")).toBe("wal");
+      const moved = readdirSync(folder).filter((name) => name.includes("-unreadable-"));
+      const [main] = moved.filter((name) => name.endsWith(".db"));
+      expect(main).toMatch(/^arcue-unreadable-\d{8}T\d{6}Z\.db$/);
+      expect(moved.sort()).toEqual([main, `${main}-shm`]);
+      expect(readFileSync(join(folder, main ?? "")).equals(content)).toBe(true);
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toMatch(
+        new RegExp(`could not be read \\(.+\\), so it was moved to ${main} and a new one started\\.$`),
+      );
+    },
+  );
 
   it("keeps a migrated file whose schema this SQLite can't parse, as a newer Arcue may write, and throws", () => {
     const db = connect();
@@ -168,6 +173,47 @@ describe("openNodeDatabase", () => {
     unmigrated.close();
     connect().exec("CREATE TABLE fresh (id TEXT)");
     expect(readdirSync(folder).filter((name) => /-unreadable-.*\.db$/.test(name))).toHaveLength(1);
+  });
+
+  it("leaves an unreadable file alone while another connection has it open, which goes on writing into it", () => {
+    const running = connect();
+    running.exec("CREATE TABLE note (text TEXT)");
+    running.run("INSERT INTO note (text) VALUES (?)", ["before"]);
+    running.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    damageSchemaPage();
+
+    expect(() => openNodeDatabase(file, () => undefined)).toThrow(
+      /could not be read \(.+\), and another Arcue has it open, so it stays as it is\.$/,
+    );
+    expect(movedAside()).toEqual([]);
+    running.run("INSERT INTO note (text) VALUES (?)", ["after"]);
+    expect(running.all("SELECT text FROM note")).toEqual([{ text: "before" }, { text: "after" }]);
+    running.close();
+    open.splice(0);
+
+    const logged: string[] = [];
+    connect((message) => logged.push(message)).exec("CREATE TABLE fresh (id TEXT)");
+    expect(movedAside().filter((name) => name.endsWith(".db"))).toHaveLength(1);
+    expect(logged).toEqual([expect.stringMatching(/so it was moved to arcue-unreadable-/)]);
+  });
+
+  it("leaves an unreadable file alone while another process has it open, and moves it aside once that closed", async () => {
+    const seed = connect();
+    seed.exec("CREATE TABLE note (text TEXT)");
+    seed.close();
+    open.splice(0);
+    const child = fixture.start({ mode: "database-open", userData: folder }, folder);
+    await child.message((message) => message === "open", 10_000);
+    damageSchemaPage();
+
+    expect(() => openNodeDatabase(file, () => undefined)).toThrow(/another Arcue has it open, so it stays as it is/);
+    expect(movedAside()).toEqual([]);
+    child.send("close");
+    await child.message((message) => message === "closed", 10_000);
+    await expect(child.exited).resolves.toBe(0);
+
+    connect().exec("CREATE TABLE fresh (id TEXT)");
+    expect(movedAside().filter((name) => name.endsWith(".db"))).toHaveLength(1);
   });
 
   it("gives a second unreadable file a name of its own", () => {
@@ -290,6 +336,22 @@ describe("NodePlatform's database", () => {
     expect(child.stdout).toBe("");
   });
 });
+
+/** Writes over the header of the schema's page, which SQLite then can't read, and leaves the file's header alone. */
+function damageSchemaPage(): void {
+  const descriptor = openSync(file, "r+");
+  try {
+    writeSync(descriptor, Buffer.alloc(8, 0xff), 0, 8, 100);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function movedAside(): string[] {
+  return readdirSync(folder)
+    .filter((name) => name.includes("-unreadable-"))
+    .sort();
+}
 
 /** A small database's bytes, changed by `change`. */
 function damaged(change: (bytes: Buffer) => Buffer): Buffer {
