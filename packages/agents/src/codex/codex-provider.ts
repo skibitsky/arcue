@@ -930,11 +930,18 @@ function olderThan(version: string, minimum: string): boolean {
   return false;
 }
 
-/** A folder path in one form for comparing: forward slashes, no trailing slash, lower case on Windows. */
+/** A folder path in one form for comparing: forward slashes, no `.` or `..` or trailing slash, lower case on Windows. */
 function comparable(path: string): string {
   const windows = /^[a-z]:[\\/]/i.test(path) || path.includes("\\");
-  const slashed = path.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
-  return windows ? slashed.toLowerCase() : slashed;
+  const slashed = path.replaceAll("\\", "/");
+  const root = /^(?:[a-z]:)?\/?/i.exec(slashed)?.[0] ?? "";
+  const segments: string[] = [];
+  for (const segment of slashed.slice(root.length).split("/")) {
+    if (segment === "..") segments.pop();
+    else if (segment !== "" && segment !== ".") segments.push(segment);
+  }
+  const normalized = `${root}${segments.join("/")}`.replace(/\/$/, "") || "/";
+  return windows ? normalized.toLowerCase() : normalized;
 }
 
 /** "0.177.4" from a user agent such as "arcue/0.177.4 (Ubuntu 24.4.0; x86_64) linux (arcue; 0.2.0)". */

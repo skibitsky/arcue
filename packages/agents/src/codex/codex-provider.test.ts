@@ -679,6 +679,22 @@ describe("CodexProvider", () => {
     ).toEqual(["read-only", "read-only", "workspace-write"]);
   });
 
+  it("keeps Codex to reading in those folders however their path is written", async () => {
+    const { provider } = setup({ readOnlyFolders: ["/home/artist", "C:\\Users\\artist\\"] });
+    for (const cwd of [
+      "/home/artist/.",
+      "/home/artist/game/..",
+      "/home//artist/game/../../",
+      "c:/users/./artist",
+      "C:\\Users\\artist\\game\\..",
+    ]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("read-only");
+    }
+    for (const cwd of ["/home/artist/game/./levels", "C:\\Users\\artist\\..\\artist\\game"]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("workspace-write");
+    }
+  });
+
   it("gives Codex Arcue's skill folders before the first chat, and chats without them when Codex doesn't take them", async () => {
     const { provider, fake, logs } = setup({ skillFolders: ["/data/agents/skills"] });
     await provider.openThread(threadOptions());
