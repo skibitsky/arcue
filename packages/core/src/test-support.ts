@@ -29,7 +29,7 @@ import { ManualClock } from "./manual-clock";
 import type { MemoryPlatformOptions } from "./memory-platform";
 import { MemoryPlatform } from "./memory-platform";
 import { joinPath } from "./paths";
-import type { AgentHost, ImportWorker, Platform, Unlock } from "./platform";
+import type { AgentHost, Database, ImportWorker, Platform, Unlock } from "./platform";
 import { REVIEWS_LOCK, SETTINGS_LOCK } from "./review-store";
 import { BROKEN_SETTINGS_FILE } from "./settings";
 import { openTestDatabase, testDatabaseFile } from "./test-database";
@@ -538,6 +538,8 @@ export interface TestCore {
   window: FakeWindow;
   /** Errors from background work, which the core reports through `onError`. */
   errors: unknown[];
+  /** The test's database file, which a test may open as another connection; null without a database. */
+  databasePath: string | null;
 }
 
 const testClockTime = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -553,15 +555,19 @@ export async function startTestCore(
     core?: Partial<ArcueCoreOptions>;
     lockTimeoutMs?: number;
     agents?: AgentHost;
-    /** Gives the cores a database, in a SQLite file of the test's own that each core opens, as a host opens `arcue.db`. */
-    database?: boolean;
+    /**
+     * Gives the cores a database, in a SQLite file of the test's own that each core opens, as a host opens `arcue.db`.
+     * A function opens the file in its place, so a test can change the connection or fail to open it.
+     */
+    database?: boolean | ((path: string) => Database);
   } = {},
 ): Promise<TestCore> {
   const clock = new ManualClock(Date.UTC(2026, 9, 8, 14, 2));
   const databaseFile = options.database ? testDatabaseFile() : null;
   if (databaseFile) onTestFinished(() => databaseFile.remove());
+  const openDatabase = typeof options.database === "function" ? options.database : openTestDatabase;
   const platform = new RecordingPlatform({
-    ...(databaseFile ? { openDatabase: () => openTestDatabase(databaseFile.path) } : {}),
+    ...(databaseFile ? { openDatabase: () => openDatabase(databaseFile.path) } : {}),
     files,
     clock,
     importers: [fakeImporter],
@@ -579,7 +585,7 @@ export async function startTestCore(
   });
   disposeWhenFailed(core);
   const window = new FakeWindow(core, "window-1");
-  return { core, platform, clock, window, errors };
+  return { core, platform, clock, window, errors, databasePath: databaseFile?.path ?? null };
 }
 
 export interface SecondCore {

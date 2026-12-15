@@ -62,7 +62,8 @@ import {
 import type { AssetFiles, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
 import { withCopies } from "./copies-platform";
-import { ArcueDatabase } from "./database";
+import type { ArcueDatabase } from "./database";
+import { startDatabase } from "./database";
 import { readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
@@ -274,7 +275,7 @@ export class ArcueCore {
   /** Creates the core, reads its settings and watches them. */
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
-    core.#openDatabase();
+    await core.#openDatabase();
     await core.#settings.start(core.#onError);
     await core.#applySignIns();
     return core;
@@ -433,12 +434,15 @@ export class ArcueCore {
     for (const unregister of this.#unregister.splice(0)) unregister();
   }
 
-  /** Opens Arcue's database where the host keeps one, on this build's schema. */
-  #openDatabase(): void {
-    const open = this.#platform.openDatabase;
-    if (!open) return;
-    const clock = this.#platform.clock;
-    this.#database = ArcueDatabase.open(open.call(this.#platform), { log: this.#log, now: () => clock.now() });
+  /**
+   * Opens Arcue's database where the host keeps one, on this build's schema. What went wrong with it goes to `onError`,
+   * and the core starts without it or with it read only.
+   */
+  async #openDatabase(): Promise<void> {
+    this.#database = await startDatabase(this.#platform, {
+      log: this.#log,
+      warn: (message) => this.#onError(new Error(message)),
+    });
   }
 
   #registerHandlers(): void {

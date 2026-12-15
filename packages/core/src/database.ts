@@ -1,15 +1,27 @@
 import { ArcueError } from "@arcue/protocol";
 import { Ulids } from "./comment-ids";
-import type { Database, SqlRow, SqlValue } from "./platform";
+import type { Database, Platform, SqlRow, SqlValue, Unlock } from "./platform";
 
 /** The project every install starts with, which the person never sees named until projects come. */
 const MAIN_PROJECT = "Main";
 
 /**
+ * The name of the lock of the app data folder that a core holds while it opens the database and changes its schema, so
+ * that cores starting together back it up and migrate it once.
+ */
+export const DATABASE_LOCK = "database";
+
+/** How many schemas' backups the database keeps, the newest ones. */
+export const BACKUPS_KEPT = 2;
+
+/** One change to the schema. It runs in a transaction of its own and must not wait for anything. */
+export type Migration = (db: Database) => void;
+
+/**
  * The schema changes in order: the database's `user_version` counts those it has. Each runs once, in its own
  * transaction, and never changes after a release: a later change is a new entry.
  */
-export const MIGRATIONS: readonly ((db: Database) => void)[] = [
+export const MIGRATIONS: readonly Migration[] = [
   (db) =>
     db.exec(`
       CREATE TABLE project (
@@ -30,8 +42,31 @@ export const MIGRATIONS: readonly ((db: Database) => void)[] = [
     `),
 ];
 
+/** Why a database takes no writes, as a write that it refuses says to the person. */
+const NEWER_SCHEMA = "A newer version of Arcue changed its data. Update Arcue to change it here.";
+const NOT_MIGRATED = "Arcue couldn't update its data for this version. Restart Arcue to try again.";
+const NOT_BACKED_UP = "Arcue couldn't back up its data before updating it. Free some disk space, then restart Arcue.";
+const LOCK_BUSY = "Another Arcue was updating its data as this one started. Restart Arcue to use it.";
+
+export interface DatabaseOptions {
+  /** Hears what happened to the file, such as a backup or a schema change. */
+  log(message: string): void;
+  /** Hears what went wrong with the file, such as a migration that failed. Defaults to `log`. */
+  warn?(message: string): void;
+  now(): number;
+  /** The schema changes to run, `MIGRATIONS` unless a test gives others. */
+  migrations?: readonly Migration[];
+  /**
+   * False when the core could not take the database lock, so that it leaves the schema as it is and opens a database on
+   * an older schema read only. Defaults to true.
+   */
+  migrate?: boolean;
+}
+
 /**
- * Arcue's database as the core uses it: on this build's schema, or read only when a newer build changed the schema.
+ * Arcue's database as the core uses it: on this build's schema, or read only when its schema could not be brought to
+ * this build's, as when a newer build changed it or a migration failed. A read-only database may be on an older schema
+ * than this build's, so a read of a table a later migration adds can throw.
  * Writes go through `transaction`, which holds SQLite's write lock for its synchronous callback alone.
  */
 export class ArcueDatabase {
@@ -51,34 +86,67 @@ export class ArcueDatabase {
   }
 
   /**
-   * Brings the database to this build's schema and makes sure it has the main project. One that a newer build changed
-   * stays as it is and opens read only.
+   * Brings the database to this build's schema and makes sure it has the main project. Before it changes a schema that
+   * holds anything, it backs the file up. One that a newer build changed stays as it is and opens read only, and so
+   * does one whose backup or migration failed, which stays on the schema before the migration that failed.
    */
-  static open(db: Database, options: { log(message: string): void; now(): number }): ArcueDatabase {
-    const latest = MIGRATIONS.length;
+  static open(db: Database, options: DatabaseOptions): ArcueDatabase {
+    const warn = (message: string) => (options.warn ?? options.log)(message);
+    const migrations = options.migrations ?? MIGRATIONS;
+    const latest = migrations.length;
     const version = userVersion(db);
     if (version > latest) {
       options.log(`Arcue's database has schema ${version}, newer than this build's ${latest}, so it opens read only.`);
-      return new ArcueDatabase(db, "A newer version of Arcue changed its data. Update Arcue to change it here.");
+      return new ArcueDatabase(db, NEWER_SCHEMA);
     }
-    for (let next = version; next < latest; next++) {
-      const migrate = MIGRATIONS[next];
-      if (!migrate) break;
+    if (version < latest) {
+      if (options.migrate === false) {
+        warn(`Arcue's database has schema ${version}, older than this build's ${latest}, so it opens read only.`);
+        return new ArcueDatabase(db, LOCK_BUSY);
+      }
+      if (version > 0 || db.get("SELECT 1 AS found FROM sqlite_master LIMIT 1") !== undefined) {
+        try {
+          const backup = db.backUp?.(version, BACKUPS_KEPT);
+          if (backup !== undefined) options.log(`Arcue's database on schema ${version} was backed up to ${backup}.`);
+        } catch (error) {
+          warn(
+            `Arcue's database could not be backed up before its schema changed, so it opens read only: ${text(error)}`,
+          );
+          return new ArcueDatabase(db, NOT_BACKED_UP);
+        }
+      }
+      for (let next = version; next < latest; next++) {
+        const migrate = migrations[next];
+        if (!migrate) break;
+        try {
+          inTransaction(db, () => {
+            if (userVersion(db) !== next) return;
+            migrate(db);
+            db.exec(`PRAGMA user_version = ${next + 1}`);
+          });
+        } catch (error) {
+          warn(
+            `Migration ${next + 1} of Arcue's database failed, so it stays on schema ${next} and opens read only: ${text(error)}`,
+          );
+          return new ArcueDatabase(db, NOT_MIGRATED);
+        }
+      }
+      options.log(`Arcue's database went from schema ${version} to ${latest}.`);
+    }
+    try {
       inTransaction(db, () => {
-        if (userVersion(db) !== next) return;
-        migrate(db);
-        db.exec(`PRAGMA user_version = ${next + 1}`);
+        if (db.get("SELECT 1 AS found FROM project LIMIT 1")) return;
+        const now = options.now();
+        db.run("INSERT INTO project (id, name, created_at) VALUES (?, ?, ?)", [
+          new Ulids("proj_").next(now),
+          MAIN_PROJECT,
+          now,
+        ]);
       });
+    } catch (error) {
+      warn(`Arcue's database could not start its main project, so it opens read only: ${text(error)}`);
+      return new ArcueDatabase(db, NOT_MIGRATED);
     }
-    inTransaction(db, () => {
-      if (db.get("SELECT 1 AS found FROM project LIMIT 1")) return;
-      const now = options.now();
-      db.run("INSERT INTO project (id, name, created_at) VALUES (?, ?, ?)", [
-        new Ulids("proj_").next(now),
-        MAIN_PROJECT,
-        now,
-      ]);
-    });
     return new ArcueDatabase(db, null);
   }
 
@@ -106,21 +174,71 @@ export class ArcueDatabase {
   }
 }
 
+/**
+ * Opens Arcue's database where the platform keeps one, holding the database lock while it opens the file and brings it
+ * to this build's schema. Without the lock, as when another core kept it too long, it changes no schema. Null when the
+ * platform keeps no database or the file can't be opened, which `warn` hears about: a core without its database still
+ * opens and reviews models.
+ */
+export async function startDatabase(
+  platform: Platform,
+  options: Omit<DatabaseOptions, "now" | "migrate">,
+): Promise<ArcueDatabase | null> {
+  const open = platform.openDatabase;
+  if (!open) return null;
+  const warn = (message: string) => (options.warn ?? options.log)(message);
+  let unlock: Unlock | null = null;
+  try {
+    unlock = await platform.lock(platform.appDataDir, DATABASE_LOCK);
+  } catch (error) {
+    warn(`Arcue's database opens without its lock: ${text(error)}`);
+  }
+  try {
+    let db: Database;
+    try {
+      db = open.call(platform, warn);
+    } catch (error) {
+      warn(`Arcue's database could not be opened, so this core keeps none: ${text(error)}`);
+      return null;
+    }
+    try {
+      return ArcueDatabase.open(db, { ...options, now: () => platform.clock.now(), migrate: unlock !== null });
+    } catch (error) {
+      warn(`Arcue's database could not be read, so this core keeps none: ${text(error)}`);
+      try {
+        db.close();
+      } catch {}
+      return null;
+    }
+  } finally {
+    await unlock?.();
+  }
+}
+
 function userVersion(db: Database): number {
   const value = db.get("PRAGMA user_version")?.user_version;
   return typeof value === "number" ? value : Number(value ?? 0);
 }
 
+/**
+ * Runs `write` between `BEGIN IMMEDIATE` and `COMMIT`. When `write` or the commit throws, it rolls back, so the
+ * connection never stays in a transaction, and rethrows.
+ */
 function inTransaction<T>(db: Database, write: () => T): T {
   db.exec("BEGIN IMMEDIATE");
-  let result: T;
   try {
-    result = write();
+    const result = write();
     if (result instanceof Promise) throw new Error("A database transaction must not wait for anything.");
+    db.exec("COMMIT");
+    return result;
   } catch (error) {
-    db.exec("ROLLBACK");
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
     throw error;
   }
-  db.exec("COMMIT");
-  return result;
+}
+
+function text(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
