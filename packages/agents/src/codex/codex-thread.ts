@@ -124,6 +124,10 @@ export class CodexThread implements AgentThread {
     return this.#starting || this.#turnId !== null;
   }
 
+  get turn(): string | null {
+    return this.#turnId;
+  }
+
   get closed(): boolean {
     return this.#closed;
   }
@@ -539,7 +543,7 @@ export class CodexThread implements AgentThread {
     this.#starting = false;
     this.#turnId = turnId;
     this.#turnStartedAt = this.#host.clock.now();
-    this.#emit(late === null ? { type: "turn-started" } : { type: "turn-started", late });
+    this.#emit(late === null ? { type: "turn-started", turn: turnId } : { type: "turn-started", turn: turnId, late });
     if (this.#stopWanted) {
       this.#stopWanted = false;
       void this.interrupt();

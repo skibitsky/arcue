@@ -35,7 +35,9 @@ import type { CommentOverlay, PaneLayout, ScreenPosition, ToolId, Viewport, View
 import { angledCamera, cameraSide, layoutOf, oppositeCamera, sideCamera, toggleProjection } from "@arcue/viewport";
 import { plural } from "../format";
 import type { ImageUrls } from "../image-urls";
+import { ChangeList } from "./changes";
 import { commentPartView } from "./comment-view";
+import { previousVersion } from "./compare";
 import { currentMessage, lastRound, pendingFollowUp, queuedComments } from "./history";
 import { Store } from "./observable";
 import type { OutlineFile } from "./outline";
@@ -205,6 +207,8 @@ export class AssetSession {
     focuses: 0,
   });
   readonly thumbnails = new Store<{ urls: Readonly<Record<string, string | null>> }>({ urls: {} });
+  /** The model's changes, newest first, read a page at a time. */
+  readonly changes: ChangeList;
 
   readonly #host: SessionHost;
   #viewport: Viewport | null = null;
@@ -250,6 +254,11 @@ export class AssetSession {
   constructor(summary: AssetSummary, host: SessionHost) {
     this.assetId = summary.assetId;
     this.#host = host;
+    this.changes = new ChangeList(
+      summary.assetId,
+      () => host.client,
+      (delay, callback) => host.setTimer(delay, callback),
+    );
     this.state = new Store<SessionState>({
       summary,
       review: null,
@@ -340,17 +349,10 @@ export class AssetSession {
   }
 
   setSummary(summary: AssetSummary): void {
-    const { summary: previous, compare } = this.state.get();
+    const { summary: previous } = this.state.get();
     this.state.patch({ summary });
     if (previous.error !== summary.error) void this.refreshWarnings();
-    if (
-      compare &&
-      previous.earlierVersions?.includes(compare.version) &&
-      !summary.earlierVersions?.includes(compare.version) &&
-      this.#leaveCompare()
-    ) {
-      this.#panesChanged();
-    }
+    if (summary.status === "ready") void this.changes.load();
     void this.#loadScene();
   }
 
@@ -857,6 +859,23 @@ export class AssetSession {
     void this.#refreshDiff();
     await this.#applyCompare();
     this.#scheduleReport();
+  }
+
+  /**
+   * Compares the version on screen with the one before its latest change, or else with the latest earlier version Arcue
+   * still has.
+   */
+  async compareWithPrevious(): Promise<void> {
+    await this.changes.load();
+    const { version: shown, summary } = this.state.get();
+    const version = previousVersion(this.changes.state.get().entries, shown, summary.earlierVersions ?? []);
+    if (version === null) throw new ArcueError("not-found", "There is no earlier version to compare with yet.");
+    await this.compare(version);
+  }
+
+  /** Starts comparing with the previous version, or stops, from the toolbar's button, which shows a refusal as a toast. */
+  toggleCompare(): void {
+    void this.#run(() => (this.state.get().compare ? this.compare(null) : this.compareWithPrevious()));
   }
 
   /** `compare` from the window's menu, which shows a refusal as a toast. */
@@ -1900,6 +1919,7 @@ export class AssetSession {
     this.#cancelAdded?.();
     this.#unbindViewport?.();
     this.#viewport = null;
+    this.changes.dispose();
     for (const url of Object.values(this.thumbnails.get().urls)) if (url) this.#host.imageUrls.revoke(url);
   }
 }

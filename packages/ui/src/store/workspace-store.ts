@@ -9,10 +9,19 @@ import type {
   FileRole,
   IncomingRequest,
   Settings,
+  VersionSettings,
   ViewLayout,
   ViewState,
 } from "@arcue/protocol";
-import { ArcueError, commands, isCommandName, MAX_PANES, withTransfer } from "@arcue/protocol";
+import {
+  ArcueError,
+  commands,
+  DEFAULT_VERSIONS_KEPT,
+  DEFAULT_VERSIONS_LIMIT_MB,
+  isCommandName,
+  MAX_PANES,
+  withTransfer,
+} from "@arcue/protocol";
 import type { TextureSlot } from "@arcue/scene";
 import { fileNameOf, materialSlots, missingSlots } from "@arcue/scene";
 import type { ImageUrls } from "../image-urls";
@@ -213,6 +222,7 @@ export class WorkspaceStore {
         this.#summaries.delete(assetId);
       }),
       client.subscribe("review.changed", ({ assetId, review }) => this.#sessions.get(assetId)?.setReview(review)),
+      client.subscribe("changes.updated", ({ assetId, change }) => this.#sessions.get(assetId)?.changes.apply(change)),
       client.subscribe("review.relinked", ({ assetId, from, automatic }) => this.#onRelinked(assetId, from, automatic)),
       client.subscribe("review.offered", ({ assetId, candidate }) => this.#sessions.get(assetId)?.setOffer(candidate)),
       client.subscribe("settings.changed", ({ settings }) => this.state.patch({ settings })),
@@ -674,6 +684,25 @@ export class WorkspaceStore {
     this.state.patch({ settings: optimistic });
     try {
       this.state.patch({ settings: await this.client.execute("settings.set", { coordinates }) });
+    } catch (error) {
+      if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
+      this.notify({ message: messageOf(error), kind: "alert" });
+    }
+  }
+
+  /** Sets how many versions of each model Arcue keeps copies of, and how much space they may take. */
+  async setVersions(change: VersionSettings): Promise<void> {
+    const previous = this.state.get().settings;
+    if (!previous) return;
+    const versions: VersionSettings = {
+      keep: change.keep ?? previous.versions?.keep ?? DEFAULT_VERSIONS_KEPT,
+      limitMB: change.limitMB ?? previous.versions?.limitMB ?? DEFAULT_VERSIONS_LIMIT_MB,
+    };
+    if (previous.versions?.keep === versions.keep && previous.versions?.limitMB === versions.limitMB) return;
+    const optimistic = { ...previous, versions };
+    this.state.patch({ settings: optimistic });
+    try {
+      this.state.patch({ settings: await this.client.execute("settings.set", { versions }) });
     } catch (error) {
       if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
       this.notify({ message: messageOf(error), kind: "alert" });

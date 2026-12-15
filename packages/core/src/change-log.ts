@@ -120,7 +120,10 @@ export async function writeChange(
     if (!newest || previous === undefined || parseChange(previous)?.id !== change.id) {
       throw new Error(`The newest change in ${folder} is not ${change.id}.`);
     }
-    file = { start: newest.start, lines: mode === "replace" ? [...newest.lines.slice(0, -1), line] : newest.lines.slice(0, -1) };
+    file = {
+      start: newest.start,
+      lines: mode === "replace" ? [...newest.lines.slice(0, -1), line] : newest.lines.slice(0, -1),
+    };
   }
   const path = joinPath(folder, fileName(file.start));
   const before = newest !== null && newest.start === file.start ? newest : null;

@@ -87,6 +87,16 @@ export {
   SERVE_STOPPED_CLOSE_CODE,
   sharesReviews,
 } from "./bridge";
+export type { Change, ChangeCause, ChangeEntry, ChangeFile } from "./changes";
+export {
+  changeCauseSchema,
+  changeEntrySchema,
+  changeFileSchema,
+  changeIdSchema,
+  changeSchema,
+  chatIdSchema,
+  sha256Schema,
+} from "./changes";
 export type { ConnectionState, CoreClient, Unsubscribe } from "./client";
 export type { CommandArgs, CommandInput, CommandName, CommandOutput, Commands } from "./commands";
 export { commands, isCommandName } from "./commands";
@@ -239,16 +249,6 @@ export {
   settingsSchema,
   versionSettingsSchema,
 } from "./settings";
-export type { Change, ChangeCause, ChangeEntry, ChangeFile } from "./changes";
-export {
-  changeCauseSchema,
-  changeEntrySchema,
-  changeFileSchema,
-  changeIdSchema,
-  changeSchema,
-  chatIdSchema,
-  sha256Schema,
-} from "./changes";
 export { binaryFrameCodec } from "./transport/binary-codec";
 export type { EmitterPortLike, MessageEndpoint, PortLike, Transfer } from "./transport/endpoint";
 export { emitterEndpoint, portEndpoint } from "./transport/endpoint";

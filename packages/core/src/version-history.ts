@@ -3,7 +3,7 @@ import { ArcueError } from "@arcue/protocol";
 import { changesFolder, changesNewestFirst, changesPage, latestChange, parseChange, writeChange } from "./change-log";
 import { Ulids } from "./comment-ids";
 import { contentHash } from "./hash";
-import { type KeepLimits, collectObjects, objectsFolder, sha256Of } from "./objects";
+import { collectObjects, type KeepLimits, objectsFolder, sha256Of } from "./objects";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import { lockReviews, prepareArcueFolder, type ReviewLocation } from "./review-store";
@@ -137,7 +137,8 @@ export class VersionHistory {
     }
     let undo: () => Promise<void> = async () => undefined;
     const from = change.from;
-    const showsFrom = from !== null && (holds(from) || (previous?.to === from && (await this.#kept(objects, previous))));
+    const showsFrom =
+      from !== null && (holds(from) || (previous?.to === from && (await this.#kept(objects, previous))));
     return {
       entry: { ...change, shows: { from: showsFrom, to: true } },
       write: async () => {

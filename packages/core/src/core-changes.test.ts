@@ -3,8 +3,8 @@ import { FakeCodex, type TurnScript } from "@arcue/agents/testing";
 import type { ChangeEntry, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { ArcueCore } from "./core";
-import { HELD_VERSIONS } from "./open-asset";
 import { OBJECT_GRACE_MS, sha256Of } from "./objects";
+import { HELD_VERSIONS } from "./open-asset";
 import type { AgentHost } from "./platform";
 import {
   type FakeAssetSpec,
@@ -223,7 +223,7 @@ async function untilTurn(test: ChatTest): Promise<void> {
 
 describe("changes an agent makes", () => {
   it("makes one change of a turn's writes, named after the message that started it", async () => {
-    let finish = () => undefined as void;
+    let finish: () => void = () => undefined;
     const test = await chatSetup((turn) => {
       finish = () => turn.complete();
     });

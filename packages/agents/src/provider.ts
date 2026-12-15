@@ -77,10 +77,10 @@ export type ThreadEvent =
   | { type: "item"; item: ChatItem }
   | { type: "append"; itemId: string; text: string }
   /**
-   * A turn started. `late` names the message, by its tag, whose start the agent answered too late: this turn is the one
-   * it started for it after all.
+   * A turn started, with the agent's id for it. `late` names the message, by its tag, whose start the agent answered too
+   * late: this turn is the one it started for it after all.
    */
-  | { type: "turn-started"; late?: string }
+  | { type: "turn-started"; turn: string; late?: string }
   /** The agent retries something, such as reconnecting to its service; null once it goes on. */
   | { type: "retrying"; message: string | null }
   | {
@@ -102,6 +102,8 @@ export interface AgentThread {
   readonly id: string;
   /** True while a turn runs. */
   readonly running: boolean;
+  /** The agent's id for the running turn, once it started, or null. */
+  readonly turn: string | null;
   /** True once the thread takes nothing more, after `close` or when the agent's program ended. */
   readonly closed: boolean;
   /** What the agent may change, as the agent applied it, which can be less than asked. */

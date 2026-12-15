@@ -47,14 +47,6 @@ export function CommentsPanel({ session, now }: { session: AssetSession; now: ()
   );
 }
 
-/** The rounds sent so far, newest first, for marking comments resolved or following up on them. */
-export function RoundHistory({ session, now }: { session: AssetSession; now: () => Date }) {
-  const review = useSelect(session.state, (state) => state.review);
-  const rounds = useMemo(() => (review ? historyRounds(review) : []), [review]);
-  if (rounds.length === 0) return <p className="history-none">Comments you send show here.</p>;
-  return <HistoryList session={session} rounds={rounds} now={now} />;
-}
-
 function CommentChips({ session, comment }: { session: AssetSession; comment: Comment }) {
   const scene = useSelect(session.state, (state) => state.scene);
   const time = timeLabel(comment.time, (clip) => clipDisplayName(scene, clip)) ?? "Rest pose";
@@ -208,7 +200,8 @@ function HistoryList({
   );
 }
 
-function HistoryRow({ session, item, round }: { session: AssetSession; item: HistoryItem; round: number }) {
+/** A comment that was sent, with its status then, and buttons to mark it resolved or follow up on it. */
+export function HistoryRow({ session, item, round }: { session: AssetSession; item: HistoryItem; round?: number }) {
   const selected = useSelect(session.state, (state) => state.selection === item.comment.id);
   const reopenRef = useRef<HTMLButtonElement>(null);
   const note = statusNotes[item.status];
@@ -220,7 +213,7 @@ function HistoryRow({ session, item, round }: { session: AssetSession; item: His
       <button
         type="button"
         className="hi-text"
-        aria-label={`Round ${round}: ${item.text}`}
+        aria-label={round === undefined ? item.text : `Round ${round}: ${item.text}`}
         aria-current={selected ? "true" : undefined}
         onClick={() => session.selectComment(item.comment.id)}
       >

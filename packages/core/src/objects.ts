@@ -1,8 +1,8 @@
-import { ARCUE_FOLDER } from "./review-store";
-import { changesNewestFirst, CHANGES_FOLDER, firstChange, logFiles } from "./change-log";
+import { CHANGES_FOLDER, changesNewestFirst, firstChange, logFiles } from "./change-log";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import type { ReviewLocation } from "./review-store";
+import { ARCUE_FOLDER } from "./review-store";
 
 /** The name of the folder that keeps copies of the files of earlier versions, beside the reviews root. */
 export const OBJECTS_FOLDER = "objects";

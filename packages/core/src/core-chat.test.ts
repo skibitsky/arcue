@@ -348,6 +348,7 @@ describe("chat", () => {
         comments: [pinned, loose],
         round: 1,
         delivery: "turn",
+        turn: "turn-2",
       },
       { kind: "agent", id: "turn-2/turn-2-reply", text: "Hello there" },
       { kind: "turn", id: "turn-2/turn", outcome: "completed", durationMs: 1000 },
@@ -634,6 +635,8 @@ describe("chat", () => {
     expect(
       state.items.filter((item) => item.kind === "user").map((item) => item.kind === "user" && item.delivery),
     ).toEqual(["turn", "steer"]);
+    const turns = state.items.flatMap((item) => (item.kind === "user" ? [item.turn] : []));
+    expect(turns).toEqual([expect.stringMatching(/^turn-/), turns[0]]);
     expect(state.queue.map((entry) => entry.text)).toEqual(["Then the head"]);
     finish();
     await test.settle();
@@ -943,7 +946,15 @@ describe("chat", () => {
     state = await test.state();
     expect(state.queue).toEqual([]);
     expect(state.items.filter((item) => item.kind === "user")).toEqual([
-      { kind: "user", id: "arcue:user:widen", text: "Widen", comments: [commentId], round: 1, delivery: "turn" },
+      {
+        kind: "user",
+        id: "arcue:user:widen",
+        text: "Widen",
+        comments: [commentId],
+        round: 1,
+        delivery: "turn",
+        turn: "turn-2",
+      },
     ]);
     await expect(
       test.window.client.execute("chat.send", { assetId, text: "Widen", itemId: "arcue:user:widen" }),
@@ -1106,7 +1117,13 @@ describe("chat", () => {
   it("keeps a chat a newer Arcue saved as it is, and asks to update", async () => {
     const test = await setup();
     await test.window.client.execute("asset.close", { assetId: test.assetId });
-    const newer = JSON.stringify({ format: CHAT_FORMAT + 1, provider: "codex", threadId: "thread-7", queue: [], items: [] });
+    const newer = JSON.stringify({
+      format: CHAT_FORMAT + 1,
+      provider: "codex",
+      threadId: "thread-7",
+      queue: [],
+      items: [],
+    });
     await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, newer);
     const reopened = await openAsset(test);
     await test.window.client.query("chat.get", { assetId: reopened });

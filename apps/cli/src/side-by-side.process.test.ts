@@ -375,7 +375,9 @@ describe("the desktop app's core beside Arcue in the browser", () => {
       const saved = savedReview();
       const ids = new Set(saved.comments.map((comment) => comment.id));
       expect([...kept, ...fromApp].filter((id) => !ids.has(id))).toEqual([]);
-      const others = readdirSync(reviewFolder()).filter((name) => name !== "review.json" && !name.endsWith(".tmp"));
+      const others = readdirSync(reviewFolder()).filter(
+        (name) => name !== "review.json" && name !== "changes" && !name.endsWith(".tmp"),
+      );
       expect(others).toEqual([]);
 
       const status = await arcue(["status"]);

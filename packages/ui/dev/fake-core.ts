@@ -5,6 +5,8 @@ import type {
   AssetInspection,
   AssetSummary,
   AssetWarning,
+  ChangeCause,
+  ChangeEntry,
   ChatChange,
   ChatState,
   CommandArgs,
@@ -80,7 +82,14 @@ interface FakeAsset {
   missing: boolean;
   /** Scenes of the versions shown before, by version, the latest last. */
   held: Map<string, SceneDescription>;
+  /** The scene of every version the asset showed, as the core keeps copies of their files. */
+  copies: Map<string, SceneDescription>;
+  /** The changes recorded, oldest first. */
+  changes: ChangeEntry[];
 }
+
+/** How many changes `changes.list` reads at a time. */
+const CHANGES_PAGE = 16;
 
 /** The commands review.undo takes back, as the core's history records them. */
 const UNDOABLE = new Set<CommandName>([
@@ -116,6 +125,7 @@ export class FakeCoreClient implements CoreClient {
   readonly #calls: { name: string; input: unknown }[] = [];
   #window: WindowHandler | null = null;
   #nextAsset = 1;
+  #changeNumber = 0;
   #nextComment = 1;
   #lastPrompt: string | null = null;
   #eventsMuted = false;
@@ -217,7 +227,10 @@ export class FakeCoreClient implements CoreClient {
   }
 
   /** Simulates a new export of the file: the asset reloads with a new version, and with `scene` when given. */
-  async simulateExport(assetId: string, options: { fail?: string; scene?: SceneDescription } = {}): Promise<void> {
+  async simulateExport(
+    assetId: string,
+    options: { fail?: string; scene?: SceneDescription; cause?: ChangeCause } = {},
+  ): Promise<void> {
     const asset = this.#asset(assetId);
     this.#setSummary(asset, { status: "loading", error: null });
     await this.#delay();
@@ -248,6 +261,24 @@ export class FakeCoreClient implements CoreClient {
       earlierVersions: [...asset.held.keys()].reverse(),
     });
     this.#emitReview(asset);
+    if (asset.seed) this.#recordChange(asset, version, asset.seed.scene, options.cause ?? { kind: "outside" });
+  }
+
+  #recordChange(asset: FakeAsset, version: string, scene: SceneDescription, cause: ChangeCause): void {
+    asset.copies.set(version, scene);
+    const from = asset.changes.at(-1)?.to ?? null;
+    const number = ++this.#changeNumber;
+    const change: ChangeEntry = {
+      id: `change_${String(number).padStart(26, "0")}`,
+      at: this.#now().toISOString(),
+      from,
+      to: version,
+      files: [{ file: asset.summary.name, sha256: number.toString(16).padStart(64, "0"), size: 1 }],
+      cause,
+      shows: { from: from !== null, to: true },
+    };
+    asset.changes.push(change);
+    this.#emit("changes.updated", { assetId: asset.summary.assetId, change });
   }
 
   /** Simulates the core finding an earlier review that only the meshes match, and offering it. */
@@ -358,8 +389,8 @@ export class FakeCoreClient implements CoreClient {
     if (version === undefined || version === asset.summary.version) {
       return { version: asset.summary.version, scene: asset.seed.scene };
     }
-    const scene = asset.held.get(version);
-    if (!scene) throw new ArcueError("not-found", `No version ${version} is held.`);
+    const scene = asset.held.get(version) ?? asset.copies.get(version);
+    if (!scene) throw new ArcueError("not-found", `No version ${version} is kept.`);
     return { version, scene };
   }
 
@@ -435,6 +466,8 @@ export class FakeCoreClient implements CoreClient {
       candidates: [],
       missing: false,
       held: new Map(),
+      copies: new Map(),
+      changes: [],
     };
     this.#assets.set(assetId, asset);
     await show(assetId);
@@ -447,6 +480,7 @@ export class FakeCoreClient implements CoreClient {
       }
       this.#setSummary(asset, { status: "ready", version: seed.version });
       this.#emitReview(asset);
+      this.#recordChange(asset, seed.version, seed.scene, { kind: "opened" });
     });
     return { assetId };
   }
@@ -927,6 +961,12 @@ export class FakeCoreClient implements CoreClient {
       return asset.screenshots.get(commentId) ?? null;
     },
     "scene.get": ({ assetId, version }) => this.#sceneOf(assetId, version),
+    "changes.list": ({ assetId, before }) => {
+      const { changes } = this.#asset(assetId);
+      const end = before === undefined ? changes.length : Math.min(Number(before), changes.length);
+      const start = Math.max(0, end - CHANGES_PAGE);
+      return { changes: changes.slice(start, end).reverse(), earlier: start > 0 ? String(start) : null };
+    },
     "scene.diff": ({ assetId, from, to, distances }) => {
       const older = this.#sceneOf(assetId, from);
       const newer = this.#sceneOf(assetId, to);

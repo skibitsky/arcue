@@ -1,5 +1,5 @@
-import type { DirectoryEntry, Platform } from "./platform";
 import { basename, dirname, normalizePath } from "./paths";
+import type { DirectoryEntry, Platform } from "./platform";
 
 /**
  * The platform as an earlier version saw it: each of `copies`, by its absolute path, reads from the copy Arcue kept of

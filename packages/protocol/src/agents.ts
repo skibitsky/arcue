@@ -126,6 +126,8 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
     round: z.number().int().positive().optional(),
     /** "steer" when it went into a running turn. */
     delivery: z.enum(["turn", "steer"]),
+    /** The agent's id for the turn the message started or went into, for going back to before it. */
+    turn: z.string().optional(),
     /** Why the message never reached the agent. It waits until the person tries again or removes it. */
     failed: z.string().optional(),
   }),

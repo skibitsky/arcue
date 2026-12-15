@@ -1,4 +1,5 @@
 import type { AgentStatus, CoordinateConvention, Settings } from "@arcue/protocol";
+import { DEFAULT_VERSIONS_KEPT, DEFAULT_VERSIONS_LIMIT_MB } from "@arcue/protocol";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { agentInfo, COMING_AGENTS, currentChoice, isConnected } from "../agents";
 import { useSelect } from "../store/observable";
@@ -16,6 +17,18 @@ const CONVENTIONS: readonly { value: CoordinateConvention; label: string }[] = [
   { value: "y-up", label: "Y up, meters, right-handed" },
   { value: "z-up-blender", label: "Z up, as in Blender" },
 ];
+
+const KEPT_CHOICES: readonly number[] = [10, 25, 50, 100, 250];
+const SPACE_CHOICES_MB: readonly number[] = [500, 1024, 2048, 5120, 10240, 20480];
+
+function spaceName(megabytes: number): string {
+  return megabytes < 1024 ? `${megabytes} MB` : `${Math.round((megabytes / 1024) * 10) / 10} GB`;
+}
+
+/** The choices, with the one in effect among them when it is none of them. */
+function withCurrent(choices: readonly number[], current: number): readonly number[] {
+  return choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b);
+}
 
 /** App settings, a page at a time. */
 export function SettingsDialog({ store }: { store: WorkspaceStore }) {
@@ -76,24 +89,60 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
 function GeneralPage({ store, settings }: { store: WorkspaceStore; settings: Settings | null }) {
   if (!settings) return null;
   const current = CONVENTIONS.find((option) => option.value === settings.coordinates) ?? CONVENTIONS[0];
+  const kept = settings.versions?.keep ?? DEFAULT_VERSIONS_KEPT;
+  const space = settings.versions?.limitMB ?? DEFAULT_VERSIONS_LIMIT_MB;
   return (
-    <section className="settings-sect">
-      <div className="am-row am-model">
-        <span className="am-l">Coordinates in prompts</span>
-        <span className="am-r">
-          <Select
-            label="Coordinates in prompts"
-            value={settings.coordinates}
-            shown={current?.label ?? ""}
-            options={CONVENTIONS.map((option) => ({ value: option.value, label: option.label }))}
-            onChange={(value) => {
-              const option = CONVENTIONS.find((candidate) => candidate.value === value);
-              if (option) void store.setCoordinates(option.value);
-            }}
-          />
-        </span>
-      </div>
-    </section>
+    <>
+      <section className="settings-sect">
+        <div className="am-row am-model">
+          <span className="am-l">Coordinates in prompts</span>
+          <span className="am-r">
+            <Select
+              label="Coordinates in prompts"
+              value={settings.coordinates}
+              shown={current?.label ?? ""}
+              options={CONVENTIONS.map((option) => ({ value: option.value, label: option.label }))}
+              onChange={(value) => {
+                const option = CONVENTIONS.find((candidate) => candidate.value === value);
+                if (option) void store.setCoordinates(option.value);
+              }}
+            />
+          </span>
+        </div>
+      </section>
+      <section className="settings-sect" aria-label="Versions">
+        <div className="am-row am-model">
+          <span className="am-l">Versions to keep</span>
+          <span className="am-r">
+            <Select
+              label="Versions to keep"
+              value={String(kept)}
+              shown={String(kept)}
+              options={withCurrent(KEPT_CHOICES, kept).map((count) => ({ value: String(count), label: String(count) }))}
+              onChange={(value) => void store.setVersions({ keep: Number(value) })}
+            />
+          </span>
+        </div>
+        <div className="am-row am-model">
+          <span className="am-l">Space for versions</span>
+          <span className="am-r">
+            <Select
+              label="Space for versions"
+              value={String(space)}
+              shown={spaceName(space)}
+              options={withCurrent(SPACE_CHOICES_MB, space).map((megabytes) => ({
+                value: String(megabytes),
+                label: spaceName(megabytes),
+              }))}
+              onChange={(value) => void store.setVersions({ limitMB: Number(value) })}
+            />
+          </span>
+        </div>
+        <p className="settings-note">
+          For each model, so you can compare its changes. The oldest go first; the original is always kept.
+        </p>
+      </section>
+    </>
   );
 }
 

@@ -15,13 +15,18 @@ function change(number: number, files: string[]): Change {
     at: new Date(Date.UTC(2026, 11, 15, 12, number)).toISOString(),
     from: number === 0 ? null : `v${number - 1}`,
     to: `v${number}`,
-    files: files.map((letter, index) => ({ file: index === 0 ? "Hero.fbx" : `T${letter}.png`, sha256: sha(letter), size: 1 })),
+    files: files.map((letter, index) => ({
+      file: index === 0 ? "Hero.fbx" : `T${letter}.png`,
+      sha256: sha(letter),
+      size: 1,
+    })),
     cause: number === 0 ? { kind: "opened" } : { kind: "outside" },
   };
 }
 
 async function log(platform: MemoryPlatform, folder: string, versions: string[][]): Promise<void> {
-  for (const [number, files] of versions.entries()) await writeChange(platform, folder, change(number, files), "append");
+  for (const [number, files] of versions.entries())
+    await writeChange(platform, folder, change(number, files), "append");
 }
 
 describe("copies of earlier versions", () => {
@@ -34,7 +39,13 @@ describe("copies of earlier versions", () => {
   it("keeps the newest versions within the limits, and the original whatever they say", async () => {
     const platform = new MemoryPlatform();
     const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
-    await log(platform, folder, [["a", "1"], ["b", "1"], ["c", "1"], ["d", "2"], ["e", "2"]]);
+    await log(platform, folder, [
+      ["a", "1"],
+      ["b", "1"],
+      ["c", "1"],
+      ["d", "2"],
+      ["e", "2"],
+    ]);
     const sizes: Record<string, number> = { [sha("a")]: 5, [sha("b")]: 5, [sha("c")]: 5, [sha("d")]: 5, [sha("e")]: 5 };
     const size = (value: string) => sizes[value] ?? 1;
     const many = { versions: 100, bytes: 1000 };
@@ -79,9 +90,11 @@ describe("copies of earlier versions", () => {
     const clock = new ManualClock(Date.UTC(2026, 11, 15));
     const platform = new MemoryPlatform({ clock });
     const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
+    if (!location) throw new Error("Hero.fbx has a review folder.");
     await log(platform, `${location.folder}/changes`, [["a"], ["b"], ["c"]]);
     await platform.writeFile(`${location.folder}/review.json`, "{}");
-    for (const letter of ["a", "b", "c", "f"]) await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
+    for (const letter of ["a", "b", "c", "f"])
+      await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
     await platform.writeFile(`${ROOT}/.arcue/objects/notes.txt`, "kept");
     const limits = { versions: 1, bytes: 1000 };
     expect(await collectObjects(platform, location, limits)).toBe(0);

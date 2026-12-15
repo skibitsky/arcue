@@ -90,7 +90,10 @@ describe("the change log", () => {
     const platform = new MemoryPlatform();
     await appendAll(platform, 2);
     const unknown = JSON.stringify({ ...change(2), cause: { kind: "merge", from: ["v0", "v1"] } });
-    await platform.writeFile(`${FOLDER}/000000.jsonl`, `${(await platform.readText(`${FOLDER}/000000.jsonl`)).trimEnd()}\r\n${unknown}\r\n`);
+    await platform.writeFile(
+      `${FOLDER}/000000.jsonl`,
+      `${(await platform.readText(`${FOLDER}/000000.jsonl`)).trimEnd()}\r\n${unknown}\r\n`,
+    );
     expect((await latestChange(platform, FOLDER)).change?.to).toBe("v1");
     await writeChange(platform, FOLDER, change(3), "append");
     const lines = (await readLogFile(platform, FOLDER, 0)).lines;

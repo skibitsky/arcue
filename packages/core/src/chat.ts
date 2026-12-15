@@ -25,7 +25,6 @@ import {
 import { z } from "zod";
 import { ChatTrace } from "./chat-trace";
 import { Ulids } from "./comment-ids";
-import type { ChatCause } from "./version-history";
 import { dirname, joinPath } from "./paths";
 import type { Clock, Platform } from "./platform";
 import {
@@ -36,6 +35,7 @@ import {
   writeReviewFile,
 } from "./review-store";
 import { Serial } from "./serial";
+import type { ChatCause } from "./version-history";
 
 /** What the chat needs to know about an open asset. */
 export interface ChatAsset {
@@ -773,7 +773,15 @@ export class ChatService {
       if (await thread.steer(sent)) {
         this.#delivered(chat, notes.length > 0);
         if (input.tag !== null) chat.steering.set(input.tag, itemId);
-        this.#add(chat, { kind: "user", id: itemId, text, ...carried, delivery: "steer" });
+        const into = thread.turn;
+        this.#add(chat, {
+          kind: "user",
+          id: itemId,
+          text,
+          ...carried,
+          delivery: "steer",
+          ...(into ? { turn: into } : {}),
+        });
         this.#traceSent(chat, "steer", text, carried.comments.length, input.images.length);
         return "steer";
       }
@@ -1029,12 +1037,15 @@ export class ChatService {
         this.#setState(chat, { retrying: event.message });
         this.#trace.retrying(this.#name(chat), event.message);
         return;
-      case "turn-started":
+      case "turn-started": {
+        const started = chat.inFlight?.itemId;
         chat.inFlight = null;
-        if (event.late !== undefined) this.#arrived(chat, event.late);
+        if (started !== undefined) this.#startedTurn(chat, started, event.turn);
+        if (event.late !== undefined) this.#arrived(chat, event.late, event.turn);
         if (chat.state.status === "idle") this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
         this.#trace.started(chat.assetId, this.#name(chat));
         return;
+      }
       case "turn-ended": {
         this.#settleSteps(chat);
         if (event.outcome === "failed" && event.problem) {
@@ -1065,18 +1076,24 @@ export class ChatService {
    * The agent started the turn for a message after all, once Arcue had stopped waiting and kept it to send again: it
    * shows as sent, and no longer waits.
    */
-  #arrived(chat: Chat, tag: string): void {
+  #arrived(chat: Chat, tag: string, turn: string): void {
     const index = chat.queue.findIndex((entry) => entry.input?.tag === tag && entry.failed !== undefined);
     const [entry] = index >= 0 ? chat.queue.splice(index, 1) : [];
     if (!entry) return;
     const item = chat.state.items.find((candidate) => candidate.id === entry.itemId);
     if (item?.kind === "user") {
       const { failed: _failed, ...sent } = item;
-      this.#add(chat, sent);
+      this.#add(chat, { ...sent, turn });
     }
     if (!chat.queue.some((waiting) => waiting.failed !== undefined)) chat.state = { ...chat.state, paused: false };
     this.#setState(chat, {});
     this.#save(chat);
+  }
+
+  /** Notes on the message that started a turn the agent's id for it, so the chat can go back to before it later. */
+  #startedTurn(chat: Chat, itemId: string, turn: string): void {
+    const item = chat.state.items.find((candidate) => candidate.id === itemId);
+    if (item?.kind === "user" && item.turn !== turn) this.#add(chat, { ...item, turn });
   }
 
   /** Marks the steps the agent never finished as stopped once its turn ended, as when it gave up waiting on a tool. */

@@ -47,7 +47,6 @@ import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { blockedBy, ChatService, type SentRound } from "./chat";
 import { describeModel, describeView } from "./chat-context";
 import { CommentIds } from "./comment-ids";
-import { withCopies } from "./copies-platform";
 import {
   hasExtension,
   isConventionAnimation,
@@ -62,6 +61,7 @@ import {
 } from "./composition-file";
 import type { AssetFiles, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
+import { withCopies } from "./copies-platform";
 import { readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
@@ -123,6 +123,7 @@ import { Serial } from "./serial";
 import type { ServeOptions } from "./serve";
 import { serveEndpoint } from "./serve";
 import { SettingsStore } from "./settings";
+import { type ChatCause, VersionHistory, type VersionSource } from "./version-history";
 import {
   commentWarning,
   findWarning,
@@ -132,7 +133,6 @@ import {
   warningClip,
   warningPrompt,
 } from "./warnings";
-import { type ChatCause, type VersionSource, VersionHistory } from "./version-history";
 import { WindowRegistry } from "./windows";
 
 export interface ArcueCoreOptions {
@@ -262,7 +262,8 @@ export class ArcueCore {
       this.#applySignIns().catch(this.#onError);
       const kept = JSON.stringify(keepLimits(settings));
       if (versions !== "" && kept !== versions) {
-        for (const asset of this.#assets.values()) void this.#track(this.#history.collect(asset.session.location, true));
+        for (const asset of this.#assets.values())
+          void this.#track(this.#history.collect(asset.session.location, true));
       }
       versions = kept;
     });
@@ -666,7 +667,11 @@ export class ArcueCore {
       const copy = await this.#history.objectPath(location, file.sha256);
       if (copy === null) throw gone();
       const path =
-        index === 0 ? asset.path : file.file === COMPOSITION_FILE_NAME ? asset.compositionPath : joinPath(folder, file.file);
+        index === 0
+          ? asset.path
+          : file.file === COMPOSITION_FILE_NAME
+            ? asset.compositionPath
+            : joinPath(folder, file.file);
       copies.set(path, copy);
     }
     const platform = withCopies(this.#platform, copies);
@@ -740,7 +745,8 @@ export class ArcueCore {
     };
     add(files.model.label, files.model.path, files.model.hash);
     if (files.composition) add(COMPOSITION_FILE_NAME, files.composition.file.path, files.composition.file.id);
-    for (const member of files.members.values()) add(member.label, member.path, member.bytes === null ? null : member.hash);
+    for (const member of files.members.values())
+      add(member.label, member.path, member.bytes === null ? null : member.hash);
     for (const texture of files.textures) add(texture.label, texture.path, texture.hash);
     for (const file of [files.model, ...files.members.values()]) {
       const parsed = asset.imported.get(file.path);

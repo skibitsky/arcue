@@ -103,7 +103,8 @@ async function clearTarget(platform: Platform, move: ReviewMove): Promise<void> 
   const log = entries.some((entry) => entry.name === CHANGES_FOLDER);
   if (entries.length > 0) {
     const hasReview = entries.some((entry) => entry.name === "review.json");
-    const onlyReview = hasReview && entries.every((entry) => entry.name === "review.json" || entry.name === CHANGES_FOLDER);
+    const onlyReview =
+      hasReview && entries.every((entry) => entry.name === "review.json" || entry.name === CHANGES_FOLDER);
     const untouched = hasReview && (await untouchedReview(platform, move.to));
     if (!(move.replaceUntouched === true && onlyReview && untouched)) {
       throw new ArcueError(
