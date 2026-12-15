@@ -155,12 +155,13 @@ try {
   check(help.code === 0 && help.stdout.includes("Usage:"), "arcue help", help);
 
   if (expectedApp) {
-    const options = await execute(expectedApp, ["-e", "process.exit(0)"], {
+    const options = await execute(expectedApp, ["-p", "process.versions.node"], {
       ...env,
       ELECTRON_RUN_AS_NODE: "1",
       NODE_OPTIONS: "--require arcue-smoke-missing-module",
     });
     check(options.code === 0, `${expectedApp} as Node, ignoring NODE_OPTIONS,`, options);
+    check(Number(options.stdout.split(".")[0]) >= 24, `${expectedApp} as Node 24 or later`, options);
     const unset = await unsetFuses(expectedApp);
     check(unset.length === 0, `Setting the fuses ${unset.join(", ")} of ${expectedApp}`);
   }
@@ -195,6 +196,7 @@ try {
   const status = await statusOnceReady(env, [striker, beetle]);
   check(status.code === 0 && status.stdout.startsWith("The Arcue app is running (process "), "arcue status", status);
   check(allReady(status, [striker, beetle]), "arcue status lists both models as ready", status);
+  // The data folder had no launch.json, so arcue could start only the app whose Electron it runs on.
   const launch = JSON.parse(await readFile(join(userData, "launch.json"), "utf8")) as { command: string };
   const app = launch.command;
   check(/^arcue(\.exe)?$/i.test(basename(app)), `arcue starts the app it runs on, not ${app},`);

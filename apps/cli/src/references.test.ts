@@ -42,7 +42,7 @@ describe("the agent guide's references", () => {
   it("show only commands the command line accepts", async () => {
     const commands = await commandsInGuide();
 
-    expect(commands.length).toBeGreaterThanOrEqual(1);
+    expect(commands.length).toBeGreaterThanOrEqual(4);
     for (const command of commands) {
       const args = argumentsOf(command);
       if (args.length === 1)
@@ -54,7 +54,7 @@ describe("the agent guide's references", () => {
   it("give examples of round.json and composition.json that Arcue's schemas accept", async () => {
     const example = async (reference: string) => {
       const text = await readFile(join(guide, "references", reference), "utf8");
-      return JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)?.[1] ?? "null") as unknown;
+      return JSON.parse(/```json\r?\n([\s\S]*?)\r?\n```/.exec(text)?.[1] ?? "null") as unknown;
     };
 
     expect(roundDataSchema.safeParse(await example("round-json.md")).error).toBeUndefined();

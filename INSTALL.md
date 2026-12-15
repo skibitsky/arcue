@@ -12,11 +12,6 @@ Arcue is an app for reviewing 3D models and animations with an AI agent. The use
 | Any other agent | [Other agents](#other-agents) |
 | Only the desktop app and its `arcue` command | [Desktop app](#desktop-app) |
 
-## Other agents
-
-1. Install the Arcue desktop app as [Desktop app](#desktop-app) describes, and tell the user to paste each round of comments to you. Each one points you to its review data and screenshots.
-2. Check that `arcue help` runs. `arcue open` shows a model in the app at a clip and frame, and `arcue inspect` summarizes a file, in bash, zsh, Git Bash or PowerShell.
-
 ## MCP server
 
 `arcue mcp` is an MCP server whose tools list the open models, read and send a model's comments with their screenshots, resolve or reopen them, show models, render screenshots and inspect files. It runs on the desktop app's `arcue` command.
@@ -31,6 +26,11 @@ In apps that show MCP Apps, `get_comments` shows the comments as a card with the
 
    When the app can't find `arcue`, give its full path: `/Applications/Arcue.app/Contents/Resources/bin/arcue` on macOS, or `C:\Users\<user>\AppData\Local\Programs\Arcue\bin\arcue.exe` on Windows.
 3. Ask the user to start a new session, so the app loads the server.
+
+## Other agents
+
+1. Install the Arcue desktop app as [Desktop app](#desktop-app) describes, and tell the user to paste each round of comments to you. Each one points you to its review data and screenshots, which [round.json](skills/arcue-app/references/round-json.md) describes.
+2. Check that `arcue help` runs in your shell: bash, zsh, Git Bash or PowerShell. `arcue open` shows a model in the app at a clip and frame, and `arcue inspect` summarizes a file.
 
 ## Desktop app
 

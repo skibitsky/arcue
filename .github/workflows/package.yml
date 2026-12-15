@@ -470,9 +470,7 @@ jobs:
           tar -xzf apps/desktop/out/make/*.tar.gz -C "$RUNNER_TEMP/tarball"
           app=$(echo "$RUNNER_TEMP"/tarball/Arcue-*)
           echo '{"type":"commonjs"}' > "$RUNNER_TEMP/tarball/package.json"
-          out=$("$app/bin/arcue" setup)
-          echo "$out"
-          [[ $out == "Arcue runs on Node "*" at $app/Arcue, so there is nothing to set up." ]]
+          ARCUE_USER_DATA="$RUNNER_TEMP/tarball-data" "$app/bin/arcue" inspect samples/stone-striker.fbx
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

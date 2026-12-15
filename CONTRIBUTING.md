@@ -8,8 +8,8 @@ Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 
 
 ```sh
 pnpm install
-pnpm dev                           # the web host at http://localhost:5173
-pnpm --filter @arcue/desktop dev   # the desktop app
+pnpm dev                              # the web host at http://localhost:5173
+pnpm --filter @arcue/desktop dev      # the desktop app
 pnpm --filter @arcue/cli build:local  # the command line with its pages, in apps/cli/dist-local
 node apps/cli/dist-local/arcue.js serve --detach  # Arcue on this computer's files at http://localhost:4530, or the port it ran on last; arcue.js stop stops it
 pnpm typecheck

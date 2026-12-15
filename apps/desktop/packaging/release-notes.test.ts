@@ -47,6 +47,13 @@ describe("releaseNotes", () => {
     );
   });
 
+  it("leaves a blank line before Verify a download, after the first-launch steps or without them", () => {
+    expect(releaseNotes(input)).toContain("choose More info > Run anyway.\n\n## Verify a download");
+    expect(releaseNotes({ ...input, macNotarized: true, windowsSigned: true })).toContain(
+      "INSTALL.md shows how to link it.\n\n## Verify a download",
+    );
+  });
+
   it("says how to open what is not signed, and nothing for what is", () => {
     const unsigned = releaseNotes(input);
     expect(unsigned).toContain("The first time you open it:");
