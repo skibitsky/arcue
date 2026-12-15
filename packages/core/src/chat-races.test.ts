@@ -32,10 +32,14 @@ describe("chat races", () => {
     await expect(test.send("Go", { itemId: "arcue:user:go" })).resolves.toEqual({ delivered: "turn" });
     await test.settle();
     const later = await restartChat(test);
-    expect(storedChat(test.sql(), test.chatId)?.head.queue).toMatchObject([{ itemId: "arcue:user:go" }]);
+    expect(storedChat(test.sql(), test.chatId)?.head.queue).toMatchObject([
+      { itemId: "arcue:user:go", line: "Hero.fbx" },
+    ]);
     expect((await later.state()).items).toMatchObject([
+      { kind: "model", id: "arcue:user:go:model", name: "Hero.fbx" },
       { kind: "user", id: "arcue:user:go", failed: "Arcue closed while it sent this message to ChatGPT." },
     ]);
+    expect((await later.state()).model).toMatchObject({ name: "Hero.fbx" });
   });
 
   it("shows a message once when Codex never took it into the turn it steered, and the next turn carries it", async () => {
@@ -277,10 +281,11 @@ describe("the queue", () => {
     opened.resolve();
     const state = await test.untilIdle();
     expect(state.items).toMatchObject([
+      { kind: "model" },
       { id: "arcue:user:only-comments", comments: [], failed: "Write a message or add comments to send." },
     ]);
     const otherState = await test.untilIdle(other);
-    expect(otherState.items[0]).toMatchObject({ text: "Fix the thumb", round: 1 });
+    expect(otherState.items[1]).toMatchObject({ text: "Fix the thumb", round: 1 });
     const started = test
       .fake()
       .keptCalls("turn/start")

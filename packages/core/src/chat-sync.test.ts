@@ -54,6 +54,7 @@ describe("chat and agent stay in sync", () => {
     const later = await restartChat(test);
     expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toHaveLength(0);
     expect((await later.state()).items).toMatchObject([
+      { kind: "model", name: "Hero.fbx" },
       { kind: "user", text: "Make the horns shorter", failed: expect.any(String) },
     ]);
   });
@@ -64,7 +65,7 @@ describe("chat and agent stay in sync", () => {
     await test.settle();
     await test.window.client.execute("chat.stop", { chatId: test.chatId });
     const first = await test.untilIdle();
-    expect(shown(first.items)).toEqual(["user:One", "turn", "notice:Stopped."]);
+    expect(shown(first.items)).toEqual(["model", "user:One", "turn", "notice:Stopped."]);
 
     const later = await restartChat(test);
     await later.state();
@@ -72,7 +73,15 @@ describe("chat and agent stay in sync", () => {
     await test.settle();
     await later.window.client.execute("chat.stop", { chatId: test.chatId });
     const after = await later.untilIdle();
-    expect(shown(after.items)).toEqual(["user:One", "turn", "notice:Stopped.", "user:Two", "turn", "notice:Stopped."]);
+    expect(shown(after.items)).toEqual([
+      "model",
+      "user:One",
+      "turn",
+      "notice:Stopped.",
+      "user:Two",
+      "turn",
+      "notice:Stopped.",
+    ]);
     expect(new Set(after.items.map((item) => item.id)).size).toBe(after.items.length);
   });
 
@@ -146,8 +155,8 @@ describe("chat and agent stay in sync", () => {
       turn: { id: "turn-late", status: "completed", items: [], error: null, durationMs: 1 },
     });
     const state = await test.untilIdle();
-    expect(shown(state.items)).toEqual(["user:Fix the thumb", "agent", "turn"]);
-    expect.soft(state.items[0]).not.toHaveProperty("failed");
+    expect(shown(state.items)).toEqual(["model", "user:Fix the thumb", "agent", "turn"]);
+    expect.soft(state.items[1]).not.toHaveProperty("failed");
     const failed = state.items.find((item) => item.kind === "user" && item.failed !== undefined);
     if (failed) await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: failed.id });
     await test.untilIdle();

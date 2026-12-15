@@ -14,6 +14,7 @@ import {
 import { ArcueDatabase, MIGRATIONS } from "./database";
 import { openTestDatabase } from "./test-database";
 import { fakeAsset, HERO, heroSpec, openAsset, pinComment, startSecondCore } from "./test-support";
+import { TURN_GRACE_MS } from "./version-history";
 
 function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
   return test.window.client.query("chat.list", options);
@@ -42,7 +43,7 @@ describe("chats by id", () => {
         provider: "codex",
         status: "idle",
         unread: true,
-        models: [{ name: "Hero.fbx", path: HERO }],
+        models: [{ asset: await test.core.assetKey(test.assetId), name: "Hero.fbx", path: HERO }],
         updatedAt: expect.any(Number),
       },
     ]);
@@ -202,7 +203,7 @@ describe("chats by id", () => {
     expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
   });
 
-  it("tells the agent about each model with the first message on it, and again once the model changed", async () => {
+  it("tells the agent about each model with the first message on it, and what changed in a new version", async () => {
     const rockSpec = { ...heroSpec, meshes: [{ name: "Rock", grid: 2 }] };
     const test = await setupChat({ files: { "/work/game/Assets/Art/Rock.fbx": fakeAsset(rockSpec) } });
     const { assetId: rock } = await test.window.client.execute("asset.open", {
@@ -217,20 +218,28 @@ describe("chats by id", () => {
       await test.send(text, { assetId });
       await test.untilIdle();
     }
+    test.clock.advance(TURN_GRACE_MS);
     await test.platform.writeFile(
       HERO,
-      fakeAsset({ ...heroSpec, meshes: [...heroSpec.meshes, { name: "Horn", grid: 1 }] }),
+      fakeAsset({ ...heroSpec, meshes: [...heroSpec.meshes, { name: "Horn", grid: 2 }] }),
     );
     await test.window.client.execute("asset.reload", { assetId: test.assetId });
     await test.settle();
     await test.send("After the export");
     await test.untilIdle();
-    const described = test
+    const contexts = test
       .fake()
       .keptCalls("turn/start")
-      .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "")
-      .map((context) => /"(\w+\.fbx)", as its file describes it:\nThe model has (\d) mesh/.exec(context)?.slice(1));
-    expect(described).toEqual([["Hero.fbx", "1"], ["Rock.fbx", "1"], undefined, ["Hero.fbx", "2"]]);
+      .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "");
+    const described = contexts.map((context) =>
+      /"(\w+\.fbx)", as its file describes it:\nThe model has (\d) mesh/.exec(context)?.slice(1),
+    );
+    expect(described).toEqual([["Hero.fbx", "1"], ["Rock.fbx", "1"], undefined, undefined]);
+    expect(contexts[3]).toMatch(
+      /\n"Hero.fbx" changed since version [0-9a-f]{7}, which you last heard of:\nMeshes: 2 \(was 1\); added "Horn"\.\nTriangles: 10 \(was 8\)\.\nIt was changed outside Arcue, as by an export\.\n/,
+    );
+    const lines = (await test.state()).items.filter((item) => item.kind === "model");
+    expect(lines.map((line) => (line.kind === "model" ? line.name : ""))).toEqual(["Hero.fbx", "Rock.fbx", "Hero.fbx"]);
   });
 });
 
@@ -249,9 +258,11 @@ describe("a chat on models in two folders", () => {
     await test.untilIdle();
     const fake = test.fake();
     expect(fake.keptCalls("thread/start").map((call) => (call.params as { cwd?: string }).cwd)).toEqual(["/work/game"]);
-    expect(fake.calls("thread/resume").map((call) => call.params)).toEqual([
-      expect.objectContaining({ threadId: "thread-1", cwd: "/work/props" }),
-      expect.objectContaining({ threadId: "thread-1", cwd: "/work/game" }),
+    expect(fake.calls("thread/resume")).toEqual([]);
+    expect(fake.turns.map(({ threadId, cwd, sandbox }) => ({ threadId, cwd, sandbox }))).toEqual([
+      { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
+      { threadId: "thread-1", cwd: "/work/props", sandbox: expect.objectContaining({ writableRoots: ["/work/game"] }) },
+      { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: ["/work/props"] }) },
     ]);
     const shown = await test.state();
     expect(userTexts(shown.items)).toEqual(["On the hero", "On the rock", "On the hero again"]);
@@ -308,17 +319,20 @@ describe("a model's key handed over", () => {
         },
       ].sort((a, b) => a.chat_id.localeCompare(b.chat_id)),
     );
-    const striker = { name: "Striker.fbx", path: STRIKER };
+    const striker = { asset: original, name: "Striker.fbx", path: STRIKER };
     expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
       [both, [striker]],
       [test.chatId, [striker]],
     ]);
+    expect((await test.state(both)).model).toEqual(striker);
+    expect((await test.state()).model).toEqual(striker);
     expect((await list(test, { search: "Striker" })).chats.map((chat) => chat.id)).toEqual([both, test.chatId]);
 
     test.clock.advance(1_000);
     await test.send("After the relink", { assetId: fresh });
     await test.untilIdle();
     expect(linked().filter((row) => row.asset_id === replaced)).toEqual([]);
+    expect((await test.state()).items.filter((item) => item.kind === "model")).toHaveLength(1);
     expect(test.errors).toEqual([]);
   });
 });

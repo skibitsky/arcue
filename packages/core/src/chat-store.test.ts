@@ -30,6 +30,7 @@ function change(more: Partial<ChatWrite> = {}): ChatWrite {
     read: null,
     blocks: [],
     models: [],
+    briefed: [],
     create: null,
     listed: true,
     ...more,
@@ -134,9 +135,9 @@ describe("the chat list", () => {
     const [chat] = store.list({}, 0).chats;
     expect(chat?.models).toHaveLength(20);
     expect(chat?.models.slice(0, 3)).toEqual([
-      { name: "Model3.fbx", path: "/work/game/Model3.fbx" },
-      { name: "Model24.fbx", path: "/work/game/Model24.fbx" },
-      { name: "Model23.fbx", path: "/work/game/Model23.fbx" },
+      { asset: "asset_3", name: "Model3.fbx", path: "/work/game/Model3.fbx" },
+      { asset: "asset_again", name: "Model24.fbx", path: "/work/game/Model24.fbx" },
+      { asset: "asset_23", name: "Model23.fbx", path: "/work/game/Model23.fbx" },
     ]);
   });
 });

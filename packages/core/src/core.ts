@@ -7,6 +7,7 @@ import type {
   AssetVersion,
   AssetWarning,
   Author,
+  Change,
   CommandArgs,
   CommandName,
   CommandOutput,
@@ -45,8 +46,9 @@ import {
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { AssetKeys } from "./asset-keys";
+import { changesFolder, changesNewestFirst } from "./change-log";
 import { blockedBy, type ChatAsset, ChatService, type SentRound } from "./chat";
-import { describeModel, describeView } from "./chat-context";
+import { describeHistory, describeScreen, names, sceneFacts } from "./chat-context";
 import { ChatStore } from "./chat-store";
 import { CommentIds, Ulids } from "./comment-ids";
 import {
@@ -171,6 +173,8 @@ const UI_TRACE_PREFIX = "ui-trace ";
 /** A window's answer this slow goes to the log. */
 const SLOW_WINDOW_MS = 1000;
 const VIEW_RELEASE_ASSET = "view.releaseAsset";
+/** How many changes back a chat looks for the version its agent last heard of, to say what made the changes since. */
+const HISTORY_CHANGES = 20;
 
 /** Where an asset shows: a window and its view, or with a null window the view whose page the core holds it for. */
 interface Place {
@@ -337,6 +341,11 @@ export class ArcueCore {
       options.platform,
       () => this.#database,
       (error) => this.#onError(error),
+      {
+        by: () => this.#chatStore?.core ?? null,
+        moved: (key, path) => this.#chats.modelMoved(key, path),
+        handedOver: (from, to, chats) => this.#chats.keyHandedOver(from, to, chats),
+      },
     );
     this.#history = new VersionHistory(options.platform, {
       limits: () => keepLimits(this.#settings.current),
@@ -372,6 +381,14 @@ export class ArcueCore {
         }
         return null;
       },
+      openModels: () => {
+        const models = new Map<string, { name: string; path: string }>();
+        for (const asset of this.#assets.values()) {
+          if (!asset.ending) models.set(asset.path, { name: asset.name, path: asset.path });
+        }
+        return [...models.values()];
+      },
+      modelMoved: (model) => this.registry.emit("chat.model", { model }),
       sendRound: (assetId) => {
         const asset = this.#asset(assetId);
         return this.#inCompositionLine(asset, async () => {
@@ -493,6 +510,7 @@ export class ArcueCore {
   /** What a chat needs to know about an open asset, read as the chat asks for it. */
   #chatAsset(asset: OpenAsset): ChatAsset {
     const clock = this.#platform.clock;
+    const platform = this.#platform;
     return {
       id: asset.id,
       path: asset.path,
@@ -508,11 +526,36 @@ export class ArcueCore {
         asset.session.review.comments.find((comment) => comment.id === commentId)?.text ?? null,
       startTurn: (cause, startedAt) => asset.startTurn(cause, startedAt),
       endTurn: (message) => asset.endTurn(message, clock.now()),
-      get summary() {
-        return asset.scene ? describeModel(asset.scene) : null;
+      get version() {
+        return asset.version;
       },
-      get view() {
-        return describeView(asset.scene, asset.viewState);
+      get facts() {
+        if (asset.scene === null || asset.version === null) return null;
+        const folder = dirname(asset.path);
+        const files = [...asset.loadedFiles]
+          .filter((path) => path !== asset.path)
+          .map((path) => relativePath(folder, path) ?? path)
+          .sort();
+        const openComments = asset.session.review.comments.filter((comment) => comment.status === "sent").length;
+        return { ...sceneFacts(asset.scene), files: names(files), openComments };
+      },
+      look: null,
+      get screen() {
+        return describeScreen(asset, asset.scene, asset.viewState);
+      },
+      changesSince: async (version, chatId) => {
+        const since: Change[] = [];
+        try {
+          for await (const change of changesNewestFirst(platform, changesFolder(asset.session.location))) {
+            if (change.to === version) return describeHistory(since.reverse(), chatId);
+            since.push(change);
+            if (change.from === version) return describeHistory(since.reverse(), chatId);
+            if (since.length >= HISTORY_CHANGES) return null;
+          }
+        } catch (error) {
+          this.#log(`Arcue couldn't read the changes of ${asset.name}: ${String(error)}`);
+        }
+        return null;
       },
     };
   }
@@ -1235,11 +1278,17 @@ export class ArcueCore {
     const earlier = await this.#earlierReview(location, path, stat.size);
     const loaded = await loadReview(this.#platform, location);
     const id = `a${this.#nextAssetNumber++}`;
+    let shownKey = loaded.review.asset.key;
     const session = new ReviewSession(
       this.#platform,
       location,
       loaded,
-      (review) => this.registry.emit("review.changed", { assetId: id, review }),
+      (review) => {
+        this.registry.emit("review.changed", { assetId: id, review });
+        if (review.asset.key === shownKey || !asset.opened || this.#assets.get(id) !== asset) return;
+        shownKey = review.asset.key;
+        this.registry.emit("asset.updated", { asset: asset.summary });
+      },
       { adopted: (review, before) => this.#reanchorAdopted(asset, review, before) },
     );
     const asset = new OpenAsset(id, path, location, session);

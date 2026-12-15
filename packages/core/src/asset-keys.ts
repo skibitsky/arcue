@@ -1,5 +1,6 @@
 import type { ReviewFile } from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
+import { touchChatsOf } from "./chat-store";
 import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
 import type { Database, Platform } from "./platform";
@@ -24,6 +25,16 @@ interface Outcome {
 /** How many times a key's row is checked again when another core moved it between the check and the write. */
 const ATTEMPTS = 3;
 
+/** Hears when the record of a model with a key changes in a way the chats that name it show. */
+export interface KeyChanges {
+  /** The core the changes are marked with, as `ChatStore.core`; null before it has one. */
+  by(): string | null;
+  /** The model with the key is at `path` now, as after a rename or a move. */
+  moved(key: string, path: string): void;
+  /** The chats of a key a move replaced, by id, name the key that took its place now. */
+  handedOver(from: string, to: string, chats: readonly string[]): void;
+}
+
 /**
  * Gives models permanent keys, "asset_" and a lowercase ULID, which their review.json keeps, and keeps the `asset`
  * table's record of where each model with a key was last seen. Rows are written only while the database takes writes;
@@ -38,12 +49,19 @@ export class AssetKeys {
   readonly #platform: Platform;
   readonly #database: () => ArcueDatabase | null;
   readonly #onError: (error: unknown) => void;
+  readonly #changes: KeyChanges | null;
   readonly #keys = new Ulids("asset_");
 
-  constructor(platform: Platform, database: () => ArcueDatabase | null, onError: (error: unknown) => void) {
+  constructor(
+    platform: Platform,
+    database: () => ArcueDatabase | null,
+    onError: (error: unknown) => void,
+    changes: KeyChanges | null = null,
+  ) {
     this.#platform = platform;
     this.#database = database;
     this.#onError = onError;
+    this.#changes = changes;
   }
 
   /** The model's key. A model without one gets it now, saved in its review.json. */
@@ -175,16 +193,18 @@ export class AssetKeys {
   /**
    * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`, hands
    * `replaced`, the key of a review a move replaced at `to`, over to it unless that key's row names another place, and
-   * drops the other rows at `to`, since the review there holds this key now. False when another core moved or added
-   * the key's row meanwhile. A write that fails is reported and counts as done, so it never holds up a review.
+   * drops the other rows at `to`, since the review there holds this key now. The chats that name the key hear of a new
+   * path, and of a key handed over to it. False when another core moved or added the key's row meanwhile. A write that
+   * fails is reported and counts as done, so it never holds up a review.
    */
   #move(key: string, from: Spot | undefined, to: Spot, replaced?: string): boolean {
     const database = this.#writable();
     if (database === null) return true;
+    let done: { moved: boolean; handedOver: boolean; chats: string[] } | null;
     try {
-      return database.transaction((db) => {
+      done = database.transaction((db) => {
         const now = seenAt(db, key);
-        if (now === undefined ? from !== undefined : from === undefined || !sameSpot(now, from)) return false;
+        if (now === undefined ? from !== undefined : from === undefined || !sameSpot(now, from)) return null;
         const seenAtTime = this.#platform.clock.now();
         if (now === undefined) {
           db.run("INSERT INTO asset (id, path, root, seen_at) VALUES (?, ?, ?, ?)", [
@@ -196,17 +216,31 @@ export class AssetKeys {
         } else {
           db.run("UPDATE asset SET path = ?, root = ?, seen_at = ? WHERE id = ?", [to.path, to.root, seenAtTime, key]);
         }
-        if (replaced !== undefined) {
+        let handedOver = false;
+        if (replaced !== undefined && replaced !== key) {
           const place = seenAt(db, replaced);
-          if (place === undefined || sameSpot(place, to)) handOverKey(db, replaced, key);
+          if (place === undefined || sameSpot(place, to)) {
+            handOverKey(db, replaced, key);
+            handedOver = true;
+          }
         }
         db.run("DELETE FROM asset WHERE path = ? AND root IS ? AND id != ?", [to.path, to.root, key]);
-        return true;
+        const moved = now !== undefined && now.path !== to.path;
+        const chats = moved || handedOver ? touchChatsOf(db, key, this.#changes?.by() ?? null) : [];
+        return { moved, handedOver, chats };
       });
     } catch (error) {
       this.#failed(database, error);
       return true;
     }
+    if (done === null) return false;
+    try {
+      if (done.moved) this.#changes?.moved(key, to.path);
+      if (done.handedOver && replaced !== undefined) this.#changes?.handedOver(replaced, key, done.chats);
+    } catch (error) {
+      this.#onError(error);
+    }
+    return true;
   }
 
   /** Reports a write that failed, unless the database refused it because a newer build changed it, which it logged. */
