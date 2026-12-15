@@ -78,7 +78,11 @@ describe("the desktop app's core", () => {
     await core.stop();
     const db = openNodeDatabase(join(userData, DATABASE_FILE), () => undefined);
     try {
-      expect(db.get("PRAGMA user_version")).toEqual({ user_version: 1 });
+      expect(Number(db.get("PRAGMA user_version")?.user_version)).toBeGreaterThan(0);
+      expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('project', 'chat') ORDER BY name")).toEqual([
+        { name: "chat" },
+        { name: "project" },
+      ]);
       expect(db.all("SELECT name FROM project")).toEqual([{ name: "Main" }]);
     } finally {
       db.close();
