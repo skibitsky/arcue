@@ -142,7 +142,7 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("agent"), id: itemIdSchema, text: z.string() }),
   /**
    * The chat moved on to a model, by its permanent key and its file name then: the messages after it are about it. A
-   * chat starts with one.
+   * chat starts with one. The line shows just before the message that brought it, with that message's id and ":model".
    */
   z.object({ kind: z.literal("model"), id: itemIdSchema, asset: z.string().min(1), name: z.string() }),
   z.object({
