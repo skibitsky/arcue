@@ -277,7 +277,7 @@ function AssetView({
     let spaceUsed = false;
     const shown = () => rootRef.current !== null && rootRef.current.closest("[hidden]") === null;
     const onCopyKey = (event: KeyboardEvent) => {
-      if (shown() && handleCopyKey(event, session)) {
+      if (shown() && !agentChat && handleCopyKey(event, session)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -303,7 +303,7 @@ function AssetView({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [active, session, historyKeys]);
+  }, [active, session, historyKeys, agentChat]);
 
   return (
     <main

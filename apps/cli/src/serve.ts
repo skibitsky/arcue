@@ -95,6 +95,8 @@ export interface ServeOptions {
   build?: string;
   /** Whether the core runs inside a program that goes on after it stops, such as `arcue mcp`, for `serve.json`. */
   hosted?: boolean;
+  /** Whether the core runs agent chats, which give the agents this command's `arcue mcp` as their tools. */
+  agents?: boolean;
 }
 
 /** Why Arcue in the browser stops by itself, because `arcue stop` asked it to, or because it was closed first. */
@@ -213,12 +215,12 @@ export async function startServer(options: ServeOptions): Promise<ArcueServer> {
       appDataDir: fromNativePath(userData),
       startImportWorker: () => startNodeImportWorker(options.importWorkerEntry, options.onError),
       lockTimeoutMs: options.lockTimeoutMs,
-      ...(process.env.ARCUE_AGENTS === "1"
+      ...(options.agents
         ? {
             agents: new NodeAgentHost({
               clientVersion: options.build ?? "dev",
               dataFolder: userData,
-              tools: serveTools(userData),
+              tools: serveTools(userData, process),
             }),
           }
         : {}),
@@ -608,15 +610,21 @@ function webSocketStream(socket: WebSocket): ByteStream {
   };
 }
 
-/** Arcue's tools for the chats of a serve core that runs agents: this command's `arcue mcp`, kept to the serve core. */
-function serveTools(userData: string): NodeAgentHostOptions["tools"] {
-  const script = process.argv[1];
+/**
+ * Arcue's tools for the chats of a serve core that runs agents: this command's `arcue mcp`, kept to the serve core. Run
+ * by the installed app's Electron, the command needs `ELECTRON_RUN_AS_NODE`, which the agent's program doesn't pass on.
+ */
+export function serveTools(
+  userData: string,
+  program: { argv: readonly string[]; execPath: string; versions: Readonly<Record<string, string | undefined>> },
+): NodeAgentHostOptions["tools"] {
+  const script = program.argv[1];
   if (!script) return null;
   return {
     name: "arcue",
-    command: process.execPath,
+    command: program.execPath,
     args: [script, "mcp", "--core", "serve"],
-    env: { ARCUE_USER_DATA: userData },
+    env: { ...(program.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}), ARCUE_USER_DATA: userData },
     hidden: ["send_round"],
     titles: ARCUE_TOOL_TITLES,
   };

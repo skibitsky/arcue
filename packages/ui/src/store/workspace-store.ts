@@ -119,6 +119,15 @@ type ViewHandlers = {
 
 const TOAST_MS = 3200;
 const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, rows: 2, quad: 4 };
+/** Windows this narrow show the chat over the model rather than beside it, as `workspace.css` lays them out. */
+const NARROW_WINDOW = "(max-width: 760px)";
+
+/** Whether the window is too narrow to show the chat beside the model, so it starts hidden. */
+function narrowWindow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(NARROW_WINDOW).matches
+    : false;
+}
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
@@ -179,7 +188,7 @@ export class WorkspaceStore {
       connection: options.client.connectionState,
       settings: null,
       dropPrompt: null,
-      chatOpen: true,
+      chatOpen: !narrowWindow(),
       settingsPage: null,
     });
     this.agents = new AgentsStore(options.client, options.openUrl ?? browserOpen);

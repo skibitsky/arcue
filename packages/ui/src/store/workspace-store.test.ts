@@ -552,6 +552,64 @@ describe("view state and settings", () => {
     expect(reopened.viewState()).not.toHaveProperty("rename");
   });
 
+  it("keeps a message typed to the agent about a model that failed to load with the tab's view, and puts it back", async () => {
+    const { client, store, timers } = setup();
+    const { assetId } = await client.execute("asset.open", { path: "/project/Broken.fbx" });
+    const session = store.session(assetId) ?? fail();
+    session.attachViewport(new TestViewport());
+    await flush(10);
+    expect(session.state.get().summary.status).toBe("failed");
+    session.setChatDraft("Why does it fail");
+    timers.advance(400);
+    await flush();
+    const report = client.calls.filter((call) => call.name === "view.reportState").at(-1);
+    expect(report?.input).toMatchObject({ state: { chat: "Why does it fail", unseen: true } });
+
+    const released = store.releaseAsset(assetId);
+    await client.execute("view.reportState", { assetId, state: released ?? fail() });
+    store.showAsset({ assetId });
+    const reopened = store.session(assetId) ?? fail();
+    await flush();
+    expect(reopened.state.get().chatDraft).toBe("Why does it fail");
+    expect(reopened.viewState()).toMatchObject({ chat: "Why does it fail", unseen: true });
+  });
+
+  it("starts a model from its own view when the tab never showed it, keeping what was typed", async () => {
+    const { client, store, session } = await openStone();
+    const { assetId } = session;
+    const released = store.releaseAsset(assetId) ?? fail();
+    const camera = { ...released.camera, position: [40, 40, 40] satisfies [number, number, number] };
+    await client.execute("view.reportState", {
+      assetId,
+      state: { ...released, camera, unseen: true, note: "Too slow" },
+    });
+    store.showAsset({ assetId });
+    const reopened = store.session(assetId) ?? fail();
+    const viewport = new TestViewport();
+    reopened.attachViewport(viewport);
+    await flush();
+    expect(reopened.state.get().note).toBe("Too slow");
+    expect(viewport.camera.position).not.toEqual([40, 40, 40]);
+    expect(reopened.viewState()).not.toHaveProperty("unseen");
+  });
+
+  it("keeps answers started for the agent's questions with the tab's view, but not secret ones", async () => {
+    const { client, store, session } = await openStone();
+    session.setAnswer("r1", "side", "Left");
+    session.setAnswer("r1", "token", "hunter2", true);
+    expect(session.viewState()?.answers).toEqual({ r1: { side: "Left" } });
+
+    const released = store.releaseAsset(session.assetId);
+    await client.execute("view.reportState", { assetId: session.assetId, state: released ?? fail() });
+    store.showAsset({ assetId: session.assetId });
+    const reopened = store.session(session.assetId) ?? fail();
+    reopened.attachViewport(new TestViewport());
+    await flush();
+    expect(reopened.state.get().answers).toEqual({ r1: { side: "Left" } });
+    reopened.forgetAnswers("r1");
+    expect(reopened.viewState()).not.toHaveProperty("answers");
+  });
+
   it("keeps the ghosts' settings with the tab's view, and leaves them out while they are the defaults", async () => {
     const { client, store, session } = await openStone();
     expect(session.viewState()).not.toHaveProperty("ghosts");
@@ -689,6 +747,18 @@ describe("reconnecting", () => {
     expect(store.session(assetId)?.state.get().summary).toMatchObject({ path: "", name: "", status: "loading" });
     await flush();
     expect(store.session(assetId)?.state.get().summary.name).toBe("StoneResonator.fbx");
+  });
+});
+
+describe("the agent chat", () => {
+  it("starts hidden in a window too narrow to show it beside the model", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 760px)", media: query }));
+    try {
+      expect(setup().store.state.get().chatOpen).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(setup().store.state.get().chatOpen).toBe(true);
   });
 });
 
