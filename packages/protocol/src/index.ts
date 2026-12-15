@@ -301,6 +301,7 @@ export {
   ghostSettingsSchema,
   ghostViewSchema,
   isPaneSplit,
+  MAX_CHAT_DRAFTS,
   MAX_GHOST_POSES,
   MAX_GHOST_STEP,
   MAX_GHOSTS,

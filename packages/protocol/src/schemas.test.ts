@@ -29,7 +29,16 @@ import type { ReviewFile } from "./review";
 import { REVIEW_FORMAT, reviewFileSchema, reviewFormat } from "./review";
 import { roundDataSchema } from "./round";
 import { settingsSchema } from "./settings";
-import { DEFAULT_GHOSTS, MAX_GHOSTS, type PaneSplit, type PaneTree, paneLeaves, viewStateSchema } from "./view-state";
+import {
+  DEFAULT_GHOSTS,
+  MAX_CHAT_DRAFTS,
+  MAX_GHOSTS,
+  type PaneSplit,
+  type PaneTree,
+  paneLeaves,
+  viewStateSchema,
+  windowTabsSchema,
+} from "./view-state";
 
 const specRoundExample = {
   round: 4,
@@ -465,6 +474,28 @@ describe("authorSchema", () => {
   it("is an optional setting", () => {
     expect(settingsSchema.parse({ coordinates: "y-up" })).toEqual({ coordinates: "y-up" });
     expect(settingsSchema.parse({ coordinates: "y-up", authorName: "Ana" }).authorName).toBe("Ana");
+  });
+});
+
+describe("windowTabsSchema", () => {
+  const chat = "chat_01m4gp93004tff59tdwh9edd1r";
+
+  it("keeps the window's chat and the unsent text of its chats", () => {
+    const tabs = { tabs: [], active: null, chat, drafts: { [chat]: "Make it wider" } };
+    expect(windowTabsSchema.parse(tabs)).toEqual(tabs);
+    expect(windowTabsSchema.parse({ tabs: [], active: null })).toEqual({ tabs: [], active: null });
+  });
+
+  it("drops drafts that do not parse but keeps the tabs", () => {
+    const tab = { path: "/models/hero.fbx", view: null };
+    for (const drafts of [{ "not-a-chat": "Hi" }, { [chat]: "" }, { [chat]: 4 }]) {
+      const parsed = windowTabsSchema.parse({ tabs: [tab], active: 0, chat, drafts });
+      expect(parsed).toEqual({ tabs: [tab], active: 0, chat });
+    }
+    const many = Object.fromEntries(
+      Array.from({ length: MAX_CHAT_DRAFTS + 1 }, (_, index) => [`chat_${String(index).padStart(26, "0")}`, "Hi"]),
+    );
+    expect(windowTabsSchema.parse({ tabs: [], active: null, drafts: many }).drafts).toBeUndefined();
   });
 });
 

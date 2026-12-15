@@ -163,8 +163,6 @@ export const viewStateSchema = z.object({
   box: savedBoxSchema.optional(),
   /** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
   note: z.string().max(100_000).optional(),
-  /** Text typed in the tab's chat with an agent, not sent yet. */
-  chat: z.string().max(100_000).optional(),
   /** Text typed in the tab's field for the model's new file name, without its extension, while the field is open. */
   rename: z.string().max(1_000).optional().catch(undefined),
   /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
@@ -183,12 +181,24 @@ export const savedTabSchema = z.object({
   view: viewStateSchema.nullable(),
 });
 
-/** A window's asset tabs, in order, the index of the active one, and the agent chat it shows. */
+/** The most chats whose unsent text a window keeps. */
+export const MAX_CHAT_DRAFTS = 50;
+
+/**
+ * A window's asset tabs, in order, the index of the active one, the agent chat it shows, and the text typed in its
+ * chats that is not sent yet.
+ */
 export const windowTabsSchema = z.object({
   tabs: z.array(savedTabSchema).max(500),
   active: z.int().min(0).nullable(),
   /** The chat beside the tabs; null or left out for a new chat. */
   chat: chatIdSchema.nullable().optional(),
+  /** Text typed in a chat's box and not sent yet, by chat. Drafts that do not parse are dropped. */
+  drafts: z
+    .record(chatIdSchema, z.string().min(1).max(100_000))
+    .refine((drafts) => Object.keys(drafts).length <= MAX_CHAT_DRAFTS)
+    .optional()
+    .catch(undefined),
 });
 
 export type DisplayMode = z.output<typeof displayModeSchema>;
