@@ -146,7 +146,32 @@ export function devChats(now: number, count = 320): FakeChatSeed[] {
   }
   const first = chats[0];
   if (first && RESONATOR && BOULDER_BUG) chats[0] = { ...first, ...stoneForTheBug(first.id, first.updatedAt) };
+  const sixth = chats[5];
+  if (sixth) chats[5] = { ...sixth, ...withoutModel() };
   return chats;
+}
+
+/** A dev chat started on a tab without a model, so it is about none. */
+function withoutModel(): Omit<FakeChatSeed, "id" | "updatedAt"> {
+  return {
+    title: "Triangle budget for mobile",
+    preview: "How many triangles should a character have on mobile?",
+    models: [],
+    items: [
+      {
+        kind: "user",
+        id: "u-none",
+        text: "How many triangles should a character have on mobile?",
+        comments: [],
+        delivery: "turn",
+      },
+      {
+        kind: "agent",
+        id: "a-none",
+        text: "Between 3,000 and 10,000 for a main character, and under 2,000 for ones that appear in crowds. Open a model and I can tell you where its triangles go.",
+      },
+    ],
+  };
 }
 
 /**
