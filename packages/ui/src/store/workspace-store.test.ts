@@ -1002,6 +1002,52 @@ describe("the window's chat", () => {
     expect(windowTabsSchema.parse({ tabs: [], active: null, ...store.savedChat() }).answers).toEqual(saved);
   });
 
+  it("goes back to the new chat with its unsent text on New chat, also after a restart, until it has a message", async () => {
+    const { store, client, session } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    const fresh = store.state.get().chat.id;
+    store.setDraft(fresh, "Half a thought");
+    store.openChat(chatSeed(1).id);
+    expect(store.savedChat()).toMatchObject({ chat: chatSeed(1).id, newChat: fresh });
+    store.newChat();
+    expect(store.state.get().chat).toEqual({ id: fresh, list: false });
+    expect(store.draft(fresh)).toBe("Half a thought");
+    expect(store.savedChat()).not.toHaveProperty("newChat");
+    store.openChat(chatSeed(1).id);
+    const saved = store.savedChat();
+
+    const restored = setup({ agents: [CODEX], chats: [chatSeed(1)] });
+    restored.store.restoreChat(saved);
+    await flush();
+    restored.store.newChat();
+    expect(restored.store.state.get().chat.id).toBe(fresh);
+    expect(restored.store.draft(fresh)).toBe("Half a thought");
+    await restored.store.currentChat().load();
+    expect(calls(restored.client, "chat.get")).toEqual([]);
+
+    store.newChat();
+    expect(await store.currentChat().send(session.assetId, "Half a thought")).toBe(true);
+    await flush();
+    store.openChat(chatSeed(1).id);
+    expect(store.savedChat()).not.toHaveProperty("newChat");
+    store.newChat();
+    expect(store.state.get().chat.id).not.toBe(fresh);
+    expect(calls(client, "chat.send")).toHaveLength(1);
+  });
+
+  it("moves the text of a chat another window deleted before the text of the new chat it goes back to", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    const fresh = store.state.get().chat.id;
+    store.setDraft(fresh, "Typed first");
+    store.openChat(chatSeed(1).id);
+    store.setDraft(chatSeed(1).id, "Keep this");
+    await client.execute("chat.delete", { chatId: chatSeed(1).id });
+    await flush();
+    expect(store.state.get().chat.id).toBe(fresh);
+    expect(store.draft(fresh)).toBe("Keep this\n\nTyped first");
+  });
+
   it("shows a new chat when another window deletes the chat it shows", async () => {
     const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
     await flush();

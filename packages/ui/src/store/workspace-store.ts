@@ -240,6 +240,8 @@ export class WorkspaceStore {
   readonly #named = new Set<string>();
   /** The chats that left the list for good while the window had them, whose returned text goes to the chat it shows. */
   readonly #gone = new Set<string>();
+  /** The new chat the window named last, which New chat shows again, with its text, while the core has nothing of it. */
+  #fresh: string | null = null;
   #chatRestored = false;
   readonly #summaries = new Map<string, AssetSummary>();
   readonly #openings = new Map<string, OpeningTab>();
@@ -483,7 +485,13 @@ export class WorkspaceStore {
    * before the person chose a chat or typed in one. A chat being renamed other than the one that shows is renamed in
    * the list.
    */
-  restoreChat({ chat, drafts, answers, renaming }: Pick<WindowTabs, "chat" | "drafts" | "answers" | "renaming">): void {
+  restoreChat({
+    chat,
+    newChat,
+    drafts,
+    answers,
+    renaming,
+  }: Pick<WindowTabs, "chat" | "newChat" | "drafts" | "answers" | "renaming">): void {
     if (this.#chatRestored) return;
     this.#chatRestored = true;
     const current = this.state.get().chat;
@@ -494,13 +502,17 @@ export class WorkspaceStore {
     if (typed || !this.#isNew(current.id)) return;
     if (drafts) this.drafts.set({ ...drafts });
     if (answers) this.answers.set({ ...answers });
+    if (newChat !== undefined && newChat !== chat && drafts?.[newChat] !== undefined) {
+      this.#named.add(newChat);
+      this.#fresh = newChat;
+    }
     const id = chat ?? current.id;
     this.#setChat({ id, list: renaming !== undefined && renaming.chatId !== id });
     if (renaming) this.renaming.set({ ...renaming });
   }
 
   /** The window's chat and the text typed in its chats, for the window's saved session. */
-  savedChat(): Pick<WindowTabs, "chat" | "drafts" | "answers" | "renaming"> {
+  savedChat(): Pick<WindowTabs, "chat" | "newChat" | "drafts" | "answers" | "renaming"> {
     const id = this.state.get().chat.id;
     const drafts = latest(
       Object.entries(this.drafts.get()).filter(([, text]) => text.length <= MAX_DRAFT_CHARS),
@@ -514,8 +526,12 @@ export class WorkspaceStore {
       id,
     );
     const { chatId, name } = this.renaming.get();
+    const fresh = this.#fresh;
+    const keepsFresh =
+      fresh !== null && fresh !== id && drafts.some(([draft]) => draft === fresh) && this.#isNew(fresh);
     return {
       chat: id,
+      ...(keepsFresh ? { newChat: fresh } : {}),
       ...(drafts.length === 0 ? {} : { drafts: Object.fromEntries(drafts) }),
       ...(answers.length === 0 ? {} : { answers: Object.fromEntries(answers) }),
       ...(chatId === null ? {} : { renaming: { chatId, name: name.slice(0, 200) } }),
@@ -558,11 +574,14 @@ export class WorkspaceStore {
   #name(): string {
     const id = newChatId();
     this.#named.add(id);
+    this.#fresh = id;
     return id;
   }
 
+  /** Shows a new chat: the one the window named last while the core has nothing of it, with its text, or another. */
   #startNewChat(list = false): void {
-    const id = this.#name();
+    const fresh = this.#fresh;
+    const id = fresh !== null && this.#isNew(fresh) ? fresh : this.#name();
     const session = this.#show(id);
     const provider = this.agents.state.get().providers?.[0]?.provider;
     if (provider) session.showNew(provider);
@@ -613,7 +632,7 @@ export class WorkspaceStore {
     this.#chats.delete(chatId);
     if (this.state.get().chat.id !== chatId) return;
     this.#startNewChat(this.state.get().chat.list);
-    if (text !== "") this.setDraft(this.state.get().chat.id, text);
+    if (text !== "") this.returnDraft(chatId, text);
   }
 
   #forgetChatAnswers(chatId: string): void {

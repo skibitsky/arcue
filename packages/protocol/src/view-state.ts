@@ -198,6 +198,8 @@ export const windowTabsSchema = z.object({
   active: z.int().min(0).nullable(),
   /** The chat beside the tabs; null or left out for a new chat. */
   chat: chatIdSchema.nullable().optional(),
+  /** The new chat the window named last, while it has unsent text and another chat shows: New chat goes back to it. */
+  newChat: chatIdSchema.optional().catch(undefined),
   /** Text typed in a chat's box and not sent yet, by chat. Drafts that do not parse are dropped. */
   drafts: z
     .record(chatIdSchema, z.string().min(1).max(100_000))
