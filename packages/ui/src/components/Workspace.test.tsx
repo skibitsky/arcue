@@ -3,7 +3,9 @@ import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scen
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FakeChatSeed } from "../../dev/fake-core";
 import { fakeScene, STONE_RESONATOR, STONE_RESONATOR_PATH } from "../../dev/sample-data";
+import { SEARCH_DELAY_MS, UNDO_MS } from "../store/chat-list";
 import type { FileHost } from "../store/view-files";
 import { flush, holdCommand, NOW, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
 import type { TabFileActions } from "./TitleBar";
@@ -46,6 +48,8 @@ const CODEX: AgentStatus = {
 };
 
 const CONNECTED: Settings = { coordinates: "y-up", agents: { codex: { connected: true } } };
+
+const RESTORED_CHAT = "chat_01kc0000000000000000000042";
 
 const WORKING: Omit<Extract<ChatChange, { type: "state" }>, "type"> = {
   status: "working",
@@ -832,7 +836,7 @@ describe("Workspace", () => {
   });
 
   it("shows the agent chat beside the window where agents run, and hides it with its button or N", async () => {
-    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const user = userEvent.setup();
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     const toggle = within(chat).getByRole("button", { name: "Agent chat" });
@@ -844,16 +848,18 @@ describe("Workspace", () => {
     const shown = within(screen.getByRole("banner")).getByRole("button", { name: "Agent chat" });
     expect(shown.getAttribute("aria-pressed")).toBe("false");
 
-    act(() => client.simulateChat(session.assetId, [{ type: "state", ...WORKING }]));
+    act(() => client.simulateChat(store.state.get().chat.id, [{ type: "state", ...WORKING }]));
     await act(() => flush());
     expect(within(screen.getByRole("banner")).getByRole("button", { name: "Agent chat, working" })).toBeTruthy();
-    act(() => client.simulateChat(session.assetId, [{ type: "state", ...WORKING, status: "waiting" }]));
+    act(() => client.simulateChat(store.state.get().chat.id, [{ type: "state", ...WORKING, status: "waiting" }]));
     await act(() => flush());
     expect(
       within(screen.getByRole("banner")).getByRole("button", { name: "Agent chat, waiting for you" }),
     ).toBeTruthy();
 
-    act(() => client.simulateChat(session.assetId, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]));
+    act(() =>
+      client.simulateChat(store.state.get().chat.id, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]),
+    );
     await user.keyboard("n");
     expect(await screen.findByRole("complementary", { name: "Agent chat" })).toBeTruthy();
     await user.keyboard("{Control>}n{/Control}");
@@ -861,20 +867,20 @@ describe("Workspace", () => {
     await user.click(screen.getByRole("textbox", { name: "Message to Codex" }));
     await user.keyboard("n");
     expect(screen.getByRole("complementary", { name: "Agent chat" })).toBeTruthy();
-    expect(session.state.get().chatDraft).toBe("n");
+    expect(store.draft(store.state.get().chat.id)).toBe("n");
     await user.keyboard("{Escape}N");
     expect(screen.queryByRole("complementary", { name: "Agent chat" })).toBeNull();
   });
 
   it("shows what each comment in a sent message says, and its text beside the pin when it is chosen", async () => {
-    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, session, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     await act(async () => {
       await session.copyPrompt();
       await flush();
     });
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     act(() =>
-      client.simulateChat(session.assetId, [
+      client.simulateChat(store.state.get().chat.id, [
         {
           type: "item",
           item: { kind: "user", id: "u1", text: "Fix these", comments: ["c7"], round: 4, delivery: "turn" },
@@ -1010,7 +1016,7 @@ describe("Workspace", () => {
 
   it("puts the agent's limit above the box to write in once it refused a message, keeping the draft", async () => {
     const resetsAt = Date.now() + 2 * 3_600_000;
-    const { client, session } = await renderStone({
+    const { client, store } = await renderStone({
       agents: [{ ...CODEX, usage: { windows: [{ minutes: 300, usedPercent: 100, resetsAt }] } }],
       settings: CONNECTED,
     });
@@ -1019,7 +1025,7 @@ describe("Workspace", () => {
     expect(within(chat).queryByText("You've reached your Codex limit")).toBeNull();
     expect(within(chat).getByText(/100% of your 5-hour limit used/)).toBeTruthy();
     act(() =>
-      client.simulateChat(session.assetId, [
+      client.simulateChat(store.state.get().chat.id, [
         {
           type: "item",
           item: {
@@ -1036,17 +1042,17 @@ describe("Workspace", () => {
     expect(within(chat).getByText("You've reached your Codex limit")).toBeTruthy();
     expect(within(chat).queryByText("You've hit your usage limit.")).toBeNull();
     await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "Next");
-    expect(session.state.get().chatDraft).toBe("Next");
+    expect(store.draft(store.state.get().chat.id)).toBe("Next");
     expect((within(chat).getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(chat).getByRole("button", { name: "Copy prompt instead" })).toBeTruthy();
   });
 
   it("shows a message that failed to send with why, and sends it again once however fast Retry is clicked", async () => {
-    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const user = userEvent.setup();
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     act(() =>
-      client.simulateChat(session.assetId, [
+      client.simulateChat(store.state.get().chat.id, [
         {
           type: "item",
           item: {
@@ -1097,11 +1103,11 @@ describe("Workspace", () => {
   });
 
   it("names the chat by its first message until the agent names it, and reveals that name", async () => {
-    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     const title = () => chat.querySelector(".chat-title");
     act(() =>
-      client.simulateChat(session.assetId, [
+      client.simulateChat(store.state.get().chat.id, [
         {
           type: "item",
           item: {
@@ -1117,18 +1123,18 @@ describe("Workspace", () => {
     await act(() => flush());
     expect(title()?.textContent).toBe("Make the shoulder plates wider");
     expect(title()?.classList.contains("is-named")).toBe(false);
-    act(() => client.simulateChat(session.assetId, [{ type: "title", title: "Wider shoulder plates" }]));
+    act(() => client.simulateChat(store.state.get().chat.id, [{ type: "title", title: "Wider shoulder plates" }]));
     await act(() => flush());
     expect(title()?.textContent).toBe("Wider shoulder plates");
     expect(title()?.classList.contains("is-named")).toBe(true);
   });
 
   it("starts a new chat once the conversation got too long, with the last message back in the box", async () => {
-    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     const tooLong = "This conversation is too long for ChatGPT.";
     act(() =>
-      client.simulateChat(session.assetId, [
+      client.simulateChat(store.state.get().chat.id, [
         {
           type: "item",
           item: { kind: "user", id: "arcue:user:u", text: "Now the tail", comments: [], delivery: "turn" },
@@ -1155,13 +1161,13 @@ describe("Workspace", () => {
   });
 
   it("stops a turn on a click of Stop, but not on the rest of a double click on Send, which turns into Stop", async () => {
-    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, session, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     await act(async () => {
       for (const commentId of session.state.get().review?.queue ?? []) {
         await client.execute("comment.delete", { assetId: session.assetId, commentId });
       }
-      client.simulateChat(session.assetId, [{ type: "state", ...WORKING }]);
+      client.simulateChat(store.state.get().chat.id, [{ type: "state", ...WORKING }]);
       await flush();
     });
     const stops = holdCommand(client, "chat.stop");
@@ -1195,8 +1201,24 @@ describe("Workspace", () => {
   });
 
   it("marks the tab and the chat's button for a chat the window never showed, as after a reload", async () => {
-    const context = setup({ agents: [CODEX], settings: CONNECTED });
-    act(() => context.store.toggleChat());
+    const context = setup({
+      agents: [CODEX],
+      settings: CONNECTED,
+      chats: [
+        {
+          id: RESTORED_CHAT,
+          title: "Longer arms",
+          preview: "Make the arms longer",
+          models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+          updatedAt: NOW.getTime(),
+          status: "working",
+        },
+      ],
+    });
+    act(() => {
+      context.store.restoreChat({ chat: RESTORED_CHAT });
+      context.store.toggleChat();
+    });
     render(
       <Workspace
         store={context.store}
@@ -1205,27 +1227,29 @@ describe("Workspace", () => {
         now={() => NOW}
       />,
     );
-    const { assetId } = await act(async () => {
-      const opened = await context.client.execute("asset.open", { path: STONE_RESONATOR_PATH });
+    await act(async () => {
+      await context.client.execute("asset.open", { path: STONE_RESONATOR_PATH });
       await flush(10);
-      return opened;
     });
-    act(() => context.client.simulateChat(assetId, [{ type: "state", ...WORKING }]));
-    await act(() => flush(10));
     expect(within(screen.getByRole("banner")).getByRole("button", { name: "Agent chat, working" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Agent working" })).toBeTruthy();
+    expect(context.client.calls.filter((call) => call.name === "chat.get")).toHaveLength(0);
   });
 
-  it("marks a tab whose agent works, and opens the agent settings from the picker", async () => {
-    const { client, session, store } = await renderStone({
+  it("marks the tab of a model a chat works on, and opens the agent settings from the picker", async () => {
+    const { client, store } = await renderStone({
       agents: [{ ...CODEX, usage: { windows: [{ minutes: 300, usedPercent: 38, resetsAt: null }] } }],
       settings: CONNECTED,
     });
     const user = userEvent.setup();
-    await screen.findByRole("complementary", { name: "Agent chat" });
-    act(() => client.simulateChat(session.assetId, [{ type: "state", ...WORKING }]));
+    const chat = await screen.findByRole("complementary", { name: "Agent chat" });
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "Make the arms longer{Enter}");
     await act(() => flush());
-    expect(screen.getByRole("img", { name: "Agent working" })).toBeTruthy();
+    const tab = screen.getByRole("tab", { name: /StoneResonator/ });
+    expect(within(tab).getByRole("img", { name: "Agent working" })).toBeTruthy();
+    act(() => client.simulateChat(store.state.get().chat.id, [{ type: "state", ...WORKING, status: "waiting" }]));
+    await act(() => flush());
+    expect(within(tab).getByRole("img", { name: "Agent waiting for you" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Codex, GPT-5.5, Medium effort" }));
     const menu = await screen.findByRole("menu");
@@ -1293,7 +1317,7 @@ describe("Workspace", () => {
   });
 
   it("asks for a model in the chat on a tab without one, and shows no chat where agents don't run", async () => {
-    const { store } = await renderStone({ agents: [CODEX] });
+    const { store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     act(() => store.openNewTab());
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     expect(within(chat).getByText("Open a model to chat about it.")).toBeTruthy();
@@ -1958,5 +1982,218 @@ describe("the tab menu", () => {
     await renderStone();
     fireEvent.contextMenu(tab(/StoneResonator\.fbx/));
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("the chat list", () => {
+  const GONE_PATH = "/work/gone/Beetle.fbx";
+  const STONE = { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
+  const GONE = { name: "Beetle.fbx", path: GONE_PATH };
+
+  function seed(n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed {
+    return {
+      id: `chat_01kc${String(n).padStart(22, "0")}`,
+      title: `Chat ${n}`,
+      preview: `First message ${n}`,
+      models: [STONE],
+      updatedAt: NOW.getTime() - n * 10 * 60_000,
+      items: [{ kind: "user", id: `u${n}`, text: `First message ${n}`, comments: [], delivery: "turn" }],
+      ...overrides,
+    };
+  }
+
+  async function renderChats(chats: FakeChatSeed[]) {
+    const missing = (path: string) => path === GONE_PATH;
+    const context = await renderStone({ agents: [CODEX], settings: CONNECTED, chats, missing });
+    const panel = await screen.findByRole("complementary", { name: "Agent chat" });
+    await act(() => flush());
+    return { ...context, panel, user: userEvent.setup() };
+  }
+
+  const rows = (panel: HTMLElement) =>
+    within(within(panel).getByRole("list", { name: "Chats" }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+  const row = (panel: HTMLElement, name: string) => {
+    const found = within(within(panel).getByRole("list", { name: "Chats" }))
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes(name));
+    if (!found) throw new Error(`No row for ${name}.`);
+    return found;
+  };
+  const calls = (client: { calls: readonly { name: string; input: unknown }[] }, name: string) =>
+    client.calls.filter((call) => call.name === name).map((call) => call.input);
+
+  it("starts on a new chat with no way back until a chat exists", async () => {
+    const { panel, user, store } = await renderChats([]);
+    expect(within(panel).getByText("New chat")).toBeTruthy();
+    expect(
+      within(panel).getByText("Codex sees the model you have open and the comments you send with a message."),
+    ).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: /^Chats/ })).toBeNull();
+
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Make the arms longer{Enter}");
+    await act(() => flush());
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    expect(within(panel).getByText("Chats")).toBeTruthy();
+    expect(rows(panel)).toEqual([expect.stringContaining("Make the arms longer")]);
+    expect(row(panel, "Make the arms longer").querySelector(".chat-row-main")?.getAttribute("aria-current")).toBe(
+      "true",
+    );
+    expect(store.state.get().chat.list).toBe(true);
+  });
+
+  it("marks the way back when another chat waits or finished, and lists chats newest first with their models", async () => {
+    const { panel, user } = await renderChats([
+      seed(3, { models: [GONE, STONE] }),
+      seed(1, { status: "waiting" }),
+      seed(2, { unread: true }),
+    ]);
+    await user.click(within(panel).getByRole("button", { name: "Chats, one waiting for you" }));
+    expect(rows(panel).map((text) => text?.slice(0, 6))).toEqual(["Chat 1", "Chat 2", "Chat 3"]);
+    expect(within(row(panel, "Chat 1")).getByRole("img", { name: "Waiting for you" })).toBeTruthy();
+    expect(within(row(panel, "Chat 2")).getByRole("img", { name: "Unread" })).toBeTruthy();
+    expect(row(panel, "Chat 2").classList.contains("is-unread")).toBe(true);
+    expect(within(row(panel, "Chat 3")).getByText("Beetle.fbx, StoneResonator.fbx")).toBeTruthy();
+    expect(within(row(panel, "Chat 3")).getByText("14:30")).toBeTruthy();
+  });
+
+  it("opens a chat from the list, marks it seen, and shows the chat at once on a second visit", async () => {
+    const { panel, user, client } = await renderChats([seed(1, { unread: true }), seed(2)]);
+    await user.click(within(panel).getByRole("button", { name: "Chats, one finished" }));
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
+    await act(() => flush());
+    expect(within(panel).getByRole("button", { name: "Rename Chat 1" })).toBeTruthy();
+    expect(within(panel).getByText("First message 1")).toBeTruthy();
+    expect(calls(client, "chat.seen")).toEqual([{ chatId: seed(1).id }]);
+    expect(within(panel).getByRole("button", { name: "Chats" })).toBeTruthy();
+
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    expect(row(panel, "Chat 1").classList.contains("is-unread")).toBe(false);
+    await user.click(within(row(panel, "Chat 2")).getByRole("button", { name: /Chat 2/ }));
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    const reads = calls(client, "chat.get").length;
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
+    expect(within(panel).getByText("First message 1")).toBeTruthy();
+    await act(() => flush());
+    expect(calls(client, "chat.get").length).toBe(reads);
+  });
+
+  it("opens a chat whose model is gone quietly, without a tab for the model", async () => {
+    const { panel, user, client, store } = await renderChats([seed(1, { models: [GONE] })]);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
+    await act(() => flush(10));
+    expect(calls(client, "asset.open")).toContainEqual({ path: GONE_PATH });
+    expect(within(panel).getByRole("button", { name: "Rename Chat 1" })).toBeTruthy();
+    expect(store.state.get().toast).toBeNull();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      expect.stringContaining("StoneResonator"),
+    ]);
+  });
+
+  it("searches chats by name and model once the list is long, marks what it found, and clears with the cross", async () => {
+    const chats = Array.from({ length: 34 }, (_, index) => seed(index + 1));
+    chats[4] = seed(5, { title: "Beetle walk cycle" });
+    chats[20] = seed(21, { models: [GONE] });
+    const { panel, user, timers, client } = await renderChats(chats);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    await user.type(within(panel).getByRole("textbox", { name: "Search chats" }), "beetle");
+    expect(rows(panel).map((text) => text?.slice(0, 7))).toEqual(["Beetle ", "Chat 21"]);
+    expect(calls(client, "chat.list").filter((input) => JSON.stringify(input).includes("beetle"))).toEqual([]);
+    act(() => timers.advance(SEARCH_DELAY_MS));
+    await act(() => flush());
+    expect(calls(client, "chat.list")).toContainEqual({ search: "beetle" });
+    expect(rows(panel).map((text) => text?.slice(0, 7))).toEqual(["Beetle ", "Chat 21"]);
+    expect(
+      within(panel)
+        .getAllByText(/beetle/i, { selector: ".chat-match" })
+        .map((match) => match.textContent),
+    ).toEqual(["Beetle", "Beetle"]);
+
+    await user.click(within(panel).getByRole("button", { name: "Clear search" }));
+    expect(rows(panel)).toHaveLength(30);
+    expect(document.activeElement).toBe(within(panel).getByRole("textbox", { name: "Search chats" }));
+  });
+
+  it("deletes a chat with Undo for a few seconds, from its trash button or its menu", async () => {
+    const { panel, user, client, timers } = await renderChats([seed(1), seed(2)]);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: "Delete chat" }));
+    expect(within(panel).getByText("Chat deleted")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Undo" }));
+    await act(() => flush());
+    expect(rows(panel).map((text) => text?.slice(0, 6))).toEqual(["Chat 1", "Chat 2"]);
+    expect(calls(client, "chat.delete")).toEqual([{ chatId: seed(1).id }]);
+    expect(calls(client, "chat.restore")).toEqual([{ chatId: seed(1).id }]);
+
+    fireEvent.contextMenu(row(panel, "Chat 2"));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    expect(rows(panel)).toEqual([expect.stringContaining("Chat 1"), expect.stringContaining("Chat deleted")]);
+    act(() => timers.advance(UNDO_MS));
+    await act(() => flush());
+    expect(rows(panel)).toEqual([expect.stringContaining("Chat 1")]);
+    expect(calls(client, "chat.restore")).toHaveLength(1);
+  });
+
+  it("starts a new chat when the open chat is deleted, and stays on the list", async () => {
+    const { panel, user, store, timers } = await renderChats([seed(1), seed(2)]);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: "Delete chat" }));
+    act(() => timers.advance(UNDO_MS));
+    await act(() => flush());
+    expect(store.state.get().chat).toMatchObject({ list: true });
+    expect(store.state.get().chat.id).not.toBe(seed(1).id);
+    await user.click(within(panel).getByRole("button", { name: /Chat 2/ }));
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    expect(rows(panel)).toEqual([expect.stringContaining("Chat 2")]);
+  });
+
+  it("renames a chat from its menu and from its title, and keeps a name on Escape", async () => {
+    const { panel, user, client } = await renderChats([seed(1)]);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    fireEvent.contextMenu(row(panel, "Chat 1"));
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const field = within(panel).getByRole("textbox", { name: "Chat name" }) as HTMLInputElement;
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Chat 1");
+    await user.keyboard("Arms pass{Enter}");
+    await act(() => flush());
+    expect(calls(client, "chat.rename")).toEqual([{ chatId: seed(1).id, title: "Arms pass" }]);
+    expect(rows(panel)).toEqual([expect.stringContaining("Arms pass")]);
+
+    await user.click(within(panel).getByRole("button", { name: /Arms pass/ }));
+    await user.click(within(panel).getByRole("button", { name: "Rename Arms pass" }));
+    await user.keyboard("Ignored{Escape}");
+    await user.click(within(panel).getByRole("button", { name: "Rename Arms pass" }));
+    await user.keyboard("Longer arms{Enter}");
+    await act(() => flush());
+    expect(within(panel).getByRole("button", { name: "Rename Longer arms" })).toBeTruthy();
+    expect(calls(client, "chat.rename")).toHaveLength(2);
+  });
+
+  it("opens the rename field with the name typed before the window restarted", async () => {
+    const { panel, user, client, store } = await renderChats([seed(1)]);
+    act(() => store.restoreChat({ chat: seed(1).id, renaming: { chatId: seed(1).id, name: "Half a na" } }));
+    await act(() => flush());
+    const field = within(panel).getByRole("textbox", { name: "Chat name" }) as HTMLInputElement;
+    expect(field.value).toBe("Half a na");
+    expect(document.activeElement).toBe(field);
+    await user.keyboard("{End}me{Enter}");
+    await act(() => flush());
+    expect(calls(client, "chat.rename")).toEqual([{ chatId: seed(1).id, title: "Half a name" }]);
+  });
+
+  it("starts a new chat from the list, and stays on it while it is empty", async () => {
+    const { panel, user, store } = await renderChats([seed(1)]);
+    await user.click(within(panel).getByRole("button", { name: "Chats" }));
+    await user.click(within(panel).getByRole("button", { name: "New chat" }));
+    const id = store.state.get().chat.id;
+    expect(store.state.get().chat.list).toBe(false);
+    expect(within(panel).getByText("New chat", { selector: ".chat-title" })).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "New chat" }));
+    expect(store.state.get().chat.id).toBe(id);
   });
 });

@@ -2,6 +2,8 @@ import type { ChatChange, ChatItem, ChatState, CoreClient, QueryInput, QueryName
 import { describe, expect, it } from "vitest";
 import { AgentsStore, applyChatChanges, ChatSession } from "./chat";
 
+const CHAT = "chat_01m4gp93004tff59tdwh9edd1r";
+
 function chat(overrides: Partial<ChatState> = {}): ChatState {
   return {
     version: 0,
@@ -88,7 +90,7 @@ const agentText = (session: ChatSession) => {
 describe("ChatSession", () => {
   it("applies changes that arrive during a read only if the state read does not hold them", async () => {
     const core = new ChatCore();
-    const session = new ChatSession("asset", core.client);
+    const session = new ChatSession(CHAT, core.client);
     const loading = session.load();
     session.apply(3, append(" two"));
     session.apply(4, append(" three"));
@@ -103,7 +105,7 @@ describe("ChatSession", () => {
 
   it("reads the chat again after a gap, and shows the chat it has until then", async () => {
     const core = new ChatCore();
-    const session = new ChatSession("asset", core.client);
+    const session = new ChatSession(CHAT, core.client);
     const loading = session.load();
     core.answer(chat({ version: 1, items: [{ kind: "agent", id: "a", text: "one" }] }));
     await loading;
@@ -114,6 +116,45 @@ describe("ChatSession", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(agentText(session)).toBe("one two three");
+  });
+});
+
+describe("ChatSession for a new chat", () => {
+  it("shows a chat the window named as new without reading it, and reads it once it may have missed changes", async () => {
+    const core = new ChatCore();
+    const session = new ChatSession(CHAT, core.client);
+    session.showNew("codex");
+    expect(session.state.get().chat).toMatchObject({ provider: "codex", items: [], status: "idle" });
+    expect(session.isEmpty()).toBe(true);
+    await session.load();
+    await session.refresh();
+    expect(core.reads).toHaveLength(0);
+    session.markStale();
+    const refreshing = session.refresh();
+    void session.refresh();
+    expect(core.reads).toHaveLength(1);
+    core.answer(chat({ version: 1, items: [{ kind: "agent", id: "a", text: "Hi" }] }));
+    await refreshing;
+    expect(session.isEmpty()).toBe(false);
+  });
+
+  it("sends with its own chat id and the model on screen", async () => {
+    const inputs: unknown[] = [];
+    const client = {
+      query: () => Promise.resolve(chat({ version: 1 })),
+      execute: (_name: string, input: unknown) => {
+        inputs.push(input);
+        return Promise.resolve({ delivered: "turn" });
+      },
+    } as unknown as CoreClient;
+    const session = new ChatSession(CHAT, client);
+    session.showNew("codex");
+    const sending = session.send("a2", "Make it taller");
+    expect(session.isEmpty()).toBe(false);
+    await sending;
+    expect(inputs).toEqual([
+      { chatId: CHAT, assetId: "a2", text: "Make it taller", when: "now", itemId: expect.any(String) },
+    ]);
   });
 });
 
@@ -134,19 +175,19 @@ describe("ChatSession earlier pages", () => {
 
   it("reads the conversation before what it has, a page at a time and once however often it is asked", async () => {
     const core = pagedCore(chat({ version: 1, items: [agent("c")], earlier: "log:2" }));
-    const session = new ChatSession("asset", core.client);
+    const session = new ChatSession(CHAT, core.client);
     await session.load();
     const first = session.loadEarlier();
     void session.loadEarlier();
     expect(core.asked).toHaveLength(1);
-    expect(core.asked[0]?.input).toEqual({ assetId: "asset", before: "log:2" });
+    expect(core.asked[0]?.input).toEqual({ chatId: CHAT, before: "log:2" });
     expect(session.state.get().earlier).toMatchObject({ loading: true, items: [] });
     core.asked[0]?.answer({ items: [agent("b")], earlier: "log:1" });
     await first;
     expect(session.state.get().earlier).toEqual({ from: "log:2", items: [agent("b")], next: "log:1", loading: false });
 
     const second = session.loadEarlier();
-    expect(core.asked[1]?.input).toEqual({ assetId: "asset", before: "log:1" });
+    expect(core.asked[1]?.input).toEqual({ chatId: CHAT, before: "log:1" });
     core.asked[1]?.answer({ items: [agent("a")], earlier: null });
     await second;
     expect(session.state.get().earlier?.items).toEqual([agent("a"), agent("b")]);
@@ -156,7 +197,7 @@ describe("ChatSession earlier pages", () => {
 
   it("lets go of the earlier pages once the chat no longer continues them, as after a new chat", async () => {
     const core = pagedCore(chat({ version: 1, items: [agent("c")], earlier: "log:2" }));
-    const session = new ChatSession("asset", core.client);
+    const session = new ChatSession(CHAT, core.client);
     await session.load();
     const loading = session.loadEarlier();
     core.asked[0]?.answer({ items: [agent("b")], earlier: null });
@@ -271,7 +312,7 @@ describe("ChatSession answers", () => {
     const client = {
       execute: () => (fail ? Promise.reject(new Error("Codex is busy.")) : Promise.resolve()),
     } as unknown as CoreClient;
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     const answer = { type: "answers", answers: { q1: "Blue", q2: "Tall" } } as const;
     expect(await session.answer("r1", answer)).toBe(false);
     expect(session.state.get().error).toBe("Codex is busy.");
@@ -298,9 +339,9 @@ describe("ChatSession sending", () => {
 
   it("shows a message the moment it is sent, until the core shows it under the same id", async () => {
     const { client, sends } = sendingCore();
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     await session.load();
-    const sending = session.send("Make it taller", "now", ["c1"]);
+    const sending = session.send("a1", "Make it taller", "now", ["c1"]);
     const outgoing = session.state.get().outgoing;
     expect(outgoing?.item).toMatchObject({ kind: "user", text: "Make it taller", comments: ["c1"], delivery: "turn" });
     const sent = sends[0];
@@ -315,9 +356,9 @@ describe("ChatSession sending", () => {
 
   it("takes the message back with why when the core refuses it, and shows none for one that waits in the queue", async () => {
     const { client, sends } = sendingCore();
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     await session.load();
-    const refused = session.send("Hi");
+    const refused = session.send("a1", "Hi");
     sends[0]?.settle(new Error("Set up Codex in the chat first."));
     expect(await refused).toBe(false);
     expect(session.state.get()).toMatchObject({ outgoing: null, error: "Set up Codex in the chat first." });
@@ -325,12 +366,12 @@ describe("ChatSession sending", () => {
     session.apply(2, [
       { type: "state", status: "working", startedAt: 1, queue: [], paused: false, loading: false, retrying: null },
     ]);
-    const queued = session.send("Then the arms", "queue");
+    const queued = session.send("a1", "Then the arms", "queue");
     expect(session.state.get().outgoing).toBeNull();
     sends[1]?.settle("queue");
     expect(await queued).toBe(true);
 
-    const steer = session.send("Faster");
+    const steer = session.send("a1", "Faster");
     expect(session.state.get().outgoing?.item.delivery).toBe("steer");
     sends[2]?.settle("queue");
     await steer;
@@ -339,10 +380,10 @@ describe("ChatSession sending", () => {
 
   it("sends a message once however fast Send is clicked again", async () => {
     const { client, sends } = sendingCore();
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     await session.load();
-    const first = session.send("Make it taller");
-    const again = await Promise.all([session.send("Make it taller"), session.send("Make it taller")]);
+    const first = session.send("a1", "Make it taller");
+    const again = await Promise.all([session.send("a1", "Make it taller"), session.send("a1", "Make it taller")]);
     expect(again).toEqual([false, false]);
     expect(sends).toHaveLength(1);
     const outgoing = session.state.get().outgoing;
@@ -350,7 +391,7 @@ describe("ChatSession sending", () => {
     session.apply(2, [{ type: "item", item: outgoing.item }]);
     sends[0]?.settle("turn");
     expect(await first).toBe(true);
-    void session.send("Then the arms");
+    void session.send("a1", "Then the arms");
     expect(sends.map((send) => send.input.text)).toEqual(["Make it taller", "Then the arms"]);
   });
 });
@@ -379,13 +420,13 @@ describe("ChatSession retrying", () => {
 
   it("sends a failed message again once, and shows it as sending until the core shows it sent", async () => {
     const { client, calls } = retryingCore();
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     await session.load();
     const retry = session.retry(failed.id);
     void session.retry(failed.id);
-    expect(await session.send("Something else")).toBe(false);
+    expect(await session.send("a1", "Something else")).toBe(false);
     expect(calls.map(({ name, input }) => ({ name, input }))).toEqual([
-      { name: "chat.resume", input: { assetId: "asset", itemId: failed.id } },
+      { name: "chat.resume", input: { chatId: CHAT, itemId: failed.id } },
     ]);
     expect(session.state.get().retrying).toBe(failed.id);
     const { failed: _failed, ...sent } = failed;
@@ -401,7 +442,7 @@ describe("ChatSession retrying", () => {
 
   it("shows the message as failed again when sending it again fails", async () => {
     const { client, calls } = retryingCore();
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     await session.load();
     const retry = session.retry(failed.id);
     session.apply(2, [{ type: "item", item: { ...failed, failed: "Codex isn't signed in." } }]);
@@ -416,17 +457,17 @@ describe("ChatSession retrying", () => {
     expect(session.state.get()).toMatchObject({ retrying: null, error: "Set up Codex in the chat first." });
   });
 
-  it("answers, stops and starts a new chat once however fast their buttons are clicked again", async () => {
+  it("answers and stops once however fast their buttons are clicked again", async () => {
     const { client, calls } = retryingCore();
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession(CHAT, client);
     const answer = { type: "decision", decision: "accept" } as const;
     const answering = [session.answer("r1", answer), session.answer("r1", answer), session.answer("r2", answer)];
     const stopping = [session.stop(), session.stop()];
-    const clearing = [session.clear(), session.clear()];
-    expect(calls.map(({ name }) => name)).toEqual(["chat.answer", "chat.answer", "chat.stop", "chat.clear"]);
+    expect(calls.map(({ name }) => name)).toEqual(["chat.answer", "chat.answer", "chat.stop"]);
+    expect(calls[2]?.input).toEqual({ chatId: CHAT });
     for (const call of calls) call.settle();
-    await Promise.all([...answering, ...stopping, ...clearing]);
+    await Promise.all([...answering, ...stopping]);
     void session.stop();
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(4);
   });
 });

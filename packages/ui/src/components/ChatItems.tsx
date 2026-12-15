@@ -6,6 +6,7 @@ import type { AssetSession } from "../store/asset-session";
 import type { ChatSession } from "../store/chat";
 import { currentMessage, messageForRound, queuedComments } from "../store/history";
 import { useSelect } from "../store/observable";
+import type { WorkspaceStore } from "../store/workspace-store";
 import { type ChatFold, foldLabel } from "./chat-turns";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
@@ -22,6 +23,8 @@ export interface ItemContext {
   retry(): void;
   /** Starts a new conversation, with the person's last message back in the box to send there. */
   restart(): void;
+  /** The window, which keeps the answers started for the agent's questions until they are sent. */
+  store: WorkspaceStore;
 }
 
 /** One entry of the conversation. `last` says whether nothing came after it, so a failed reply can be tried again. */
@@ -74,7 +77,7 @@ export const Item = memo(function Item({
     case "turn":
       return null;
     case "request":
-      return <Request item={item} chat={chat} session={session} />;
+      return <Request item={item} chat={chat} store={context.store} />;
     case "notice":
       if (item.tone === "info" || !item.problem) {
         return (
@@ -326,32 +329,31 @@ const REQUEST_LABELS: Record<Extract<ChatItem, { kind: "request" }>["request"], 
   question: "Question",
 };
 
-const NO_ANSWERS: Readonly<Record<string, string>> = {};
-
 function Request({
   item,
   chat,
-  session,
+  store,
 }: {
   item: Extract<ChatItem, { kind: "request" }>;
   chat: ChatSession;
-  session: AssetSession;
+  store: WorkspaceStore;
 }) {
-  const answers = useSelect(session.state, (view) => view.answers[item.id] ?? NO_ANSWERS);
+  const { chatId } = chat;
+  const answers = useSelect(store.answers, () => store.answersOf(chatId, item.id));
   const pending = item.state === "pending";
   useEffect(() => {
-    if (!pending) session.forgetAnswers(item.id);
-  }, [pending, session, item.id]);
+    if (!pending) store.forgetAnswers(chatId, item.id);
+  }, [pending, store, chatId, item.id]);
   const typed = item.questions.some((question) => question.other || question.options.length === 0);
   const complete = item.questions.every((question) => (answers[question.id] ?? "").trim() !== "");
   const send = (sent: Readonly<Record<string, string>>) => {
     void chat.answer(item.id, { type: "answers", answers: { ...sent } }).then((taken) => {
-      if (taken) session.forgetAnswers(item.id);
+      if (taken) store.forgetAnswers(chatId, item.id);
     });
   };
   const choose = (id: string, value: string) => {
     const next = { ...answers, [id]: value };
-    session.setAnswer(item.id, id, value);
+    store.setAnswer(chatId, item.id, id, value);
     if (!typed && item.questions.every((question) => next[question.id] !== undefined)) send(next);
   };
   return (
@@ -394,7 +396,9 @@ function Request({
                   aria-label={question.options.length > 0 ? "Other answer" : "Answer"}
                   placeholder={question.options.length > 0 ? "Other" : "Answer"}
                   value={question.options.includes(answers[question.id] ?? "") ? "" : (answers[question.id] ?? "")}
-                  onChange={(event) => session.setAnswer(item.id, question.id, event.target.value, question.secret)}
+                  onChange={(event) =>
+                    store.setAnswer(chatId, item.id, question.id, event.target.value, question.secret)
+                  }
                 />
               ) : null}
             </fieldset>

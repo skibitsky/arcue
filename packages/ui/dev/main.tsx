@@ -9,6 +9,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createWorkspaceStore, Workspace } from "../src";
 import { SAMPLES, sampleCatalog } from "./catalog";
+import { devChatModelGone, devChats } from "./chat-seeds";
 import { FakeCoreClient } from "./fake-core";
 import { FakeViewport } from "./fake-viewport";
 import { STONE_RESONATOR_PATH } from "./sample-data";
@@ -48,6 +49,10 @@ const client = new FakeCoreClient({
     ? {
         agents: [CODEX],
         settings: { coordinates: "y-up", agents: { codex: { connected: params.get("agents") === "connected" } } },
+        chats: params.get("chats") === "none" ? [] : devChats(Date.now()),
+        missing: devChatModelGone,
+        chatListDelayMs: Number(params.get("listDelay") ?? 0),
+        replyDelayMs: 2500,
       }
     : {}),
 });

@@ -76,7 +76,7 @@ export class WindowHost {
 
   async start(): Promise<void> {
     const init = await this.#bridge.init();
-    if (init.restore) this.#restore.pending(init.restore);
+    if (init.restore) this.#restore.restoreSession(init.restore);
     this.#adopt = init.adopt;
     const bridge = this.#bridge;
     this.#stops.push(
@@ -91,6 +91,7 @@ export class WindowHost {
       bridge.onUpdateState((state) => this.update.set({ state })),
       bridge.onNotice((notice) => this.store.notify(notice)),
       this.store.state.subscribe(() => this.#onStateChange()),
+      this.store.subscribeTyped(() => this.#scheduleReport()),
       this.#interval(),
     );
     bridge.connectCore();

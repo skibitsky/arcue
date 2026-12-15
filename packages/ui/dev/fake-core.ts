@@ -8,7 +8,11 @@ import type {
   ChangeCause,
   ChangeEntry,
   ChatChange,
+  ChatItem,
+  ChatModel,
   ChatState,
+  ChatStatus,
+  ChatSummary,
   CommandArgs,
   CommandInput,
   CommandName,
@@ -60,12 +64,44 @@ export interface FakeCoreOptions {
   inspect?: (path: string) => AssetInspection | null;
   /** What `composition.fileRoles` reports for a file, or null when it cannot. */
   roles?: (file: string) => QueryOutput<"composition.fileRoles"> | null;
-  /** The agents the core reports. Their chats start empty and change only with `simulateChat`. */
+  /** The agents the core reports. Their chats change with `chat.send` and `simulateChat`. */
   agents?: readonly AgentStatus[];
+  /** The chats the core starts with. */
+  chats?: readonly FakeChatSeed[];
+  /** Whether a path's file is gone, which `asset.open` refuses as not found, as the core does. */
+  missing?: (path: string) => boolean;
+  /** How long the core takes to answer a page of the chat list. */
+  chatListDelayMs?: number;
+  /** How long the agent takes to answer a message; without it, it never answers and works until `simulateChat`. */
+  replyDelayMs?: number;
   /** The settings the core starts with. */
   settings?: Settings;
   now?: () => Date;
 }
+
+/** A chat the fake core starts with. */
+export interface FakeChatSeed {
+  id: string;
+  title: string | null;
+  preview: string;
+  models: ChatModel[];
+  updatedAt: number;
+  status?: ChatStatus;
+  unread?: boolean;
+  items?: ChatItem[];
+}
+
+interface FakeChat {
+  state: ChatState;
+  preview: string;
+  models: ChatModel[];
+  updatedAt: number;
+  unread: boolean;
+  deleted: boolean;
+}
+
+/** How many chats `chat.list` reads at a time. */
+export const CHATS_PAGE = 30;
 
 interface FakeAsset {
   summary: AssetSummary;
@@ -121,7 +157,7 @@ export class FakeCoreClient implements CoreClient {
   readonly #assets = new Map<string, FakeAsset>();
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
-  readonly #chats = new Map<string, ChatState>();
+  readonly #chats = new Map<string, FakeChat>();
   readonly #calls: { name: string; input: unknown }[] = [];
   #window: WindowHandler | null = null;
   #nextAsset = 1;
@@ -136,6 +172,25 @@ export class FakeCoreClient implements CoreClient {
     this.#options = options;
     this.#settings = structuredClone(options.settings ?? this.#settings);
     this.#agents = [...(options.agents ?? [])];
+    for (const seed of options.chats ?? []) {
+      const provider = this.#agents[0]?.provider ?? "codex";
+      const status = seed.status ?? "idle";
+      this.#chats.set(seed.id, {
+        state: {
+          ...emptyChat(provider),
+          version: 1,
+          status,
+          startedAt: status === "idle" ? null : seed.updatedAt,
+          items: seed.items ?? [],
+          title: seed.title,
+        },
+        preview: seed.preview,
+        models: seed.models,
+        updatedAt: seed.updatedAt,
+        unread: seed.unread ?? false,
+        deleted: false,
+      });
+    }
   }
 
   /** Reports an agent's new state to the windows, as the core does when it changes. */
@@ -282,39 +337,164 @@ export class FakeCoreClient implements CoreClient {
   }
 
   /** Simulates the core finding an earlier review that only the meshes match, and offering it. */
-  /** Changes an asset's chat as a running agent would. */
-  simulateChat(assetId: string, changes: ChatChange[]): void {
-    let chat = this.#chat(assetId);
+  /** Changes a chat as a running agent would. A chat the core does not have starts, as a first message starts one. */
+  simulateChat(chatId: string, changes: ChatChange[]): void {
+    const chat = this.#chat(chatId);
+    const before = summaryOf(chatId, chat);
     for (const change of changes) {
       if (change.type === "state") {
         const { type: _type, ...state } = change;
-        chat = { ...chat, ...state };
-      } else if (change.type === "item") chat = { ...chat, items: [...chat.items, change.item] };
+        chat.state = { ...chat.state, ...state };
+        if (state.status === "idle" && before.status !== "idle") chat.unread = true;
+        if (state.status === "waiting") chat.unread = true;
+      } else if (change.type === "item") {
+        const items = chat.state.items.filter((item) => item.id !== change.item.id);
+        chat.state = { ...chat.state, items: [...items, change.item] };
+        if (change.item.kind === "user" && chat.preview === "") chat.preview = change.item.text.slice(0, 200);
+      } else if (change.type === "title") {
+        chat.state = { ...chat.state, title: change.title };
+      } else if (change.type === "reset") {
+        chat.state = change.state;
+      }
     }
-    chat = { ...chat, version: chat.version + 1 };
-    this.#chats.set(assetId, chat);
-    this.#emit("chat.changed", { assetId, version: chat.version, changes });
+    chat.updatedAt = Math.max(chat.updatedAt + 1, this.#now().getTime());
+    this.#changeChat(chatId, chat, changes, before);
   }
 
-  #chat(assetId: string): ChatState {
+  /** Every chat the core has, deleted ones too, as the list would show them. */
+  chatSummaries(): ChatSummary[] {
+    return [...this.#chats.entries()].map(([id, chat]) => summaryOf(id, chat));
+  }
+
+  #provider(): AgentProviderId {
     const provider = this.#agents[0]?.provider;
     if (!provider) noAgents();
-    const chat = this.#chats.get(assetId) ?? {
-      version: 0,
-      provider,
-      status: "idle",
-      startedAt: null,
-      items: [],
-      queue: [],
-      paused: false,
-      loading: false,
-      retrying: null,
-      title: null,
-      earlier: null,
-      frozen: null,
-    };
-    this.#chats.set(assetId, chat);
+    return provider;
+  }
+
+  #chat(chatId: string): FakeChat {
+    const provider = this.#provider();
+    let chat = this.#chats.get(chatId);
+    if (!chat) {
+      chat = { state: emptyChat(provider), preview: "", models: [], updatedAt: 0, unread: false, deleted: false };
+      this.#chats.set(chatId, chat);
+    }
     return chat;
+  }
+
+  /** Sends a chat's changes, and its new summary when the list shows it otherwise now. */
+  #changeChat(chatId: string, chat: FakeChat, changes: ChatChange[], before: ChatSummary): void {
+    if (changes.length > 0) {
+      chat.state = { ...chat.state, version: chat.state.version + 1 };
+      this.#emit("chat.changed", { chatId, version: chat.state.version, changes });
+    }
+    const after = summaryOf(chatId, chat);
+    if (!chat.deleted && after.preview !== "" && JSON.stringify(after) !== JSON.stringify(before)) {
+      this.#emit("chat.listed", { chat: after });
+    }
+  }
+
+  #send(args: CommandArgs<"chat.send">): CommandOutput<"chat.send"> {
+    const chat = this.#chat(args.chatId);
+    const asset = this.#asset(args.assetId);
+    const itemId = args.itemId ?? `arcue:user:${chat.state.items.length + 1}`;
+    if (chat.state.items.some((item) => item.id === itemId)) return { delivered: "turn" };
+    const before = summaryOf(args.chatId, chat);
+    const idle = chat.state.status === "idle";
+    if (!idle && args.when === "queue") {
+      chat.state = { ...chat.state, queue: [...chat.state.queue, { id: itemId, text: args.text }] };
+      this.#changeChat(args.chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+      return { delivered: "queue" };
+    }
+    const item: ChatItem = {
+      kind: "user",
+      id: itemId,
+      text: args.text,
+      comments: [],
+      delivery: idle ? "turn" : "steer",
+    };
+    const now = this.#now().getTime();
+    chat.state = {
+      ...chat.state,
+      items: [...chat.state.items, item],
+      status: "working",
+      startedAt: idle ? now : chat.state.startedAt,
+    };
+    if (chat.preview === "") chat.preview = args.text.slice(0, 200);
+    const model = { name: asset.summary.name, path: asset.summary.path };
+    chat.models = [model, ...chat.models.filter((entry) => entry.path !== model.path)];
+    chat.updatedAt = Math.max(chat.updatedAt + 1, now);
+    this.#changeChat(
+      args.chatId,
+      chat,
+      [
+        { type: "item", item },
+        { type: "state", ...stateOf(chat.state) },
+      ],
+      before,
+    );
+    const delay = this.#options.replyDelayMs;
+    if (delay !== undefined && idle) setTimeout(() => this.#reply(args.chatId), delay);
+    return { delivered: idle ? "turn" : "steer" };
+  }
+
+  /** The agent answers the chat's last message and ends its turn. */
+  #reply(chatId: string): void {
+    const chat = this.#chats.get(chatId);
+    if (!chat || chat.deleted || chat.state.status === "idle") return;
+    const before = summaryOf(chatId, chat);
+    const item: ChatItem = {
+      kind: "agent",
+      id: `agent:${chat.state.items.length + 1}`,
+      text: "Done. Open the comparison to see the change.",
+    };
+    chat.state = { ...chat.state, items: [...chat.state.items, item], status: "idle", startedAt: null };
+    chat.unread = true;
+    chat.updatedAt = Math.max(chat.updatedAt + 1, this.#now().getTime());
+    const title = chat.state.title === null ? chat.preview.split("\n")[0]?.slice(0, 40) || null : null;
+    const changes: ChatChange[] = [
+      { type: "item", item },
+      { type: "state", ...stateOf(chat.state) },
+    ];
+    if (title !== null) {
+      chat.state = { ...chat.state, title };
+      changes.push({ type: "title", title });
+    }
+    this.#changeChat(chatId, chat, changes, before);
+  }
+
+  #listChats({ before, search }: QueryArgs<"chat.list">): QueryOutput<"chat.list"> {
+    const needle = search?.trim().toLocaleLowerCase() ?? "";
+    const matches = (summary: ChatSummary) =>
+      needle === "" ||
+      [summary.title ?? "", summary.preview, ...summary.models.map((model) => model.name)].some((field) =>
+        field.toLocaleLowerCase().includes(needle),
+      );
+    const all = [...this.#chats.entries()]
+      .filter(([, chat]) => !chat.deleted && chat.preview !== "")
+      .map(([id, chat]) => summaryOf(id, chat))
+      .filter(matches)
+      .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+    let start = 0;
+    if (before !== undefined) {
+      const [time, id] = before.split(":");
+      const at = Number(time);
+      start = all.findIndex(
+        (chat) => chat.updatedAt < at || (chat.updatedAt === at && id !== undefined && chat.id < id),
+      );
+      if (start === -1) start = all.length;
+    }
+    const chats = all.slice(start, start + CHATS_PAGE);
+    const last = chats.at(-1);
+    const more = start + CHATS_PAGE < all.length;
+    return { chats, next: more && last ? `${last.updatedAt}:${last.id}` : null };
+  }
+
+  #setChat(chatId: string, change: (chat: FakeChat) => ChatChange[]): void {
+    const chat = this.#chats.get(chatId);
+    if (!chat) throw new ArcueError("not-found", `No chat ${chatId}.`);
+    const before = summaryOf(chatId, chat);
+    this.#changeChat(chatId, chat, change(chat), before);
   }
 
   simulateOffer(assetId: string, candidate: ReviewCandidate): void {
@@ -444,6 +624,7 @@ export class FakeCoreClient implements CoreClient {
       await show(existing.summary.assetId);
       return { assetId: existing.summary.assetId };
     }
+    if (this.#options.missing?.(args.path)) throw new ArcueError("not-found", `${args.path} does not exist.`);
     const assetId = `a${this.#nextAsset++}`;
     const seed = this.#options.catalog(args.path);
     const name = args.path.split("/").pop() ?? args.path;
@@ -913,38 +1094,85 @@ export class FakeCoreClient implements CoreClient {
     },
     "agent.install": () => noAgents(),
     "agent.restart": () => noAgents(),
-    "chat.send": () => noAgents(),
-    "chat.stop": () => noAgents(),
+    "chat.send": (args) => this.#send(args),
+    "chat.stop": ({ chatId }) =>
+      this.#setChat(chatId, (chat) => {
+        if (chat.state.status === "idle") return [];
+        chat.state = { ...chat.state, status: "idle", startedAt: null };
+        return [{ type: "state", ...stateOf(chat.state) }];
+      }),
     "chat.resume": () => noAgents(),
     "chat.unqueue": () => noAgents(),
-    "chat.answer": () => noAgents(),
-    "chat.clear": ({ assetId }) => {
-      if (!this.#agents.length) noAgents();
-      const before = this.#chat(assetId);
-      const state = {
-        ...before,
-        items: [],
-        queue: [],
-        paused: false,
-        status: "idle" as const,
-        startedAt: null,
-        retrying: null,
-        title: null,
-        earlier: null,
-        frozen: null,
-        version: before.version + 1,
-      };
-      this.#chats.set(assetId, state);
-      this.#emit("chat.changed", { assetId, version: state.version, changes: [{ type: "reset", state }] });
+    "chat.answer": ({ chatId, itemId, answer }) =>
+      this.#setChat(chatId, (chat) => {
+        const request = chat.state.items.find((item) => item.id === itemId);
+        if (request?.kind !== "request" || request.state !== "pending") {
+          throw new ArcueError("conflict", "The agent stopped waiting for this answer.");
+        }
+        const state =
+          answer.type === "answers"
+            ? "answered"
+            : answer.decision === "decline"
+              ? "declined"
+              : answer.decision === "accept"
+                ? "accepted"
+                : "accepted-always";
+        const item: ChatItem = { ...request, state };
+        chat.state = {
+          ...chat.state,
+          items: chat.state.items.map((entry) => (entry.id === itemId ? item : entry)),
+          status: "working",
+        };
+        return [
+          { type: "item", item },
+          { type: "state", ...stateOf(chat.state) },
+        ];
+      }),
+    "chat.rename": ({ chatId, title }) =>
+      this.#setChat(chatId, (chat) => {
+        chat.state = { ...chat.state, title };
+        return [{ type: "title", title }];
+      }),
+    "chat.delete": ({ chatId }) => {
+      const chat = this.#chats.get(chatId);
+      if (!chat || chat.deleted) return;
+      chat.deleted = true;
+      if (chat.state.status !== "idle") {
+        chat.state = { ...chat.state, status: "idle", startedAt: null, version: chat.state.version + 1 };
+        this.#emit("chat.changed", {
+          chatId,
+          version: chat.state.version,
+          changes: [{ type: "state", ...stateOf(chat.state) }],
+        });
+      }
+      this.#emit("chat.removed", { chatId });
+    },
+    "chat.restore": ({ chatId }) => {
+      const chat = this.#chats.get(chatId);
+      if (!chat?.deleted) return;
+      chat.deleted = false;
+      this.#emit("chat.listed", { chat: summaryOf(chatId, chat) });
+    },
+    "chat.seen": ({ chatId }) => {
+      const chat = this.#chats.get(chatId);
+      if (!chat?.unread) return;
+      chat.unread = false;
+      if (!chat.deleted) this.#emit("chat.listed", { chat: summaryOf(chatId, chat) });
     },
   };
 
   readonly #queries: QueryHandlers = {
     "agent.status": () => ({ providers: [...this.#agents] }),
-    "chat.get": ({ assetId }) => this.#chat(assetId),
-    "chat.earlier": ({ assetId }) => {
-      this.#chat(assetId);
+    "chat.get": ({ chatId }) => this.#chats.get(chatId)?.state ?? emptyChat(this.#provider()),
+    "chat.earlier": () => {
+      this.#provider();
       return { items: [], earlier: null };
+    },
+    "chat.list": async (args) => {
+      this.#provider();
+      const delay = this.#options.chatListDelayMs ?? 0;
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      return this.#listChats(args);
     },
     "settings.get": () => this.#settings,
     "asset.list": () => ({ assets: [...this.#assets.values()].map((asset) => asset.summary) }),
@@ -1031,4 +1259,39 @@ export class FakeCoreClient implements CoreClient {
 
 function noAgents(): never {
   throw new ArcueError("unavailable", "Agents don't run here.");
+}
+
+function emptyChat(provider: AgentProviderId): ChatState {
+  return {
+    version: 0,
+    provider,
+    status: "idle",
+    startedAt: null,
+    items: [],
+    queue: [],
+    paused: false,
+    loading: false,
+    retrying: null,
+    title: null,
+    earlier: null,
+    frozen: null,
+  };
+}
+
+function stateOf(state: ChatState): Omit<Extract<ChatChange, { type: "state" }>, "type"> {
+  const { status, startedAt, queue, paused, loading, retrying } = state;
+  return { status, startedAt, queue, paused, loading, retrying };
+}
+
+function summaryOf(id: string, chat: FakeChat): ChatSummary {
+  return {
+    id,
+    title: chat.state.title,
+    preview: chat.preview,
+    provider: chat.state.provider,
+    status: chat.state.status,
+    unread: chat.unread,
+    models: chat.models,
+    updatedAt: chat.updatedAt,
+  };
 }

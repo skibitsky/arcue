@@ -236,10 +236,10 @@ export class AgentsStore {
   }
 }
 
-/** A message the person sent that the chat shows before the core does. */
 /** How long the window waits before it asks again for a page of the conversation it failed to read. */
 const EARLIER_RETRY_MS = 2_000;
 
+/** A message the person sent that the chat shows before the core does. */
 export interface OutgoingMessage {
   item: Extract<ChatItem, { kind: "user" }>;
   /** When the person sent it, which the working line counts from until the core says. */
@@ -291,25 +291,55 @@ export function hasEarlier(view: Pick<ChatView, "chat" | "earlier">): boolean {
   return (earlier ? earlier.next : view.chat.earlier) !== null;
 }
 
+/** A chat the core has no item of yet, as a new chat shows before its first message. */
+export function newChatState(provider: AgentProviderId): ChatState {
+  return {
+    version: 0,
+    provider,
+    status: "idle",
+    startedAt: null,
+    items: [],
+    queue: [],
+    paused: false,
+    loading: false,
+    retrying: null,
+    title: null,
+    earlier: null,
+    frozen: null,
+  };
+}
+
 /**
- * One asset's chat as the window shows it. It asks the core for the chat only once the panel shows, and keeps its own
+ * One chat as the window shows it. It asks the core for the chat only once the panel shows it, and keeps its own
  * store, so streamed text renders the chat alone and never the rest of the window.
  */
 export class ChatSession {
-  readonly assetId: string;
+  readonly chatId: string;
   readonly state = new Store<ChatView>(EMPTY_CHAT_VIEW);
   readonly #client: CoreClient;
   /** When a page that failed to read may be asked for again. */
   #earlierAfter = 0;
   #loading: Promise<void> | null = null;
+  /** Whether the chat may have missed changes, as while the window was away from the core, so it reads itself again. */
+  #stale = false;
   #pending: ChatBatch[] = [];
   #reading = 0;
   readonly #running = new Map<string, Promise<void>>();
   readonly #answering = new Map<string, Promise<boolean>>();
 
-  constructor(assetId: string, client: CoreClient) {
-    this.assetId = assetId;
+  constructor(chatId: string, client: CoreClient) {
+    this.chatId = chatId;
     this.#client = client;
+  }
+
+  /**
+   * Shows the chat as a new one without asking the core, for a chat the window just named: the core has nothing of it
+   * until its first message.
+   */
+  showNew(provider: AgentProviderId): void {
+    if (this.#loading !== null) return;
+    this.#loading = Promise.resolve();
+    this.state.patch({ chat: newChatState(provider) });
   }
 
   /** Reads the chat once; changes that arrive meanwhile apply after it, if the state it read does not hold them yet. */
@@ -318,9 +348,31 @@ export class ChatSession {
     return this.#loading;
   }
 
+  /**
+   * Reads the chat as it shows: once, and again when it may have missed changes. A chat the window keeps follows the
+   * core's changes meanwhile, so it shows as it is at once.
+   */
+  refresh(): Promise<void> {
+    if (this.#loading === null) return this.load();
+    return this.#stale ? this.reload() : this.#loading;
+  }
+
+  /** Marks the chat as one that may have missed changes, which it reads again as it shows. */
+  markStale(): void {
+    if (this.#loading !== null) this.#stale = true;
+  }
+
+  /** Whether the chat has nothing yet: no message on its way or in the conversation, as before its first message. */
+  isEmpty(): boolean {
+    const { chat } = this.state.get();
+    if (this.busy()) return false;
+    return chat === null || (chat.items.length === 0 && chat.queue.length === 0 && chat.earlier === null);
+  }
+
   /** Reads the chat again, as after the window reconnects to the core. The chat it shows stays until then. */
   reload(): Promise<void> {
     if (this.#loading === null) return Promise.resolve();
+    this.#stale = false;
     this.#loading = this.#read();
     return this.#loading;
   }
@@ -372,7 +424,7 @@ export class ChatSession {
       if (before === null) return;
       this.state.patch({ earlier: { from, items: had?.items ?? [], next: before, loading: true } });
       try {
-        const page = await this.#client.query("chat.earlier", { assetId: this.assetId, before });
+        const page = await this.#client.query("chat.earlier", { chatId: this.chatId, before });
         const kept = earlierOf(this.state.get());
         if (kept === null || kept.from !== from) return;
         const known = new Set(kept.items.map((item) => item.id));
@@ -390,7 +442,7 @@ export class ChatSession {
     this.#reading++;
     this.#pending = [];
     try {
-      const chat = await this.#client.query("chat.get", { assetId: this.assetId });
+      const chat = await this.#client.query("chat.get", { chatId: this.chatId });
       if (--this.#reading > 0) return;
       const pending = this.#pending;
       this.#pending = [];
@@ -399,17 +451,24 @@ export class ChatSession {
       if (--this.#reading > 0) return;
       this.#pending = [];
       if (this.state.get().chat === null) this.#loading = null;
+      else this.#stale = true;
       this.state.patch({ error: error instanceof Error ? error.message : String(error) });
     }
   }
 
   /**
-   * Sends the text with the queued comments, given by id. A message that starts or steers a turn shows in the
-   * conversation at once, before the core answers; one that waits for the turn to end shows in the queue once the core
-   * took it. Resolves true once the core took it, also when the answer was lost but the conversation shows it, and false
-   * when it refused it, which the error says.
+   * Sends the text with the queued comments of the asset on screen, given by id. A message to a chat the core has no
+   * item of yet starts the chat. A message that starts or steers a turn shows in the conversation at once, before the
+   * core answers; one that waits for the turn to end shows in the queue once the core took it. Resolves true once the
+   * core took it, also when the answer was lost but the conversation shows it, and false when it refused it, which the
+   * error says.
    */
-  async send(text: string, when: "now" | "queue" = "now", comments: readonly string[] = []): Promise<boolean> {
+  async send(
+    assetId: string,
+    text: string,
+    when: "now" | "queue" = "now",
+    comments: readonly string[] = [],
+  ): Promise<boolean> {
     if (this.busy()) return false;
     const itemId = `arcue:user:${newId()}`;
     const status = this.state.get().chat?.status ?? "idle";
@@ -428,7 +487,13 @@ export class ChatSession {
       : null;
     this.state.patch({ sending: true, error: null, outgoing });
     try {
-      const { delivered } = await this.#client.execute("chat.send", { assetId: this.assetId, text, when, itemId });
+      const { delivered } = await this.#client.execute("chat.send", {
+        chatId: this.chatId,
+        assetId,
+        text,
+        when,
+        itemId,
+      });
       const view = this.state.get();
       const shown = view.chat?.items.some((item) => item.id === itemId) ?? false;
       const mine = view.outgoing?.item.id === itemId;
@@ -458,7 +523,7 @@ export class ChatSession {
     if (this.busy()) return;
     this.state.patch({ retrying: itemId, error: null });
     try {
-      await this.#client.execute("chat.resume", { assetId: this.assetId, itemId });
+      await this.#client.execute("chat.resume", { chatId: this.chatId, itemId });
     } catch (error) {
       this.state.patch({ retrying: null, error: error instanceof Error ? error.message : String(error) });
       return;
@@ -470,18 +535,16 @@ export class ChatSession {
   }
 
   stop(): Promise<void> {
-    return this.#once("stop", () => this.#quiet(() => this.#client.execute("chat.stop", { assetId: this.assetId })));
+    return this.#once("stop", () => this.#quiet(() => this.#client.execute("chat.stop", { chatId: this.chatId })));
   }
 
   resume(): Promise<void> {
-    return this.#once("resume", () =>
-      this.#quiet(() => this.#client.execute("chat.resume", { assetId: this.assetId })),
-    );
+    return this.#once("resume", () => this.#quiet(() => this.#client.execute("chat.resume", { chatId: this.chatId })));
   }
 
   unqueue(id: string): Promise<void> {
     return this.#once(`unqueue:${id}`, () =>
-      this.#quiet(() => this.#client.execute("chat.unqueue", { assetId: this.assetId, id })),
+      this.#quiet(() => this.#client.execute("chat.unqueue", { chatId: this.chatId, id })),
     );
   }
 
@@ -493,7 +556,7 @@ export class ChatSession {
     const running = this.#answering.get(itemId);
     if (running) return running;
     const run = this.#client
-      .execute("chat.answer", { assetId: this.assetId, itemId, answer })
+      .execute("chat.answer", { chatId: this.chatId, itemId, answer })
       .then(
         () => true,
         (error: unknown) => {
@@ -504,10 +567,6 @@ export class ChatSession {
       .finally(() => this.#answering.delete(itemId));
     this.#answering.set(itemId, run);
     return run;
-  }
-
-  clear(): Promise<void> {
-    return this.#once("clear", () => this.#quiet(() => this.#client.execute("chat.clear", { assetId: this.assetId })));
   }
 
   /** Runs the task unless the same one still runs, so a button clicked again before it ends acts once. */

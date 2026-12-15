@@ -163,16 +163,6 @@ export const viewStateSchema = z.object({
   box: savedBoxSchema.optional(),
   /** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
   note: z.string().max(100_000).optional(),
-  /** Text typed in the tab's chat with an agent, not sent yet. */
-  chat: z.string().max(100_000).optional(),
-  /**
-   * Answers typed or chosen for the agent's questions in the tab's chat, not sent yet, by the request's item id and the
-   * question's id. Answers to questions that hide what is typed, such as a password, stay out.
-   */
-  answers: z
-    .record(z.string().min(1), z.record(z.string().min(1), z.string().max(10_000)))
-    .optional()
-    .catch(undefined),
   /**
    * True when the tab never showed the model, as while it loaded or after it failed to load: only what the person typed
    * and the comment box count, and the rest stands in for a view it never had.
@@ -196,12 +186,40 @@ export const savedTabSchema = z.object({
   view: viewStateSchema.nullable(),
 });
 
-/** A window's asset tabs, in order, the index of the active one, and the agent chat it shows. */
+/** The most chats whose unsent text a window keeps. */
+export const MAX_CHAT_DRAFTS = 50;
+
+/**
+ * A window's asset tabs, in order, the index of the active one, the agent chat it shows, and the text typed in its
+ * chats that is not sent yet, as in a chat's box, its answers to the agent or its name.
+ */
 export const windowTabsSchema = z.object({
   tabs: z.array(savedTabSchema).max(500),
   active: z.int().min(0).nullable(),
   /** The chat beside the tabs; null or left out for a new chat. */
   chat: chatIdSchema.nullable().optional(),
+  /** The new chat the window named last, while it has unsent text and another chat shows: New chat goes back to it. */
+  newChat: chatIdSchema.optional().catch(undefined),
+  /** Text typed in a chat's box and not sent yet, by chat. Drafts that do not parse are dropped. */
+  drafts: z
+    .record(chatIdSchema, z.string().min(1).max(100_000))
+    .refine((drafts) => Object.keys(drafts).length <= MAX_CHAT_DRAFTS)
+    .optional()
+    .catch(undefined),
+  /**
+   * Answers typed or chosen for the agent's questions and not sent yet, by chat, then by the request's item id and the
+   * question's id. Answers to questions that hide what is typed, such as a password, stay out.
+   */
+  answers: z
+    .record(chatIdSchema, z.record(z.string().min(1), z.record(z.string().min(1), z.string().max(10_000))))
+    .refine((answers) => Object.keys(answers).length <= MAX_CHAT_DRAFTS)
+    .optional()
+    .catch(undefined),
+  /** A chat's name as the person types it, before they name the chat with it. */
+  renaming: z
+    .object({ chatId: chatIdSchema, name: z.string().max(200) })
+    .optional()
+    .catch(undefined),
 });
 
 export type DisplayMode = z.output<typeof displayModeSchema>;

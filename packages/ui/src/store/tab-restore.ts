@@ -58,6 +58,12 @@ export class TabRestore {
     return this.#generation;
   }
 
+  /** A saved session to bring back: its tabs open on the next connection, and its chat and unsent text show at once. */
+  restoreSession(saved: WindowTabs): void {
+    this.pending(saved);
+    this.#store.restoreChat(saved);
+  }
+
   /** Saved tabs to open on the next connection: a restored session, or tabs a page saved. */
   pending({ tabs, active }: WindowTabs): void {
     this.#unopened = [...tabs];
@@ -65,7 +71,10 @@ export class TabRestore {
     this.#wantActive = active === null ? null : (tabs[active]?.path ?? null);
   }
 
-  /** The asset tabs in order with what each shows, then saved tabs not open again yet. The saved active tab wins. */
+  /**
+   * The asset tabs in order with what each shows, then saved tabs not open again yet, with the window's chat and its
+   * unsent text. The saved active tab wins.
+   */
   tabs(): WindowTabs {
     const { tabs, active } = this.#store.state.get();
     const saved: SavedTab[] = [];
@@ -80,7 +89,7 @@ export class TabRestore {
     const open = new Set(saved.map((tab) => tab.path));
     saved.push(...this.#unopened.filter((tab) => !open.has(tab.path)));
     const wanted = this.#wantActive === null ? -1 : saved.findIndex((tab) => tab.path === this.#wantActive);
-    return { tabs: saved, active: wanted >= 0 ? wanted : activeIndex };
+    return { tabs: saved, active: wanted >= 0 ? wanted : activeIndex, ...this.#store.savedChat() };
   }
 
   /**

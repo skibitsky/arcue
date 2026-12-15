@@ -55,15 +55,6 @@ const THUMBNAIL_ATTEMPTS = 3;
 
 /** Where a split adds a pane: right of the focused one, or below it. */
 export type SplitDirection = "right" | "down";
-
-/** Answers started for the agent's questions, by the request's item id and the question's id. */
-export type ChatAnswers = Readonly<Record<string, Readonly<Record<string, string>>>>;
-
-const NO_ANSWERS: ChatAnswers = {};
-
-function answerKey(itemId: string, questionId: string): string {
-  return `${itemId}\u0000${questionId}`;
-}
 let nextBoxId = 1;
 
 export type ToastKind = "copied" | "info" | "alert";
@@ -180,10 +171,6 @@ export interface SessionState {
   box: CommentBox | null;
   /** Text typed in the field for a comment without a pin, which is no comment yet. */
   note: string;
-  /** Text typed for the agent, not sent yet. */
-  chatDraft: string;
-  /** Answers started for the agent's questions, by the request's item id and the question's id, until they are sent. */
-  answers: ChatAnswers;
   /** Text typed in the tab's field for the model's new file name, without its extension, or null while it is closed. */
   rename: string | null;
   /** A draft that was just added, which the queue flashes. */
@@ -259,17 +246,13 @@ export class AssetSession {
   #sending: Promise<boolean> | null = null;
   #warningSequence = 0;
   #offerDismissed = false;
-  #reported: Pick<SessionState, "box" | "note" | "chatDraft" | "rename" | "answers"> = {
+  #reported: Pick<SessionState, "box" | "note" | "rename"> = {
     box: null,
     note: "",
-    chatDraft: "",
     rename: null,
-    answers: NO_ANSWERS,
   };
   /** Whether the first refresh read the view the tab starts from, so a report before it never replaces that view. */
   #savedViewRead = false;
-  /** The answers that hide what is typed, which the view state leaves out, by request and question. */
-  readonly #secretAnswers = new Set<string>();
   #disposed = false;
 
   constructor(summary: AssetSummary, host: SessionHost) {
@@ -306,8 +289,6 @@ export class AssetSession {
       selection: null,
       box: null,
       note: "",
-      chatDraft: "",
-      answers: NO_ANSWERS,
       rename: null,
       added: null,
       warnings: [],
@@ -318,22 +299,14 @@ export class AssetSession {
   }
 
   /**
-   * The open box, the typed note, message, answers and file name travel with the view state, so the core and the
-   * window's saved session always have text that is no comment, message or name yet.
+   * The open box, the typed note and the typed file name travel with the view state, so the core and the window's saved
+   * session always have text that is no comment or name yet.
    */
   #onUnsavedChange(): void {
-    const { box, note, chatDraft, rename, answers } = this.state.get();
+    const { box, note, rename } = this.state.get();
     const reported = this.#reported;
-    if (
-      box === reported.box &&
-      note === reported.note &&
-      chatDraft === reported.chatDraft &&
-      rename === reported.rename &&
-      answers === reported.answers
-    ) {
-      return;
-    }
-    this.#reported = { box, note, chatDraft, rename, answers };
+    if (box === reported.box && note === reported.note && rename === reported.rename) return;
+    this.#reported = { box, note, rename };
     this.#scheduleReport();
   }
 
@@ -625,14 +598,12 @@ export class AssetSession {
     }
   }
 
-  /** Puts back the text a saved view kept that is no comment, message or name yet, where the tab has none typed. */
+  /** Puts back the text a saved view kept that is no comment or name yet, where the tab has none typed. */
   #restoreTyped(saved: ViewState): void {
-    const { note, chatDraft, rename, answers } = this.state.get();
+    const { note, rename } = this.state.get();
     const restored: Partial<SessionState> = {
       ...(saved.note && note === "" ? { note: saved.note } : {}),
-      ...(saved.chat && chatDraft === "" ? { chatDraft: saved.chat } : {}),
       ...(saved.rename !== undefined && rename === null ? { rename: saved.rename } : {}),
-      ...(saved.answers && answers === NO_ANSWERS ? { answers: saved.answers } : {}),
     };
     this.state.patch(restored);
   }
@@ -1440,29 +1411,6 @@ export class AssetSession {
     this.deselect();
   }
 
-  setChatDraft(chatDraft: string): void {
-    this.state.patch({ chatDraft });
-  }
-
-  /** Keeps a started answer to one of the agent's questions until it is sent. A secret one stays out of the view state. */
-  setAnswer(itemId: string, questionId: string, value: string, secret = false): void {
-    const key = answerKey(itemId, questionId);
-    if (secret) this.#secretAnswers.add(key);
-    else this.#secretAnswers.delete(key);
-    const { answers } = this.state.get();
-    this.state.patch({ answers: { ...answers, [itemId]: { ...answers[itemId], [questionId]: value } } });
-  }
-
-  /** Drops the answers started for one of the agent's requests, as once they were sent. */
-  forgetAnswers(itemId: string): void {
-    const { answers } = this.state.get();
-    if (!(itemId in answers)) return;
-    const { [itemId]: _sent, ...rest } = answers;
-    for (const key of [...this.#secretAnswers])
-      if (key.startsWith(answerKey(itemId, ""))) this.#secretAnswers.delete(key);
-    this.state.patch({ answers: Object.keys(rest).length > 0 ? rest : NO_ANSWERS });
-  }
-
   setNoteText(note: string): void {
     this.state.patch({ note });
   }
@@ -2001,7 +1949,7 @@ export class AssetSession {
     const offer = this.#offerDismissed ? { relinkOfferDismissed: true } : {};
     const saved = this.#savedView;
     if (saved) {
-      const { box, note: _note, chat: _chat, rename: _rename, answers: _answers, ...view } = saved;
+      const { box, note: _note, rename: _rename, ...view } = saved;
       return { ...view, ...offer, ...(box ? { box } : {}), ...typed };
     }
     const viewport = this.#viewport;
@@ -2021,29 +1969,14 @@ export class AssetSession {
     };
   }
 
-  /** What the person typed in the tab that is no comment, message or name yet, as a view state keeps it. */
-  #typed(): Pick<ViewState, "box" | "note" | "chat" | "rename" | "answers"> {
-    const { box, note, chatDraft, rename, answers } = this.state.get();
-    const shown = this.#shownAnswers(answers);
+  /** What the person typed in the tab that is no comment or name yet, as a view state keeps it. */
+  #typed(): Pick<ViewState, "box" | "note" | "rename"> {
+    const { box, note, rename } = this.state.get();
     return {
       ...(box ? { box: savedBox(box) } : {}),
       ...(note !== "" ? { note } : {}),
-      ...(chatDraft !== "" ? { chat: chatDraft } : {}),
       ...(rename !== null ? { rename } : {}),
-      ...(shown ? { answers: shown } : {}),
     };
-  }
-
-  /** The started answers a view state keeps: all but the secret ones, or null when none is left. */
-  #shownAnswers(answers: ChatAnswers): ChatAnswers | null {
-    const kept: Record<string, Record<string, string>> = {};
-    for (const [itemId, questions] of Object.entries(answers)) {
-      for (const [questionId, value] of Object.entries(questions)) {
-        if (value === "" || this.#secretAnswers.has(answerKey(itemId, questionId))) continue;
-        kept[itemId] = { ...kept[itemId], [questionId]: value };
-      }
-    }
-    return Object.keys(kept).length > 0 ? kept : null;
   }
 
   async reportState(): Promise<void> {
