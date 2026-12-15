@@ -714,6 +714,7 @@ export class ChatService {
         title: null,
         earlier: null,
         frozen: null,
+        model: null,
       },
       queue: [],
       thread: null,
@@ -776,6 +777,7 @@ export class ChatService {
       title: null,
       earlier: null,
       frozen: readOnly,
+      model: null,
     };
   }
 
