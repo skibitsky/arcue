@@ -171,6 +171,9 @@ export class CodexProvider implements AgentProvider {
   #signingInOver: string | null = null;
   #loginId: string | null = null;
   #requiresAuth = true;
+  /** Account reads sent, and the latest whose answer counts: an earlier read Codex answers after it tells nothing new. */
+  #accountReads = 0;
+  #accountAnswered = 0;
   #limits: RateLimitSnapshot | null = null;
   #ownSignIn = false;
 
@@ -629,13 +632,15 @@ export class CodexProvider implements AgentProvider {
    * are read again for it. `refreshToken` makes Codex check the sign-in with OpenAI, as after a refused request.
    */
   async #readAccount(session: Session, refreshToken = false): Promise<void> {
+    const read = ++this.#accountReads;
     let result: ReturnType<typeof accountReadResult.parse>;
     try {
       result = accountReadResult.parse(await session.rpc.request("account/read", { refreshToken }));
     } catch (error) {
       throw new AgentProblemError(requestProblem(error));
     }
-    if (this.#session !== session) return;
+    if (this.#session !== session || read < this.#accountAnswered) return;
+    this.#accountAnswered = read;
     const before = this.#status.account;
     this.#requiresAuth = result.requiresOpenaiAuth !== false;
     const { account } = result;

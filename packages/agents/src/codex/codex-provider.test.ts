@@ -524,6 +524,32 @@ describe("CodexProvider", () => {
     expect(provider.status).toMatchObject({ state: "signed-out", account: null, usage: null });
   });
 
+  it("stays signed out when Codex answers a read of the account from before the sign-out last", async () => {
+    const { provider, fake } = setup();
+    await provider.check();
+    const codex = fake();
+    let release: () => void = () => undefined;
+    let reads = 0;
+    codex.handle("account/read", () => {
+      const answer = {
+        account: codex.signedIn ? { type: "chatgpt", email: "artist@example.com", planType: "plus" } : null,
+        requiresOpenaiAuth: true,
+      };
+      if (++reads > 1) return answer;
+      return new Promise((resolve) => {
+        release = () => resolve(answer);
+      });
+    });
+    const checking = provider.check();
+    await settle();
+    await provider.signOut();
+    expect(provider.status.state).toBe("signed-out");
+    release();
+    await checking;
+    await settle();
+    expect(provider.status).toMatchObject({ state: "signed-out", account: null });
+  });
+
   it("merges usage updates, which carry only the windows that changed", async () => {
     const { provider, fake } = setup();
     await provider.check();
