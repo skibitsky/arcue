@@ -556,6 +556,7 @@ export class WorkspaceStore {
       }),
     );
     const shown = this.state.get().chat.id;
+    for (const [chatId, chat] of this.#chats) if (chatId !== shown) chat.markStale();
     const current = this.#chats.get(shown);
     const unsent = this.#named.has(shown) && (current?.isEmpty() ?? true);
     await Promise.all([unsent ? undefined : current?.reload(), this.chats.reload()]);

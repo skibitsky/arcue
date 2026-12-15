@@ -2014,9 +2014,10 @@ describe("the chat list", () => {
     await user.click(within(row(panel, "Chat 2")).getByRole("button", { name: /Chat 2/ }));
     await user.click(within(panel).getByRole("button", { name: "Chats" }));
     const reads = calls(client, "chat.get").length;
-    fireEvent.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
+    await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
     expect(within(panel).getByText("First message 1")).toBeTruthy();
-    expect(calls(client, "chat.get").length).toBe(reads + 1);
+    await act(() => flush());
+    expect(calls(client, "chat.get").length).toBe(reads);
   });
 
   it("opens a chat whose model is gone quietly, without a tab for the model", async () => {

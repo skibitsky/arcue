@@ -786,7 +786,7 @@ describe("the window's chat", () => {
     expect(store.chats.summary(first)).toMatchObject({ preview: "Make the arms longer", status: "working" });
   });
 
-  it("shows a chat it read at once when it opens it again, then reads it again", async () => {
+  it("shows a chat it keeps at once and as it is now when it opens it again, without reading it again", async () => {
     const { store, client, session } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
     await flush();
     store.openChat(chatSeed(1).id);
@@ -801,9 +801,10 @@ describe("the window's chat", () => {
       store
         .currentChat()
         .state.get()
-        .chat?.items.map((item) => item.kind),
-    ).toEqual(["user"]);
-    expect(calls(client, "chat.get")).toHaveLength(reads + 1);
+        .chat?.items.map((item) => (item.kind === "user" ? item.text : item.kind)),
+    ).toContain("Again");
+    await flush();
+    expect(calls(client, "chat.get")).toHaveLength(reads);
   });
 
   it("brings an earlier chat's latest model forward: its tab, or a new tab that opens it, once however fast", async () => {

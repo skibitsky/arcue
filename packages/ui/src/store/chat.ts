@@ -322,6 +322,8 @@ export class ChatSession {
   /** When a page that failed to read may be asked for again. */
   #earlierAfter = 0;
   #loading: Promise<void> | null = null;
+  /** Whether the chat may have missed changes, as while the window was away from the core, so it reads itself again. */
+  #stale = false;
   #pending: ChatBatch[] = [];
   #reading = 0;
   readonly #running = new Map<string, Promise<void>>();
@@ -347,9 +349,18 @@ export class ChatSession {
     return this.#loading;
   }
 
-  /** Reads the chat, or reads it again when it was read before, as when it shows again after the window left it. */
+  /**
+   * Reads the chat as it shows: once, and again when it may have missed changes. A chat the window keeps follows the
+   * core's changes meanwhile, so it shows as it is at once.
+   */
   refresh(): Promise<void> {
-    return this.#loading === null ? this.load() : this.reload();
+    if (this.#loading === null) return this.load();
+    return this.#stale ? this.reload() : this.#loading;
+  }
+
+  /** Marks the chat as one that may have missed changes, which it reads again as it shows. */
+  markStale(): void {
+    if (this.#loading !== null) this.#stale = true;
   }
 
   /** Whether the chat has nothing yet: no message on its way or in the conversation, as before its first message. */
@@ -362,6 +373,7 @@ export class ChatSession {
   /** Reads the chat again, as after the window reconnects to the core. The chat it shows stays until then. */
   reload(): Promise<void> {
     if (this.#loading === null) return Promise.resolve();
+    this.#stale = false;
     this.#loading = this.#read();
     return this.#loading;
   }
@@ -440,6 +452,7 @@ export class ChatSession {
       if (--this.#reading > 0) return;
       this.#pending = [];
       if (this.state.get().chat === null) this.#loading = null;
+      else this.#stale = true;
       this.state.patch({ error: error instanceof Error ? error.message : String(error) });
     }
   }

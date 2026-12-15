@@ -120,15 +120,18 @@ describe("ChatSession", () => {
 });
 
 describe("ChatSession for a new chat", () => {
-  it("shows a chat the window named as new without reading it, and reads it once it shows again", async () => {
+  it("shows a chat the window named as new without reading it, and reads it once it may have missed changes", async () => {
     const core = new ChatCore();
     const session = new ChatSession(CHAT, core.client);
     session.showNew("codex");
     expect(session.state.get().chat).toMatchObject({ provider: "codex", items: [], status: "idle" });
     expect(session.isEmpty()).toBe(true);
     await session.load();
+    await session.refresh();
     expect(core.reads).toHaveLength(0);
+    session.markStale();
     const refreshing = session.refresh();
+    void session.refresh();
     expect(core.reads).toHaveLength(1);
     core.answer(chat({ version: 1, items: [{ kind: "agent", id: "a", text: "Hi" }] }));
     await refreshing;
