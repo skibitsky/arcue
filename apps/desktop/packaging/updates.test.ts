@@ -52,7 +52,6 @@ describe("updateManifest", () => {
     expect(manifest.summary).toBe("Arcue updates itself. No more downloads.");
     expect(manifest.files.map((file) => `${file.platform}-${file.arch}-${file.kind}`)).toEqual([
       "darwin-arm64-dmg",
-      "darwin-x64-dmg",
       "win32-arm64-setup",
       "win32-x64-setup",
       "linux-arm64-deb",

@@ -4,7 +4,6 @@ import { installers } from "./layout.ts";
 /** Which computer each release file is for, in the order the install table lists them. */
 const DOWNLOADS: { computer: string; platform: Platform; arch: Arch; kind: Installer["kind"] }[] = [
   { computer: "Mac with Apple silicon", platform: "darwin", arch: "arm64", kind: "dmg" },
-  { computer: "Mac with an Intel processor", platform: "darwin", arch: "x64", kind: "dmg" },
   { computer: "Windows on x64", platform: "win32", arch: "x64", kind: "setup" },
   { computer: "Windows on Arm", platform: "win32", arch: "arm64", kind: "setup" },
   { computer: "Debian or Ubuntu on x64", platform: "linux", arch: "x64", kind: "deb" },

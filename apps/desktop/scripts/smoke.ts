@@ -113,9 +113,8 @@ async function runningWithin(env: NodeJS.ProcessEnv, ms: number): Promise<void> 
 }
 
 /**
- * Runs an `arcue open` until the app answers it, for up to 3 minutes. Under Rosetta, the app and its window's helpers
- * are translated as they first start, and without a GPU a window busy with its first models can outlast what the
- * command line waits for.
+ * Runs an `arcue open` until the app answers it, for up to 3 minutes. Without a GPU, a window busy with its first
+ * models can outlast what the command line waits for.
  */
 async function openOnceAnswered(args: readonly string[], env: NodeJS.ProcessEnv): Promise<Result> {
   const deadline = Date.now() + 180_000;

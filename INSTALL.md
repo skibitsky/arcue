@@ -39,25 +39,23 @@ The desktop app shows models in its own window and installs the `arcue` command,
 | Computer | File |
 |---|---|
 | Mac with Apple silicon | `Arcue-mac-arm64.dmg` |
-| Mac with an Intel processor | `Arcue-mac-x64.dmg` |
 | Windows on x64 | `Arcue-win-x64-setup.exe` |
 | Windows on Arm | `Arcue-win-arm64-setup.exe` |
 | Debian or Ubuntu | `Arcue-linux-amd64.deb`, or `Arcue-linux-arm64.deb` on Arm |
 | Other Linux | `Arcue-linux-x64.tar.gz`, or `Arcue-linux-arm64.tar.gz` on Arm |
 
-Arcue needs macOS 13 or later, Windows 10 or later, or a 64-bit Linux desktop.
+Arcue needs a Mac with Apple silicon and macOS 13 or later, Windows 10 or later, or a 64-bit Linux desktop.
 
 Open Arcue once after you install it, so the `arcue` command can find it and start it later: from the applications menu, with `open -a Arcue` on macOS, or with `Start-Process "$env:LOCALAPPDATA\Programs\Arcue\Arcue.exe"` on Windows. `arcue open <file>` with the app's own command starts it too.
 
 ### macOS
 
 ```sh
-if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then arch=arm64; else arch=x64; fi
 dir=$(mktemp -d)
-curl -fL -o "$dir/Arcue-mac-$arch.dmg" "https://github.com/skibitsky/arcue/releases/latest/download/Arcue-mac-$arch.dmg"
+curl -fL -o "$dir/Arcue-mac-arm64.dmg" "https://github.com/skibitsky/arcue/releases/latest/download/Arcue-mac-arm64.dmg"
 mkdir "$dir/volume"
 copied=no
-if hdiutil attach "$dir/Arcue-mac-$arch.dmg" -nobrowse -readonly -mountpoint "$dir/volume"; then
+if hdiutil attach "$dir/Arcue-mac-arm64.dmg" -nobrowse -readonly -mountpoint "$dir/volume"; then
   ditto "$dir/volume/Arcue.app" "$dir/Arcue.app" && copied=yes
   hdiutil detach "$dir/volume"
 fi

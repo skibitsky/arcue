@@ -17,15 +17,13 @@ const summary = await readFile(summaryFile, "utf8").catch(() => {
 
 const signing = async (target: string) =>
   signingFolder ? (await readFile(join(signingFolder, target), "utf8")).trim() : "unsigned";
-const [macArm, macIntel, windowsX64, windowsArm] = await Promise.all(
-  ["mac-arm64", "mac-x64", "win-x64", "win-arm64"].map(signing),
-);
+const [mac, windowsX64, windowsArm] = await Promise.all(["mac-arm64", "win-x64", "win-arm64"].map(signing));
 process.stdout.write(
   releaseNotes({
     repository: process.env.GITHUB_REPOSITORY ?? "skibitsky/arcue",
     tag,
     summary,
-    macNotarized: macArm === "notarized" && macIntel === "notarized",
+    macNotarized: mac === "notarized",
     windowsSigned: windowsX64 === "signed" && windowsArm === "signed",
     latest: process.env.LATEST === "true",
   }),
