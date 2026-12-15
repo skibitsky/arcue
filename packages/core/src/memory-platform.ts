@@ -5,6 +5,7 @@ import { dirname, findGitRoot, joinPath, normalizePath, pathInside } from "./pat
 import type {
   AgentHost,
   Clock,
+  Database,
   DirectoryEntry,
   FileChange,
   FileStat,
@@ -56,6 +57,8 @@ export interface MemoryPlatformOptions {
   lockTimeoutMs?: number;
   /** Runs agents. Without it, as in the web host, the person cannot chat with an agent. */
   agents?: AgentHost;
+  /** Opens a database for the core, as a host opens `arcue.db`. Without it, as in the web host, the core keeps none. */
+  openDatabase?: () => Database;
 }
 
 const encoder = new TextEncoder();
@@ -79,6 +82,7 @@ export class MemoryPlatform implements Platform {
   readonly #locks = new Map<string, LockQueue>();
   readonly #lockTimeoutMs: number | undefined;
   readonly agents: AgentHost | undefined;
+  readonly openDatabase: (() => Database) | undefined;
 
   constructor(options: MemoryPlatformOptions = {}) {
     this.clock = options.clock ?? new ManualClock();
@@ -88,6 +92,7 @@ export class MemoryPlatform implements Platform {
     this.#startImportWorker = options.startImportWorker;
     this.#lockTimeoutMs = options.lockTimeoutMs;
     this.agents = options.agents;
+    this.openDatabase = options.openDatabase;
     for (const [path, data] of Object.entries(options.files ?? {})) this.#write(this.#resolve(path, true), data);
     for (const [path, target] of Object.entries(options.symlinks ?? {})) this.#link(path, target);
   }

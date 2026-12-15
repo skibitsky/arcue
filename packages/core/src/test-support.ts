@@ -32,6 +32,7 @@ import { joinPath } from "./paths";
 import type { AgentHost, ImportWorker, Platform, Unlock } from "./platform";
 import { REVIEWS_LOCK, SETTINGS_LOCK } from "./review-store";
 import { BROKEN_SETTINGS_FILE } from "./settings";
+import { openTestDatabase, testDatabaseFile } from "./test-database";
 
 /** A square grid of `grid` × `grid` vertices on the XY plane, `size` meters wide, from `offset`. */
 export interface FakeMesh {
@@ -359,6 +360,7 @@ export class RecordingPlatform extends MemoryPlatform {
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
       agents: this.agents,
+      ...(this.openDatabase ? { openDatabase: this.openDatabase } : {}),
     };
   }
 
@@ -546,10 +548,20 @@ const testClockTime = (ms: number) => new Date(ms).toISOString().slice(11, 16);
  */
 export async function startTestCore(
   files: Record<string, string | Uint8Array>,
-  options: { clipboard?: boolean; core?: Partial<ArcueCoreOptions>; lockTimeoutMs?: number; agents?: AgentHost } = {},
+  options: {
+    clipboard?: boolean;
+    core?: Partial<ArcueCoreOptions>;
+    lockTimeoutMs?: number;
+    agents?: AgentHost;
+    /** Gives the cores a database, in a SQLite file of the test's own that each core opens, as a host opens `arcue.db`. */
+    database?: boolean;
+  } = {},
 ): Promise<TestCore> {
   const clock = new ManualClock(Date.UTC(2026, 9, 8, 14, 2));
+  const databaseFile = options.database ? testDatabaseFile() : null;
+  if (databaseFile) onTestFinished(() => databaseFile.remove());
   const platform = new RecordingPlatform({
+    ...(databaseFile ? { openDatabase: () => openTestDatabase(databaseFile.path) } : {}),
     files,
     clock,
     importers: [fakeImporter],

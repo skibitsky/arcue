@@ -62,6 +62,7 @@ import {
 import type { AssetFiles, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
 import { withCopies } from "./copies-platform";
+import { ArcueDatabase } from "./database";
 import { readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
@@ -262,6 +263,8 @@ export class ArcueCore {
   /** Agents whose sign-in `agent.connect` is starting. */
   readonly #startingSignIn = new Set<AgentProviderId>();
   readonly #chats: ChatService;
+  /** Arcue's own database, where the host keeps one; null in a browser. */
+  #database: ArcueDatabase | null = null;
   readonly #history: VersionHistory;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
@@ -271,6 +274,7 @@ export class ArcueCore {
   /** Creates the core, reads its settings and watches them. */
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
+    core.#openDatabase();
     await core.#settings.start(core.#onError);
     await core.#applySignIns();
     return core;
@@ -424,7 +428,16 @@ export class ArcueCore {
     }
     this.#assets.clear();
     this.#settings.dispose();
+    this.#database?.close();
+    this.#database = null;
     for (const unregister of this.#unregister.splice(0)) unregister();
+  }
+
+  /** Opens Arcue's database where the host keeps one, on this build's schema. */
+  #openDatabase(): void {
+    const open = this.#platform.openDatabase;
+    if (!open) return;
+    this.#database = ArcueDatabase.open(open.call(this.#platform), this.#log);
   }
 
   #registerHandlers(): void {
