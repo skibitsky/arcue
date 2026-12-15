@@ -11,7 +11,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { STONE_RESONATOR_PATH } from "../../dev/sample-data";
-import { flush, NOW, setup, TestViewport } from "../test-helpers";
+import { flush, holdCommand, NOW, setup, TestViewport } from "../test-helpers";
 import { Workspace } from "./Workspace";
 
 const CODEX: AgentStatus = {
@@ -235,6 +235,45 @@ describe("ChatPanel", () => {
       { chatId, itemId: "r1", answer: { type: "answers", answers: { color: "Moss green" } } },
     ]);
     expect(store.answers.get()).toEqual({});
+  });
+
+  it("puts a message that could not reach a chat another window deleted meanwhile in the box of the chat that shows", async () => {
+    const earlier = "chat_01kc0000000000000000000011";
+    const { client, chat, store } = await renderStone({
+      agents: [CODEX],
+      settings: CONNECTED,
+      chats: [
+        {
+          id: earlier,
+          title: "Longer arms",
+          preview: "Make the arms longer",
+          models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+          updatedAt: NOW.getTime(),
+        },
+      ],
+    });
+    await act(async () => {
+      store.openChat(earlier);
+      await flush();
+    });
+    const user = userEvent.setup();
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "And the legs");
+    const sends = holdCommand(client, "chat.send");
+    await user.keyboard("{Enter}");
+    expect(sends).toHaveLength(1);
+    await act(async () => {
+      await client.execute("chat.delete", { chatId: earlier });
+      await flush();
+    });
+    const shown = store.state.get().chat.id;
+    expect(shown).not.toBe(earlier);
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "Typed since");
+    await act(async () => {
+      sends[0]?.refuse(new Error("This chat was deleted."));
+      await flush();
+    });
+    expect(store.draft(shown)).toBe("And the legs\n\nTyped since");
+    expect(store.draft(earlier)).toBe("");
   });
 
   it("marks the chosen option of the agent's question as pressed", async () => {

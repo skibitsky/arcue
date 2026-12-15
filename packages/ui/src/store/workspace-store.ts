@@ -238,6 +238,8 @@ export class WorkspaceStore {
   readonly #bringing = new Set<string>();
   /** The new chats the window named, which the core has nothing of until their first message. */
   readonly #named = new Set<string>();
+  /** The chats that left the list for good while the window had them, whose returned text goes to the chat it shows. */
+  readonly #gone = new Set<string>();
   #chatRestored = false;
   readonly #summaries = new Map<string, AssetSummary>();
   readonly #openings = new Map<string, OpeningTab>();
@@ -359,6 +361,7 @@ export class WorkspaceStore {
    * again only goes back to it from the list.
    */
   openChat(chatId: string): void {
+    this.#gone.delete(chatId);
     const { chat } = this.state.get();
     if (chat.id === chatId) {
       if (chat.list) this.#setChat({ ...chat, list: false });
@@ -418,6 +421,16 @@ export class WorkspaceStore {
     const { [chatId]: before, ...rest } = this.drafts.get();
     if (before === text || (before === undefined && text === "")) return;
     this.drafts.set(text === "" ? rest : { ...rest, [chatId]: text });
+  }
+
+  /**
+   * Puts text that did not reach a chat back in its box, before what was typed there since. Once the chat is gone, as
+   * when another window deleted it meanwhile, the text goes to the box of the chat the window shows.
+   */
+  returnDraft(chatId: string, text: string): void {
+    const target = this.#gone.has(chatId) ? this.state.get().chat.id : chatId;
+    const typed = this.draft(target);
+    this.setDraft(target, typed.trim() === "" ? text : `${text}\n\n${typed}`);
   }
 
   /** The answers started for one of the agent's requests in a chat. */
@@ -589,6 +602,7 @@ export class WorkspaceStore {
 
   /** A chat left the list for good. The window forgets it; when it showed it, it shows a new chat with its text. */
   #chatGone(chatId: string): void {
+    this.#gone.add(chatId);
     const text = this.draft(chatId);
     this.setDraft(chatId, "");
     this.#forgetChatAnswers(chatId);

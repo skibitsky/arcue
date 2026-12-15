@@ -130,8 +130,7 @@ export function ChatPanel({
       if (text.trim() !== "") {
         store.setDraft(chatId, "");
         if (!(await session.addTextComment(text))) {
-          const typed = store.draft(chatId);
-          store.setDraft(chatId, typed.trim() === "" ? text : `${text}\n\n${typed}`);
+          store.returnDraft(chatId, text);
           return;
         }
       }
@@ -984,9 +983,7 @@ const Composer = memo(function Composer({
       when,
       drafts.map((comment) => comment.id),
     );
-    if (taken) return;
-    const typed = store.draft(chatId);
-    store.setDraft(chatId, typed.trim() === "" ? sent : `${sent}\n\n${typed}`);
+    if (!taken) store.returnDraft(chatId, sent);
   };
   const promptKey = useRef<() => void>(() => undefined);
   useLayoutEffect(() => {
