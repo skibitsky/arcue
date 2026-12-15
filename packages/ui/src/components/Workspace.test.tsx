@@ -2393,7 +2393,7 @@ describe("a chat across models", () => {
     });
   }
 
-  it("shows no line for the model on screen while the chat's own model opens in a tab", async () => {
+  it("shows no line for the model on screen and holds Send while the chat's own model opens in a tab", async () => {
     const { store, client } = await renderStone({ agents: [CODEX], settings: CONNECTED, chats: [beetleChat()] });
     const panel = await screen.findByRole("complementary", { name: "Agent chat" });
     await act(() => flush());
@@ -2403,12 +2403,17 @@ describe("a chat across models", () => {
     await act(() => flush());
     expect(store.bringing.get().chatId).toBe(CHAT_ID);
     expect(lines(panel)).toEqual(["Beetle.fbx"]);
+    const user = userEvent.setup();
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Shorter{Enter}");
+    expect(within(panel).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+    expect(client.calls.filter((call) => call.name === "chat.send")).toEqual([]);
     await act(async () => {
       opens[0]?.release();
       await flush();
     });
     expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
     expect(lines(panel)).toEqual(["Beetle.fbx"]);
+    expect(within(panel).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false);
     expect(seen.length).toBeGreaterThan(0);
     for (const shown of seen) expect(shown).not.toContain("StoneResonator.fbx");
   });

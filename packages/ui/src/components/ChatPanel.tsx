@@ -994,6 +994,7 @@ const Composer = memo(function Composer({
   const text = useSelect(store.drafts, (drafts) => drafts[chatId] ?? "");
   const review = useSelect(session?.state ?? NO_REVIEW, (view) => view.review);
   const sending = useSelect(chat.state, (view) => view.sending);
+  const modelComing = useSelect(store.bringing, (view) => view.chatId === chatId);
   const frozen = useSelect(chat.state, (view) => view.chat?.frozen ?? null);
   const onTheirWay = useSelect(chat.state, commentsOnTheirWay);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -1013,7 +1014,7 @@ const Composer = memo(function Composer({
   const name = status?.name ?? "the agent";
   const ready = status?.state === "ready" || status?.state === "stopped" || status?.state === "starting";
   const empty = text.trim() === "" && drafts.length === 0;
-  const canSend = !copy && !blocked && !loading && frozen === null && ready && !sending && !empty;
+  const canSend = !copy && !blocked && !loading && frozen === null && ready && !sending && !modelComing && !empty;
 
   const send = async (when: "now" | "queue") => {
     if (!canSend || chat.busy() || (session !== null && !(await session.saveOpenEdit()))) return;
