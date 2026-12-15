@@ -1365,13 +1365,14 @@ export class ChatService {
       notes.push(
         `The person sent this about ${quotedName(model.name)} (${oneLine(model.path, PATH_CHARS)}), which is closed now.`,
       );
-    const others = this.#options.openModels().filter((open) => open.path !== asset?.path);
-    const models = others
-      .map((open) => open.path)
+    const open = this.#options.openModels();
+    const others = open.filter((model) => model.path !== asset?.path);
+    const models = open
+      .map((model) => model.path)
       .sort()
       .join("\n");
     const toldModels = chat.openTold?.conversation === conversation ? chat.openTold.models : "";
-    if (models !== toldModels) notes.push(describeOpen(others));
+    if (models !== toldModels && (others.length > 0 || toldModels !== "")) notes.push(describeOpen(others));
     const told: Told = { notes, briefed: null, open: { conversation, models }, shared: null };
     const name = asset?.name ?? model?.name ?? null;
     if (key !== null && name !== null && (turn || (!chat.sharedTold && !chat.turnModels.has(key)))) {

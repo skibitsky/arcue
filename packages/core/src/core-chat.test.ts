@@ -11,7 +11,6 @@ import {
   setupChat,
   storedChat,
   userTexts,
-  withoutLines,
 } from "./chat-test-support";
 import { HELD_VERSIONS } from "./open-asset";
 import {
@@ -270,7 +269,7 @@ describe("chat", () => {
       asset: key,
       path: HERO,
       cwd: "/work/game",
-      open: { conversation: "thread-1#0", models: "" },
+      open: { conversation: "thread-1#0", models: HERO },
     });
     expect(stored?.blocks).toEqual([state.items]);
     await expect(test.platform.exists(`${HERO_REVIEW}/chat.json`)).resolves.toBe(false);
@@ -973,11 +972,7 @@ describe("chat", () => {
     await test.untilIdle();
     expect(texts()).toEqual(["Taller", "Wider", "Taller"]);
     const shown = (await test.state()).items.filter((item) => item.kind === "user" || item.kind === "model");
-    expect(shown.map((item) => item.id)).toEqual([
-      "arcue:user:wider:model",
-      "arcue:user:wider",
-      "arcue:user:taller",
-    ]);
+    expect(shown.map((item) => item.id)).toEqual(["arcue:user:wider:model", "arcue:user:wider", "arcue:user:taller"]);
   });
 
   it("sends the screenshots of a message that waited from where its review went when the model was renamed", async () => {

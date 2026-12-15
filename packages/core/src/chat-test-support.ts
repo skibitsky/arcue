@@ -246,11 +246,6 @@ export function modelLine(itemId: string, asset: string, name = "Hero.fbx"): Cha
   return { kind: "model", id: `${itemId}:model`, asset, name };
 }
 
-/** The items without model lines, as a chat on one model shows them after its first. */
-export function withoutLines(items: readonly ChatItem[]): ChatItem[] {
-  return items.filter((item) => item.kind !== "model");
-}
-
 /** What the person wrote, in order. */
 export function userTexts(items: readonly ChatItem[]): string[] {
   return items.flatMap((item) => (item.kind === "user" ? [item.text] : []));

@@ -114,8 +114,8 @@ describe("chat context", () => {
         { name: "Tail.fbx", path: "/work/Tail.fbx" },
         { name: "A\nB", path: "/x/A\nB" },
       ]),
-    ).toBe('Also open: "Tail.fbx" (/work/Tail.fbx), "A B" (/x/A B).');
-    expect(describeOpen([])).toBe("No other model is open.");
+    ).toBe('Open in other tabs: "Tail.fbx" (/work/Tail.fbx), "A B" (/x/A B).');
+    expect(describeOpen([])).toBe("No model is open in another tab.");
   });
 
   it("names the rig, the composition's other files, open comments and the look, when the model has them", () => {

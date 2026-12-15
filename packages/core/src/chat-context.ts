@@ -190,11 +190,11 @@ export function describeHistory(changes: readonly Change[], chatId: string): str
   return parts.length === 0 ? null : `It was changed ${parts.join(", then ")}.`;
 }
 
-/** The models open in other tabs, by name and path, or that none is. */
+/** The models open in other tabs than the one the person looks at, by name and path, or that none is. */
 export function describeOpen(models: readonly { name: string; path: string }[]): string {
-  if (models.length === 0) return "No other model is open.";
+  if (models.length === 0) return "No model is open in another tab.";
   const listed = models.map(({ name, path }) => `${quotedName(name)} (${oneLine(path, PATH_CHARS)})`);
-  return `Also open: ${listed.join(", ")}.`;
+  return `Open in other tabs: ${listed.join(", ")}.`;
 }
 
 /**
