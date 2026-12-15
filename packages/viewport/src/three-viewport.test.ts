@@ -473,6 +473,38 @@ describe("screenshots", () => {
     expect([fake.renderer.width, fake.renderer.height]).toEqual([400, 300]);
     expect(tintAlpha(0)).toBe(0);
   });
+
+  it("draws a neutral screenshot lit, with the default parts and no skeleton, and leaves the view as it was", async () => {
+    await view.setScene(stripScene());
+    view.setDisplayMode("wireframe");
+    view.setSkeletonVisible(true);
+    view.setPartView({ ...defaultPartView(), hidden: ["Strip"] });
+    runFrames();
+    const runtime = models.at(-1)?.meshes[0];
+    if (!runtime) throw new Error("No mesh.");
+    const drawn: { lit: boolean; visible: boolean; wire: boolean; skeleton: boolean }[] = [];
+    const render = vi.spyOn(fake.renderer, "render") as unknown as {
+      mockImplementation(draw: (scene: Object3D) => void): void;
+    };
+    render.mockImplementation((scene) => {
+      drawn.push({
+        lit: runtime.display.material === runtime.lit,
+        visible: runtime.display.visible,
+        wire: runtime.wire.visible,
+        skeleton: scene.children.some(
+          (child) => child.visible && child.children.some((part) => part instanceof Points),
+        ),
+      });
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    await view.screenshot({ width: 64, height: 64, time: { kind: "none" }, neutral: true });
+    expect(drawn[0]).toEqual({ lit: true, visible: true, wire: false, skeleton: false });
+    expect(drawn.at(-1)).toEqual({ lit: false, visible: false, wire: false, skeleton: true });
+    drawn.length = 0;
+    view.setPartView(defaultPartView());
+    await view.screenshot({ width: 64, height: 64, time: { kind: "none" } });
+    expect(drawn[0]).toEqual({ lit: false, visible: true, wire: true, skeleton: true });
+  });
 });
 
 describe("ghosts", () => {

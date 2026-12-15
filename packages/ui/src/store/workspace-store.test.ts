@@ -116,6 +116,21 @@ describe("view commands", () => {
     });
   });
 
+  it("draws a neutral screenshot only of the version asked for", async () => {
+    const { client, session, viewport } = await openStone();
+    const { assetId } = session;
+    const version = session.state.get().version;
+    if (version === null) throw new Error("No version.");
+    await expect(client.execute("view.screenshot", { assetId, version: "another" })).rejects.toMatchObject({
+      code: "unavailable",
+      message: `The 3D view of asset ${assetId} is not ready.`,
+    });
+    await client.execute("view.screenshot", { assetId, version, neutral: true });
+    expect(viewport.screenshots.at(-1)?.neutral).toBe(true);
+    await client.execute("view.screenshot", { assetId });
+    expect(viewport.screenshots.at(-1)?.neutral).toBeUndefined();
+  });
+
   it("releases a tab without closing the asset or reporting, and returns its view", async () => {
     const { client, store, session } = await openStone();
     session.setFrame(12);

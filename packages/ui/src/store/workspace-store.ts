@@ -1072,10 +1072,10 @@ export class WorkspaceStore {
       if (result === "not-found") throw new ArcueError("not-found", `No comment ${commentId}.`);
       if (result === "refused") throw new ArcueError("conflict", "The comment box has unsaved text.");
     },
-    "view.screenshot": async ({ assetId, width, height, time, camera, drawComments, ghosts }) => {
+    "view.screenshot": async ({ assetId, width, height, time, camera, drawComments, ghosts, neutral, version }) => {
       const session = this.#require(assetId);
       const viewport = this.#requireViewport(assetId);
-      if (!session.showsCurrentScene()) {
+      if (!session.showsCurrentScene() || (version !== undefined && session.state.get().version !== version)) {
         throw new ArcueError("unavailable", `The 3D view of asset ${assetId} is not ready.`);
       }
       const overlays = drawComments
@@ -1086,7 +1086,14 @@ export class WorkspaceStore {
         : [];
       const still = { ...(time ? { time } : {}), ...(ghosts !== undefined ? { ghosts } : {}) };
       const frames = viewport.ghostFrames(still);
-      const png = await viewport.screenshot({ width, height, overlays, ...still, ...(camera ? { camera } : {}) });
+      const png = await viewport.screenshot({
+        width,
+        height,
+        overlays,
+        ...still,
+        ...(camera ? { camera } : {}),
+        ...(neutral ? { neutral } : {}),
+      });
       const shown = frames.before.length + frames.after.length > 0;
       return withTransfer({ png, ...(shown ? { ghosts: frames } : {}) }, [png.buffer]);
     },

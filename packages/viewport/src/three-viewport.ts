@@ -1088,8 +1088,10 @@ export class ThreeViewport implements Viewport {
     }
     const still = this.stillGhosts(options);
     this.ensurePose();
+    const neutral = options.neutral === true ? model : null;
     let canvas: HTMLCanvasElement;
     try {
+      if (neutral) this.showNeutral(neutral, true);
       this.poseGhostLayers(still.clip, still.frames);
       canvas = renderScreenshot({
         renderer: this.renderer,
@@ -1119,6 +1121,7 @@ export class ThreeViewport implements Viewport {
         },
       });
     } finally {
+      if (neutral) this.showNeutral(neutral, false);
       if (model) model.applyPose(this.clip, this.shownTime());
       this.ghostKey = "";
       this.poseDirty = true;
@@ -1128,6 +1131,14 @@ export class ThreeViewport implements Viewport {
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob) throw new ArcueError("internal", "The browser could not encode the screenshot.");
     return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  /** Draws the model lit with its default parts and no skeleton for a screenshot, or as the view shows it again. */
+  private showNeutral(model: Model, neutral: boolean): void {
+    model.setDisplayMode(neutral ? "lit" : this.displayMode);
+    model.setVisibleMeshes(visibleMeshes(model.scene.parts, neutral ? undefined : this.partView));
+    this.ghosts?.syncVisibility();
+    if (this.skeleton) this.skeleton.object.visible = !neutral && this.skeletonVisible;
   }
 
   private requestRender(): void {
