@@ -227,7 +227,14 @@ export async function askOnce(
     effort?: string;
   },
 ): Promise<string> {
-  const thread = await provider.openThread({
+  const cancelled = options.until?.then(
+    () => "cancelled" as const,
+    () => "cancelled" as const,
+  );
+  const unlessCancelled = <T>(work: Promise<T>): Promise<T | "cancelled"> =>
+    cancelled ? Promise.race([cancelled, work]) : work;
+  const stopped = () => new AgentProblemError({ code: "stopped", message: "The agent was stopped.", resetsAt: null });
+  const opening = provider.openThread({
     cwd: options.cwd,
     access: options.access ?? "read-only",
     approvals: "never",
@@ -235,6 +242,14 @@ export async function askOnce(
     resume: null,
     ephemeral: true,
   });
+  const thread = await unlessCancelled(opening);
+  if (thread === "cancelled") {
+    void opening.then(
+      (opened) => opened.close(),
+      () => undefined,
+    );
+    throw stopped();
+  }
   try {
     const texts = new Map<string, string>();
     let last: string | null = null;
@@ -254,23 +269,21 @@ export async function askOnce(
         } else if (event.type === "turn-ended") resolve(event);
       });
     });
-    await thread.start({
-      text: options.prompt,
-      context: null,
-      images: [],
-      tag: null,
-      ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
-      ...(options.model === undefined ? {} : { model: options.model }),
-      ...(options.effort === undefined ? {} : { effort: options.effort }),
-    });
-    const cancelled = options.until?.then(
-      () => "cancelled" as const,
-      () => "cancelled" as const,
+    const started = await unlessCancelled(
+      thread.start({
+        text: options.prompt,
+        context: null,
+        images: [],
+        tag: null,
+        ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
+        ...(options.model === undefined ? {} : { model: options.model }),
+        ...(options.effort === undefined ? {} : { effort: options.effort }),
+      }),
     );
-    const end = await (cancelled ? Promise.race([ended, cancelled]) : ended);
+    const end = started === "cancelled" ? started : await unlessCancelled(ended);
     if (end === "cancelled") {
       await thread.interrupt();
-      throw new AgentProblemError({ code: "stopped", message: "The agent was stopped.", resetsAt: null });
+      throw stopped();
     }
     if (end.outcome !== "completed") {
       throw new AgentProblemError(end.problem ?? { code: "other", message: "The agent stopped.", resetsAt: null });

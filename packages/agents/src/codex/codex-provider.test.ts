@@ -524,6 +524,32 @@ describe("CodexProvider", () => {
     expect(provider.status).toMatchObject({ state: "signed-out", account: null, usage: null });
   });
 
+  it("stays signed out when Codex answers a read of the account from before the sign-out last", async () => {
+    const { provider, fake } = setup();
+    await provider.check();
+    const codex = fake();
+    let release: () => void = () => undefined;
+    let reads = 0;
+    codex.handle("account/read", () => {
+      const answer = {
+        account: codex.signedIn ? { type: "chatgpt", email: "artist@example.com", planType: "plus" } : null,
+        requiresOpenaiAuth: true,
+      };
+      if (++reads > 1) return answer;
+      return new Promise((resolve) => {
+        release = () => resolve(answer);
+      });
+    });
+    const checking = provider.check();
+    await settle();
+    await provider.signOut();
+    expect(provider.status.state).toBe("signed-out");
+    release();
+    await checking;
+    await settle();
+    expect(provider.status).toMatchObject({ state: "signed-out", account: null });
+  });
+
   it("merges usage updates, which carry only the windows that changed", async () => {
     const { provider, fake } = setup();
     await provider.check();
@@ -677,6 +703,22 @@ describe("CodexProvider", () => {
         .calls("thread/start")
         .map((call) => (call.params as { sandbox: string }).sandbox),
     ).toEqual(["read-only", "read-only", "workspace-write"]);
+  });
+
+  it("keeps Codex to reading in those folders however their path is written", async () => {
+    const { provider } = setup({ readOnlyFolders: ["/home/artist", "C:\\Users\\artist\\"] });
+    for (const cwd of [
+      "/home/artist/.",
+      "/home/artist/game/..",
+      "/home//artist/game/../../",
+      "c:/users/./artist",
+      "C:\\Users\\artist\\game\\..",
+    ]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("read-only");
+    }
+    for (const cwd of ["/home/artist/game/./levels", "C:\\Users\\artist\\..\\artist\\game"]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("workspace-write");
+    }
   });
 
   it("gives Codex Arcue's skill folders before the first chat, and chats without them when Codex doesn't take them", async () => {
@@ -1124,6 +1166,39 @@ describe("CodexProvider", () => {
     await settle();
     expect(events.filter((event) => event.type === "turn-ended")).toHaveLength(1);
     expect(thread.running).toBe(true);
+  });
+
+  it("ignores Codex's late answer to a start whose turn already ended, while the next turn starts", async () => {
+    const { provider, fake } = setup();
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    const codex = fake();
+    const turn = { id: "turn-a", status: "inProgress", items: [] };
+    let answerFirst: () => void = () => undefined;
+    let refuseSecond: () => void = () => undefined;
+    codex.handle("turn/start", () => {
+      if (codex.calls("turn/start").length > 1) {
+        return new Promise((_resolve, reject) => {
+          refuseSecond = () => reject(new FakeRpcError(-32600, "The model is busy."));
+        });
+      }
+      codex.notify("turn/started", { threadId: thread.id, turn });
+      codex.notify("turn/completed", { threadId: thread.id, turn: { ...turn, status: "completed", error: null } });
+      return new Promise((resolve) => {
+        answerFirst = () => resolve({ turn });
+      });
+    });
+    const first = thread.start(input("one"));
+    await untilEnded(events);
+    expect(thread.running).toBe(false);
+    const second = thread.start(input("two")).catch((error: unknown) => error);
+    await settle();
+    answerFirst();
+    await first;
+    refuseSecond();
+    expect(await second).toBeInstanceOf(AgentProblemError);
+    expect(events.filter((event) => event.type === "turn-started")).toHaveLength(1);
+    expect(thread.running).toBe(false);
   });
 
   it("drops text and items that come after a turn ended", async () => {
@@ -1599,6 +1674,69 @@ describe("CodexProvider", () => {
     cancel();
     await expect(asking).rejects.toMatchObject({ problem: { code: "stopped" } });
     expect(fake().calls("turn/interrupt")).toHaveLength(1);
+  });
+
+  it("stops a workflow cancelled while its conversation opens or its turn starts, without waiting for Codex", async () => {
+    const cancellable = () => {
+      let cancel: () => void = () => undefined;
+      const until = new Promise<void>((resolve) => {
+        cancel = resolve;
+      });
+      return { until, cancel };
+    };
+    const outcome = (asking: Promise<string>) => {
+      const seen: { error?: unknown } = {};
+      asking.catch((error: unknown) => {
+        seen.error = error;
+      });
+      return seen;
+    };
+
+    const first = setup();
+    await first.provider.check();
+    let open: () => void = () => undefined;
+    first.fake().handle(
+      "thread/start",
+      () =>
+        new Promise((resolve) => {
+          open = () => resolve({ thread: { id: "ephemeral-9", turns: [] }, sandbox: { type: "readOnly" } });
+        }),
+    );
+    const opening = cancellable();
+    const whileOpening = outcome(
+      askOnce(first.provider, { cwd: "/work", instructions: "", prompt: "Name it", until: opening.until }),
+    );
+    await settle();
+    opening.cancel();
+    await settle();
+    expect(whileOpening.error).toMatchObject({ problem: { code: "stopped" } });
+    open();
+    await settle();
+    expect(first.fake().calls("turn/start")).toHaveLength(0);
+    expect(first.fake().calls("thread/unsubscribe")).toHaveLength(1);
+
+    const second = setup();
+    await second.provider.check();
+    let answer: () => void = () => undefined;
+    second.fake().handle(
+      "turn/start",
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ turn: { id: "turn-9", status: "inProgress", items: [] } });
+        }),
+    );
+    const starting = cancellable();
+    const whileStarting = outcome(
+      askOnce(second.provider, { cwd: "/work", instructions: "", prompt: "Name it", until: starting.until }),
+    );
+    for (let index = 0; index < 3; index++) await settle();
+    expect(second.fake().calls("turn/start")).toHaveLength(1);
+    starting.cancel();
+    await settle();
+    expect(whileStarting.error).toMatchObject({ problem: { code: "stopped" } });
+    answer();
+    await settle();
+    expect(second.fake().calls("turn/interrupt")[0]?.params).toMatchObject({ turnId: "turn-9" });
   });
 
   it("stops Codex when disposed and fails what runs", async () => {
