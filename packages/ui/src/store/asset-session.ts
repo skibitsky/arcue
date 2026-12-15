@@ -171,8 +171,6 @@ export interface SessionState {
   box: CommentBox | null;
   /** Text typed in the field for a comment without a pin, which is no comment yet. */
   note: string;
-  /** Text typed for the agent, not sent yet. */
-  chatDraft: string;
   /** Text typed in the tab's field for the model's new file name, without its extension, or null while it is closed. */
   rename: string | null;
   /** A draft that was just added, which the queue flashes. */
@@ -248,10 +246,9 @@ export class AssetSession {
   #sending: Promise<boolean> | null = null;
   #warningSequence = 0;
   #offerDismissed = false;
-  #reported: Pick<SessionState, "box" | "note" | "chatDraft" | "rename"> = {
+  #reported: Pick<SessionState, "box" | "note" | "rename"> = {
     box: null,
     note: "",
-    chatDraft: "",
     rename: null,
   };
   #disposed = false;
@@ -290,7 +287,6 @@ export class AssetSession {
       selection: null,
       box: null,
       note: "",
-      chatDraft: "",
       rename: null,
       added: null,
       warnings: [],
@@ -305,17 +301,10 @@ export class AssetSession {
    * session always have text that is no comment or name yet.
    */
   #onUnsavedChange(): void {
-    const { box, note, chatDraft, rename } = this.state.get();
+    const { box, note, rename } = this.state.get();
     const reported = this.#reported;
-    if (
-      box === reported.box &&
-      note === reported.note &&
-      chatDraft === reported.chatDraft &&
-      rename === reported.rename
-    ) {
-      return;
-    }
-    this.#reported = { box, note, chatDraft, rename };
+    if (box === reported.box && note === reported.note && rename === reported.rename) return;
+    this.#reported = { box, note, rename };
     this.#scheduleReport();
   }
 
@@ -597,7 +586,6 @@ export class AssetSession {
     }
     if (saved?.box) this.#restoreBox(saved.box);
     if (saved?.note && this.state.get().note === "") this.state.patch({ note: saved.note });
-    if (saved?.chat && this.state.get().chatDraft === "") this.state.patch({ chatDraft: saved.chat });
     if (saved?.rename !== undefined && this.state.get().rename === null) this.state.patch({ rename: saved.rename });
     if (saved?.compare && !this.state.get().compare) {
       void this.compare(saved.compare.version, { heatmap: saved.compare.heatmap }).catch(() => {});
@@ -1407,10 +1395,6 @@ export class AssetSession {
     this.deselect();
   }
 
-  setChatDraft(chatDraft: string): void {
-    this.state.patch({ chatDraft });
-  }
-
   setNoteText(note: string): void {
     this.state.patch({ note });
   }
@@ -1917,7 +1901,7 @@ export class AssetSession {
   viewState(): ViewState | null {
     const viewport = this.#viewport;
     if (!viewport || !this.#initialViewApplied) return null;
-    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, box, note, chatDraft, rename, compare } =
+    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, box, note, rename, compare } =
       this.state.get();
     const panes = viewport.getLayout();
     return {
@@ -1932,7 +1916,6 @@ export class AssetSession {
       ...(this.#offerDismissed ? { relinkOfferDismissed: true } : {}),
       ...(box ? { box: savedBox(box) } : {}),
       ...(note !== "" ? { note } : {}),
-      ...(chatDraft !== "" ? { chat: chatDraft } : {}),
       ...(rename !== null ? { rename } : {}),
       ...(isPaneSplit(panes.panes) && panes.compared === null
         ? { split: { panes: panes.panes, focused: panes.focused } }

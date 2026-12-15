@@ -50,6 +50,7 @@ import {
   removePaneAt,
   splitPaneAt,
 } from "@arcue/viewport";
+import type { FakeChatSeed } from "../dev/fake-core";
 import { FakeCoreClient } from "../dev/fake-core";
 import {
   fakeScene,
@@ -60,6 +61,7 @@ import {
 } from "../dev/sample-data";
 import type { RoundSender } from "./store/asset-session";
 import type { FileHost } from "./store/view-files";
+import type { WindowVisibility } from "./store/workspace-store";
 import { createWorkspaceStore } from "./store/workspace-store";
 
 export const NOW = new Date(2026, 9, 8, 15, 0, 0);
@@ -509,6 +511,10 @@ interface SetupOptions {
   agents?: readonly AgentStatus[];
   /** The settings the core starts with. */
   settings?: Settings;
+  /** The chats the core starts with. */
+  chats?: readonly FakeChatSeed[];
+  /** Whether the person can see the window. */
+  visibility?: WindowVisibility;
 }
 
 export function setup(options: SetupOptions = {}) {
@@ -519,6 +525,7 @@ export function setup(options: SetupOptions = {}) {
     ...(options.roles ? { roles: options.roles } : {}),
     ...(options.agents ? { agents: options.agents } : {}),
     ...(options.settings ? { settings: options.settings } : {}),
+    ...(options.chats ? { chats: options.chats } : {}),
   });
   const copied: string[] = [];
   const store = createWorkspaceStore({
@@ -530,6 +537,7 @@ export function setup(options: SetupOptions = {}) {
     },
     ...(options.files ? { files: options.files } : {}),
     ...(options.sendRound ? { sendRound: options.sendRound } : {}),
+    ...(options.visibility ? { visibility: options.visibility } : {}),
   });
   client.connectWindow(store.handleRequest);
   store.start();

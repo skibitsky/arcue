@@ -1,12 +1,23 @@
-import type { QueryInput, QueryName, QueryOutput } from "@arcue/protocol";
+import type { AgentStatus, ChatChange, QueryInput, QueryName, QueryOutput } from "@arcue/protocol";
 import { ArcueError, commands, DEFAULT_GHOSTS } from "@arcue/protocol";
 import { describe, expect, it, vi } from "vitest";
+import type { FakeChatSeed } from "../../dev/fake-core";
 import { FakeCoreClient } from "../../dev/fake-core";
 import { STONE_RESONATOR_PATH } from "../../dev/sample-data";
-import { flush, ManualTimers, openStone, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
+import { flush, ManualTimers, NOW, openStone, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
 import { NEW_COMMENT_OVERLAY, RoundNotPosted } from "./asset-session";
+import { UNDO_MS } from "./chat-list";
 import { currentMessage } from "./history";
 import { createWorkspaceStore, VIEW_COMMANDS } from "./workspace-store";
+
+const IDLE: Omit<Extract<ChatChange, { type: "state" }>, "type"> = {
+  status: "idle",
+  startedAt: null,
+  queue: [],
+  paused: false,
+  loading: false,
+  retrying: null,
+};
 
 describe("opening assets", () => {
   it("adds a tab, loads the review and scene, and shows the requested clip and frame", async () => {
@@ -692,16 +703,271 @@ describe("reconnecting", () => {
   });
 });
 
-describe("reconnecting chats", () => {
-  it("drops a tab's chat when the tab goes, so a new core's asset with the same id reads its own chat", async () => {
-    const { store, session } = await openStone();
-    const { assetId } = session;
-    const before = store.chat(assetId);
-    store.releaseAsset(assetId);
-    expect(store.chat(assetId)).not.toBe(before);
-    const kept = store.chat(assetId);
-    store.forgetSummaries();
-    expect(store.chat(assetId)).not.toBe(kept);
+const CODEX: AgentStatus = {
+  provider: "codex",
+  name: "ChatGPT",
+  state: "ready",
+  version: "0.177.4",
+  account: { label: null, plan: "plus" },
+  usage: null,
+  problem: null,
+  installable: true,
+  progress: null,
+  bundled: true,
+  ownSignIn: false,
+  models: [],
+};
+
+const BEETLE_PATH = "/work/samples/Beetle.fbx";
+
+function chatSeed(n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed {
+  return {
+    id: `chat_${String(n).padStart(26, "0")}`,
+    title: `Chat ${n}`,
+    preview: `Message ${n}`,
+    models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+    updatedAt: NOW.getTime() - n * 60_000,
+    ...overrides,
+  };
+}
+
+/** A window whose visibility the test sets. */
+function visibility() {
+  const listeners = new Set<() => void>();
+  let shown = true;
+  return {
+    visible: () => shown,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set(next: boolean) {
+      shown = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+function calls(client: FakeCoreClient, name: string): unknown[] {
+  return client.calls.filter((call) => call.name === name).map((call) => call.input);
+}
+
+describe("the window's chat", () => {
+  it("starts with a new chat it names itself, shown without asking the core, and reads the list once", async () => {
+    const { store, client } = setup({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    const { id } = store.state.get().chat;
+    expect(id).toMatch(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
+    await store.currentChat().load();
+    expect(store.currentChat().state.get().chat).toMatchObject({ items: [], provider: "codex" });
+    expect(calls(client, "chat.get")).toEqual([]);
+    expect(calls(client, "chat.list")).toEqual([{}]);
+    expect(store.chats.state.get().all.chats.map((chat) => chat.id)).toEqual([chatSeed(1).id]);
+  });
+
+  it("stays on a new chat with nothing in it however often New chat is pressed, and starts another after a message", async () => {
+    const { store, session } = await openStone({ agents: [CODEX] });
+    await flush();
+    const first = store.state.get().chat.id;
+    store.newChat();
+    store.newChat();
+    expect(store.state.get().chat.id).toBe(first);
+    store.showChatList();
+    store.newChat();
+    expect(store.state.get().chat).toEqual({ id: first, list: false });
+
+    expect(await store.currentChat().send(session.assetId, "Make the arms longer")).toBe(true);
+    await flush();
+    store.newChat();
+    const second = store.state.get().chat.id;
+    expect(second).not.toBe(first);
+    store.newChat();
+    expect(store.state.get().chat.id).toBe(second);
+    expect(store.chats.summary(first)).toMatchObject({ preview: "Make the arms longer", status: "working" });
+  });
+
+  it("shows a chat it read at once when it opens it again, then reads it again", async () => {
+    const { store, client, session } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    const shown = store.currentChat().state.get().chat;
+    expect(shown?.version).toBe(1);
+    expect(await store.currentChat().send(session.assetId, "Again")).toBe(true);
+    store.newChat();
+    const reads = calls(client, "chat.get").length;
+    store.openChat(chatSeed(1).id);
+    expect(
+      store
+        .currentChat()
+        .state.get()
+        .chat?.items.map((item) => item.kind),
+    ).toEqual(["user"]);
+    expect(calls(client, "chat.get")).toHaveLength(reads + 1);
+  });
+
+  it("brings an earlier chat's latest model forward: its tab, or a new tab that opens it, once however fast", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [
+        chatSeed(1),
+        chatSeed(2, {
+          models: [
+            { name: "Beetle.fbx", path: BEETLE_PATH },
+            { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
+          ],
+        }),
+      ],
+    });
+    await flush();
+    store.openNewTab();
+    store.openChat(chatSeed(1).id);
+    expect(store.state.get().active).toBe(session.assetId);
+
+    store.openChat(chatSeed(2).id);
+    store.showChatList();
+    store.openChat(chatSeed(1).id);
+    store.openChat(chatSeed(2).id);
+    await flush();
+    expect(calls(client, "asset.open").slice(1)).toEqual([{ path: BEETLE_PATH }]);
+    const beetle = store.activeSession();
+    expect(beetle?.state.get().summary.path).toBe(BEETLE_PATH);
+    expect(store.state.get().tabs.map((tab) => tab.kind)).toEqual(["asset", "empty", "asset"]);
+  });
+
+  it("opens a chat quietly when its model's file is gone", async () => {
+    const { store, client } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [{ name: "Gone.fbx", path: "/gone/Gone.fbx" }] })],
+    });
+    await flush();
+    const execute = client.execute.bind(client);
+    client.execute = (async (name: string, input: never) => {
+      if (name === "asset.open") throw new ArcueError("not-found", "Model not found: Gone.fbx");
+      return execute(name as never, input);
+    }) as typeof client.execute;
+    store.openChat(chatSeed(1).id);
+    await flush();
+    expect(store.state.get().chat.id).toBe(chatSeed(1).id);
+    expect(store.state.get().toast).toBeNull();
+  });
+
+  it("tells the core a chat is seen once it shows in a window the person can see", async () => {
+    const window = visibility();
+    const { store, client } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { unread: true }), chatSeed(2, { unread: true })],
+      visibility: window,
+    });
+    await flush();
+    expect(calls(client, "chat.seen")).toEqual([]);
+    window.set(false);
+    store.openChat(chatSeed(1).id);
+    await flush();
+    expect(calls(client, "chat.seen")).toEqual([]);
+    window.set(true);
+    await flush();
+    expect(calls(client, "chat.seen")).toEqual([{ chatId: chatSeed(1).id }]);
+    expect(store.chats.summary(chatSeed(1).id)?.unread).toBe(false);
+
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE, status: "working", startedAt: 1 }]);
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE }]);
+    await flush();
+    expect(calls(client, "chat.seen")).toHaveLength(2);
+    store.showChatList();
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE, status: "waiting" }]);
+    await flush();
+    expect(calls(client, "chat.seen")).toHaveLength(2);
+    expect(store.chats.summary(chatSeed(1).id)?.unread).toBe(true);
+    store.toggleChat();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    expect(calls(client, "chat.seen")).toHaveLength(2);
+  });
+
+  it("keeps each chat's unsent text, and moves the text of the chat it shows to a new chat once that chat is deleted", async () => {
+    const { store, timers } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    store.setDraft(chatSeed(1).id, "Wider shoulders");
+    store.openChat(chatSeed(2).id);
+    store.setDraft(chatSeed(2).id, "Darker stone");
+    store.openChat(chatSeed(1).id);
+    expect(store.draft(chatSeed(1).id)).toBe("Wider shoulders");
+    expect(store.savedChat()).toEqual({
+      chat: chatSeed(1).id,
+      drafts: { [chatSeed(1).id]: "Wider shoulders", [chatSeed(2).id]: "Darker stone" },
+    });
+
+    store.showChatList();
+    store.chats.delete(chatSeed(1).id);
+    await flush();
+    void store.chats.undo(chatSeed(1).id);
+    await flush();
+    timers.advance(UNDO_MS);
+    expect(store.state.get().chat.id).toBe(chatSeed(1).id);
+
+    store.chats.delete(chatSeed(1).id);
+    await flush();
+    timers.advance(UNDO_MS);
+    const next = store.state.get().chat;
+    expect(next.id).not.toBe(chatSeed(1).id);
+    expect(next.list).toBe(true);
+    expect(store.draft(next.id)).toBe("Wider shoulders");
+    expect(store.draft(chatSeed(1).id)).toBe("");
+  });
+
+  it("shows a new chat when another window deletes the chat it shows", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    store.setDraft(chatSeed(1).id, "Keep this");
+    await client.execute("chat.delete", { chatId: chatSeed(1).id });
+    await flush();
+    const { chat } = store.state.get();
+    expect(chat.id).not.toBe(chatSeed(1).id);
+    expect(store.draft(chat.id)).toBe("Keep this");
+    expect(store.chats.state.get().all.chats).toEqual([]);
+  });
+
+  it("restores the chat and the unsent text a window saved, once and only before the person chose", async () => {
+    const { store, client } = setup({ agents: [CODEX], chats: [chatSeed(1)] });
+    store.restoreChat(chatSeed(1).id, { [chatSeed(1).id]: "Half a thought" });
+    store.restoreChat(chatSeed(2).id, {});
+    expect(store.state.get().chat.id).toBe(chatSeed(1).id);
+    expect(store.draft(chatSeed(1).id)).toBe("Half a thought");
+    await store.currentChat().load();
+    expect(calls(client, "chat.get")).toEqual([{ chatId: chatSeed(1).id }]);
+
+    const other = setup({ agents: [CODEX] });
+    other.store.setDraft(other.store.state.get().chat.id, "Typed first");
+    other.store.restoreChat(chatSeed(1).id, { [chatSeed(1).id]: "Saved" });
+    expect(other.store.state.get().chat.id).not.toBe(chatSeed(1).id);
+  });
+
+  it("reads a chat the core has no item of as a new chat", async () => {
+    const { store } = setup({ agents: [CODEX] });
+    store.restoreChat("chat_01m4gp93004tff59tdwh9edd1r", undefined);
+    await store.currentChat().load();
+    expect(store.currentChat().state.get().chat?.items).toEqual([]);
+    expect(store.currentChat().isEmpty()).toBe(true);
+  });
+
+  it("reads its chats and the list again after the connection comes back", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    const reads = () =>
+      calls(client, "chat.get").filter((input) => JSON.stringify(input) === JSON.stringify({ chatId: chatSeed(1).id }))
+        .length;
+    const before = reads();
+    const lists = calls(client, "chat.list").length;
+    client.setConnectionState("reconnecting");
+    client.setConnectionState("connected");
+    await flush();
+    expect(reads()).toBe(before + 1);
+    expect(calls(client, "chat.list").length).toBe(lists + 1);
   });
 });
 

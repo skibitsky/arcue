@@ -190,7 +190,7 @@ function Tab({
             {session ? (
               <>
                 <AssetTabLabel session={session} />
-                <ChatMark store={store} assetId={session.assetId} />
+                <ChatMark store={store} session={session} />
               </>
             ) : opening ? (
               <OpeningTabLabel opening={opening} />
@@ -403,9 +403,10 @@ function TabRename({
   );
 }
 
-/** The tab's mark while its agent chat works, or waits for the person. */
-function ChatMark({ store, assetId }: { store: WorkspaceStore; assetId: string }) {
-  const status = useSelect(store.chat(assetId).state, (view) => view.chat?.status ?? "idle");
+/** The tab's mark while a chat works on its model, or waits for the person, among the chats whose latest model it is. */
+function ChatMark({ store, session }: { store: WorkspaceStore; session: AssetSession }) {
+  const path = useSelect(session.state, (state) => state.summary.path);
+  const status = useSelect(store.chats.state, () => (path === "" ? null : store.chats.statusOf(path)));
   if (status === "working") return <span className="tab-mark is-working" role="img" aria-label="Agent working" />;
   if (status === "waiting") {
     return <span className="tab-mark is-waiting" role="img" aria-label="Agent waiting for you" />;
