@@ -130,6 +130,7 @@ const CHANGED_ELSEWHERE = "This chat changed in another Arcue. Open it again to 
 const BUSY_ELSEWHERE = "This chat is working in another Arcue. You can write here once it's done.";
 const DELETED = "This chat was deleted.";
 const CLOSED = "The chat closed.";
+const UNSAVED = "Arcue couldn't save this chat. Try again.";
 const EMPTY = "Write a message or add comments to send.";
 const UNAVAILABLE = "Agents don't run here. Use the Arcue desktop app to chat.";
 /** The id of the notice that says why a chat takes no messages, which only shows and is never saved. */
@@ -580,7 +581,7 @@ export class ChatService {
     const now = this.#clock.now();
     if (held) {
       held.usedAt = now;
-      if (!held.stored) return held;
+      if (!held.stored && !held.conflicted) return held;
       const check = store.checks([chatId]).get(chatId);
       const synced = check ? this.#sync(held, check, reopen) : held;
       if (synced !== null) return synced;
@@ -917,7 +918,7 @@ export class ChatService {
     chat: Chat,
     message: Queued,
     mode: "turn" | "steer",
-    shown: (delivered: "turn") => void = () => undefined,
+    shown: ((delivered: "turn") => void) | null = null,
   ): Promise<"turn" | "steer" | "queue"> {
     chat.delivering = true;
     chat.stopWanted = false;
@@ -944,22 +945,29 @@ export class ChatService {
     message: Queued,
     itemId: string,
     turn: boolean,
-    shown: (delivered: "turn") => void,
+    shown: ((delivered: "turn") => void) | null,
   ): Promise<"turn" | "steer" | "queue"> {
     const { text } = message;
     let input = message.input;
     let carried = carriedOf(message);
+    const unsent = (error: unknown) => this.#unsentMessage(chat, { ...message, input, ...carried, itemId }, error);
     if (turn) {
       const asset = message.asset === null ? null : this.#options.asset(message.asset);
       const showing = input ? carried : { comments: [...(asset?.queued ?? [])] };
       this.#show(chat, { kind: "user", id: itemId, text, ...showing, delivery: "turn" });
       chat.inFlight = { ...message, input, itemId };
-      this.#traceSent(chat, "turn", text, showing.comments.length);
       this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
-      this.#save(chat);
-      shown("turn");
+      if (!this.#confirmed(chat)) {
+        if (shown === null) return unsent(this.#unconfirmed(chat));
+        chat.inFlight = null;
+        if (!chat.stored) chat.preview = "";
+        this.#remove(chat, itemId);
+        if (chat.state.status !== "idle") this.#setState(chat, { status: "idle", startedAt: null });
+        throw this.#unconfirmed(chat);
+      }
+      this.#traceSent(chat, "turn", text, showing.comments.length);
+      shown?.("turn");
     }
-    const unsent = (error: unknown) => this.#unsentMessage(chat, { ...message, input, ...carried, itemId }, error);
     let thread: AgentThread;
     try {
       thread = await this.#open(chat, message.asset);
@@ -1049,6 +1057,10 @@ export class ChatService {
       this.#traceSent(chat, "turn", text, carried.comments.length, input.images.length);
       this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
     }
+    if (!this.#confirmed(chat)) {
+      this.#endTurn(chat);
+      return unsent(this.#unconfirmed(chat));
+    }
     const choice = this.#options.choice?.(chat.provider);
     try {
       await this.#unlessClosed(chat, thread.start({ ...sent, ...choice }));
@@ -1065,6 +1077,23 @@ export class ChatService {
     this.#save(chat);
     if (chat.state.title === null && !chat.naming) void this.#title(chat, message.asset);
     return "turn";
+  }
+
+  /**
+   * Writes the chat now, and whether the database holds the chat as this core has it, so that the agent never gets a
+   * message that another core's chat would not show.
+   */
+  #confirmed(chat: Chat): boolean {
+    if (chat.closed || chat.frozen !== null) return false;
+    chat.cancelSave?.();
+    chat.cancelSave = null;
+    this.#writing.delete(chat);
+    return this.#write(chat) && chat.frozen === null && !chat.closed;
+  }
+
+  /** Why the chat could not confirm a message. */
+  #unconfirmed(chat: Chat): ArcueError {
+    return new ArcueError("conflict", chat.frozen ?? (chat.closed ? CLOSED : UNSAVED));
   }
 
   /** Why a message can't take the comments of its model: the model closed before it went. */
@@ -1668,13 +1697,13 @@ export class ChatService {
    * transaction, while the chat's revision is the one this core last read or wrote. Nothing is written for a chat
    * before its first message. With `ending`, the core lets go of the chat: a turn it ran shows as cut off.
    */
-  #write(chat: Chat, ending = false): void {
+  #write(chat: Chat, ending = false): boolean {
     const store = this.#store;
-    if (store === null || chat.following || chat.frozen !== null) return;
-    if (!chat.stored && chat.state.items.length === 0 && chat.queue.length === 0 && chat.inFlight === null) return;
+    if (store === null || chat.following || chat.frozen !== null) return false;
+    if (!chat.stored && chat.state.items.length === 0 && chat.queue.length === 0 && chat.inFlight === null) return true;
     if (store.readOnly !== null) {
       this.#freeze(chat, store.readOnly);
-      return;
+      return false;
     }
     const now = this.#clock.now();
     const cutOff = ending && chat.state.status !== "idle";
@@ -1697,11 +1726,11 @@ export class ChatService {
       });
     } catch (error) {
       this.#writeFailed(chat, error);
-      return;
+      return false;
     }
     if (revision === null) {
       this.#conflict(chat);
-      return;
+      return false;
     }
     chat.revision = revision;
     chat.stored = true;
@@ -1713,6 +1742,7 @@ export class ChatService {
     chat.read = null;
     chat.listChanged = false;
     if (listed && !chat.deleted) this.#announce(store, chat.id);
+    return true;
   }
 
   #writeFailed(chat: Chat, error: unknown): void {

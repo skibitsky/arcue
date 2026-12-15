@@ -2,7 +2,8 @@ import type { TurnScript } from "@arcue/agents/testing";
 import type { ChatChange } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { DRIVER_STALE_MS } from "./chat";
-import { pump, restartChat, secondChatCore, setupChat, storedChat, userTexts } from "./chat-test-support";
+import { blockItems, pump, restartChat, secondChatCore, setupChat, storedChat, userTexts } from "./chat-test-support";
+import { HERO, startSecondCore } from "./test-support";
 
 const BUSY = "This chat is working in another Arcue. You can write here once it's done.";
 
@@ -97,6 +98,41 @@ describe("a chat in two cores", () => {
     expect(reopened).toMatchObject({ frozen: null, items: [] });
     await test.send("Again");
     expect(userTexts((await test.untilIdle()).items)).toEqual(["Again"]);
+  });
+
+  it("starts no turn and no Codex for a message another core's message beat into the chat", async () => {
+    const test = await setupChat();
+    const gate = Promise.withResolvers<void>();
+    let holding = false;
+    const second = await startSecondCore(test, {
+      wrap: (platform) => ({
+        ...platform,
+        lock: async (folder, name) => {
+          if (holding) await gate.promise;
+          return platform.lock(folder, name);
+        },
+      }),
+    });
+    const { assetId } = await second.window.client.execute("asset.open", { path: HERO });
+    await second.core.idle();
+    holding = true;
+    const late = second.window.client.execute("chat.send", {
+      chatId: test.chatId,
+      assetId,
+      text: "Three",
+      itemId: "arcue:user:three",
+    });
+    await test.send("Two");
+    await test.untilIdle();
+    holding = false;
+    gate.resolve();
+    await expect(late).rejects.toThrow("This chat changed in another Arcue. Open it again to go on.");
+    test.cores.push(second.core);
+    await test.settle();
+    expect(test.fakes).toHaveLength(1);
+    expect(userTexts(blockItems(test.sql(), test.chatId))).toEqual(["Two"]);
+    const shown = await second.window.client.query("chat.get", { chatId: test.chatId });
+    expect({ frozen: shown.frozen, texts: userTexts(shown.items) }).toEqual({ frozen: null, texts: ["Two"] });
   });
 
   it("stops the turn of a chat that another core deleted", async () => {

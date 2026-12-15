@@ -871,6 +871,45 @@ describe("chat", () => {
     expect(turnStarts()).toBe(2);
   });
 
+  it("refuses a message it could not save before the agent gets it, so the person keeps their text", async () => {
+    const test = await setup();
+    await test.send("One");
+    await test.untilIdle();
+    test.platform.failSql = (sql) => sql.startsWith("UPDATE chat SET head");
+    await expect(test.send("Two", { itemId: "arcue:user:two" })).rejects.toThrow(
+      "Arcue couldn't save this chat. Try again.",
+    );
+    const refused = await test.state();
+    expect({ texts: userTexts(refused.items), status: refused.status }).toEqual({ texts: ["One"], status: "idle" });
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(1);
+    test.platform.failSql = null;
+    await test.send("Two", { itemId: "arcue:user:two" });
+    expect(userTexts((await test.untilIdle()).items)).toEqual(["One", "Two"]);
+    expect(userTexts(blockItems(test.sql(), test.chatId))).toEqual(["One", "Two"]);
+  });
+
+  it("starts no turn for a message whose chat it could not save once its round was, and keeps its comments", async () => {
+    const test = await setup();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    test.platform.beforeWrite = (path) => {
+      if (path.includes("/rounds/")) test.platform.failSql = (sql) => sql.startsWith("UPDATE chat SET head");
+    };
+    await test.send("Fix", { itemId: "arcue:user:fix" });
+    expect((await test.untilIdle()).items).toMatchObject([
+      { id: "arcue:user:fix", comments: [commentId], round: 1, failed: "Arcue couldn't save this chat. Try again." },
+    ]);
+    expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toEqual([]);
+    test.platform.beforeWrite = null;
+    test.platform.failSql = null;
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:fix" });
+    const state = await test.untilIdle();
+    expect(state.items[0]).toMatchObject({ id: "arcue:user:fix", comments: [commentId], round: 1 });
+    expect(state.items[0]).not.toHaveProperty("failed");
+    expect(test.fake().keptCalls("turn/start")[0]?.params).toMatchObject({ clientUserMessageId: "arcue:round-1" });
+    const review = await test.window.client.query("review.get", { assetId: test.assetId });
+    expect(review.rounds.map((round) => round.number)).toEqual([1]);
+  });
+
   it("sends a new message while one that failed waits, and leaves that one for the person to send again", async () => {
     let refuse = true;
     const test = await setup({

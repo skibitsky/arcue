@@ -164,8 +164,11 @@ export async function setupChat(options: ChatSetup = {}): Promise<ChatTest> {
 }
 
 /** A second core on the test's files, database and agents, with the hero model open in its window. */
-export async function secondChatCore(test: ChatTest): Promise<SecondCore & ChatWindow & { assetId: string }> {
-  const second = await startSecondCore(test);
+export async function secondChatCore(
+  test: ChatTest,
+  options: Parameters<typeof startSecondCore>[1] = {},
+): Promise<SecondCore & ChatWindow & { assetId: string }> {
+  const second = await startSecondCore(test, options);
   test.cores.push(second.core);
   const { assetId } = await second.window.client.execute("asset.open", { path: HERO });
   await test.settle();
