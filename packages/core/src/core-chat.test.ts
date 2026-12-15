@@ -2,7 +2,7 @@ import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { blockItems, newChatId, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
+import { blockItems, newChatId, pump, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
 import { HELD_VERSIONS } from "./open-asset";
 import {
   fakeAsset,
@@ -941,6 +941,33 @@ describe("chat", () => {
       "arcue:user:wider",
       "arcue:user:taller",
     ]);
+  });
+
+  it("sends the screenshots of a message that waited from where its review went when the model was renamed", async () => {
+    const test = await setup();
+    const STRIKER_REVIEW = "/work/game/.arcue/reviews/Assets/Art/Striker.fbx";
+    await test.send("One");
+    await test.untilIdle();
+    test.fake().refuseTurn = () => new FakeRpcError(-32603, "Usage limit reached.");
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("Two", { itemId: "arcue:user:two" });
+    expect((await test.untilIdle()).items.find((item) => item.id === "arcue:user:two")).toMatchObject({
+      failed: "Usage limit reached.",
+    });
+    await test.platform.rename(HERO, "/work/game/Assets/Art/Striker.fbx");
+    for (let round = 0; round < 40 && !(await test.platform.exists(STRIKER_REVIEW)); round++) {
+      await pump(test, 300, 1);
+    }
+    await test.settle();
+    test.fake().refuseTurn = () => null;
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:two" });
+    await test.untilIdle();
+    const start = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { type: string; path?: string }[] };
+    const image = `${STRIKER_REVIEW}/rounds/round-1/${commentId}.png`;
+    expect({
+      images: start.input.filter((part) => part.type === "localImage").map((part) => part.path),
+      there: await test.platform.exists(image),
+    }).toEqual({ images: [image], there: true });
   });
 
   it("removes a message that never got sent, and shows one that waits after a restart", async () => {

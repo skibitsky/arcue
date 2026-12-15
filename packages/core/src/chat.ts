@@ -28,6 +28,7 @@ import { type ChatCheck, type ChatRecord, type ChatStore, PREVIEW_CHARS } from "
 import { ChatTrace } from "./chat-trace";
 import { basename, dirname, joinPath } from "./paths";
 import type { Clock, Platform } from "./platform";
+import { roundFolder } from "./review-store";
 import { Serial } from "./serial";
 import { SETTINGS_FILE } from "./settings";
 import type { ChatCause } from "./version-history";
@@ -42,6 +43,8 @@ export interface ChatAsset {
   name: string;
   /** The folder an agent works in for the model: its repository's, or the model's own. */
   cwd: string;
+  /** The model's review folder where it is now, which moves when the model is renamed. */
+  reviewFolder: string;
   /** The ids of the comments waiting to be sent, in their order. */
   queued: readonly string[];
   /** A comment's text, or null when the review has no such comment. */
@@ -1019,6 +1022,10 @@ export class ChatService {
       }
     }
     if (chat.closed) return turn ? unsent(null) : this.#hold(chat, { ...message, input, ...carried });
+    const reviewFolder = message.asset === null ? null : (this.#options.asset(message.asset)?.reviewFolder ?? null);
+    if (reviewFolder !== null && carried.round !== undefined) {
+      input = withRoundImagesIn(input, roundFolder(reviewFolder, carried.round));
+    }
     const context = this.#context(chat, message.asset);
     const described = this.#undescribed(chat, message.asset);
     const notes = [
@@ -2028,6 +2035,12 @@ function finished(item: ChatItem): ChatItem {
 }
 
 /** The comments a queued message carries, and their round, as its chat item shows them. */
+/** A round's screenshots where its review keeps them now, as after the model was renamed while the message waited. */
+function withRoundImagesIn(input: AgentInput, folder: string): AgentInput {
+  if (input.images.length === 0) return input;
+  return { ...input, images: input.images.map((image) => joinPath(folder, basename(image))) };
+}
+
 function carriedOf(entry: { comments: string[]; round?: number }): { comments: string[]; round?: number } {
   return entry.round === undefined
     ? { comments: [...entry.comments] }

@@ -141,8 +141,8 @@ export interface Platform {
   /**
    * Opens Arcue's database, on hosts that keep one, such as the desktop app; absent in a browser. The core opens it once
    * as it starts, holding the lock `database` of `appDataDir`, and closes it as it stops. A file SQLite can't read as a
-   * database is moved aside with its `-wal` and `-shm` files and a new one starts, which `log` hears about. Throws when
-   * the file can't be opened at all.
+   * database is moved aside and a new one starts, which `log` hears about, unless another core has it open. Throws when
+   * the file can't be opened at all, or can't be read while another core has it open.
    */
   openDatabase?(log: (message: string) => void): Database;
   /**

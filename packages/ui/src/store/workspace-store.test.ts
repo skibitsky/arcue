@@ -604,6 +604,24 @@ describe("view state and settings", () => {
     expect(reopened.viewState()).not.toHaveProperty("unseen");
   });
 
+  it("puts back what was typed once, so text sent while the model loads stays sent once it shows", async () => {
+    const { client, store, session } = await openStone();
+    session.setNoteText("The walk feels slow");
+    session.setRenameText("Resonator v2");
+    const released = store.releaseAsset(session.assetId);
+    await client.execute("view.reportState", { assetId: session.assetId, state: released ?? fail() });
+    store.showAsset({ assetId: session.assetId });
+    const reopened = store.session(session.assetId) ?? fail();
+    await flush();
+    expect(reopened.state.get()).toMatchObject({ note: "The walk feels slow", rename: "Resonator v2" });
+
+    reopened.setNoteText("");
+    reopened.setRenameText(null);
+    reopened.attachViewport(new TestViewport());
+    await flush();
+    expect(reopened.state.get()).toMatchObject({ note: "", rename: null });
+  });
+
   it("keeps the ghosts' settings with the tab's view, and leaves them out while they are the defaults", async () => {
     const { client, store, session } = await openStone();
     expect(session.viewState()).not.toHaveProperty("ghosts");

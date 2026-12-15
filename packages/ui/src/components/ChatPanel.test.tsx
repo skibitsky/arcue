@@ -120,6 +120,30 @@ describe("ChatPanel", () => {
     expect(sends).toHaveLength(1);
   });
 
+  it("saves the comment being edited before Ctrl+Enter sends the comments to the agent", async () => {
+    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const sentTexts: (string | undefined)[] = [];
+    const sends = answerSends(client, () => {
+      sentTexts.push(session.comment("c7")?.text);
+      return { delivered: "turn" };
+    });
+    act(() => {
+      session.selectComment("c7");
+    });
+    const text = within(screen.getByRole("form", { name: /^Comment/ })).getByRole("textbox", { name: "Comment text" });
+    const user = userEvent.setup();
+    await user.clear(text);
+    await user.type(text, "Fold the thumb inward.");
+    fireEvent.keyDown(text, { key: "Enter", ctrlKey: true });
+    await act(() => flush());
+    expect(sends).toHaveLength(1);
+    expect(sentTexts).toEqual(["Fold the thumb inward."]);
+    expect(client.calls.find((call) => call.name === "comment.update")?.input).toMatchObject({
+      commentId: "c7",
+      text: "Fold the thumb inward.",
+    });
+  });
+
   it("adds the note as one comment however fast Copy prompt is pressed again before an agent is set up", async () => {
     const { session, chat, chatId, store } = await renderStone({
       agents: [CODEX],

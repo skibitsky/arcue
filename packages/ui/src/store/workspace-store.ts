@@ -426,11 +426,26 @@ export class WorkspaceStore {
   }
 
   /**
+   * Moves text a tab kept for a comment without a pin into the box of the chat the window shows, after what was typed
+   * there, as where the agent chat takes the place of that field and the text came back with a view saved where it
+   * showed.
+   */
+  moveNoteToChat(session: AssetSession): void {
+    const { note } = session.state.get();
+    if (note === "") return;
+    const chatId = this.state.get().chat.id;
+    const typed = this.draft(chatId);
+    this.setDraft(chatId, typed.trim() === "" ? note : `${typed}\n\n${note}`);
+    session.setNoteText("");
+  }
+
+  /**
    * Puts text that did not reach a chat back in its box, before what was typed there since. Once the person can't go
    * back to the chat, as when another window deleted it meanwhile or when it was a new chat this text would have
    * started, the text goes to the box of the chat the window shows.
    */
   returnDraft(chatId: string, text: string): void {
+    if (text === "") return;
     const shown = this.state.get().chat.id;
     const lost = this.#gone.has(chatId) || (chatId !== shown && this.#isNew(chatId));
     const target = lost ? shown : chatId;

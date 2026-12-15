@@ -108,20 +108,24 @@ export interface DatabaseOptions {
 /**
  * Arcue's database as the core uses it: on this build's schema, or read only when its schema could not be brought to
  * this build's, as when a newer build changed it or a migration failed. A read-only database may be on an older schema
- * than this build's, so a read of a table a later migration adds can throw.
+ * than this build's, so a read of a table a later migration adds can throw. A database that a newer build changes while
+ * this one has it open turns read only at its next write.
  * Writes go through `transaction`, which holds SQLite's write lock for its synchronous callback alone.
  */
 export class ArcueDatabase {
   readonly #db: Database;
-  /** Why the database takes no writes, or null when it does. */
-  readonly readOnly: string | null;
+  readonly #latest: number;
+  readonly #log: (message: string) => void;
+  #readOnly: string | null;
   /** The id of the install's one project, which every chat belongs to for now; null when a newer build left none. */
   readonly mainProject: string | null;
   #closed = false;
 
-  private constructor(db: Database, readOnly: string | null) {
+  private constructor(db: Database, readOnly: string | null, options: DatabaseOptions) {
     this.#db = db;
-    this.readOnly = readOnly;
+    this.#readOnly = readOnly;
+    this.#latest = (options.migrations ?? MIGRATIONS).length;
+    this.#log = options.log;
     const hasProjects = db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'project'");
     const main = hasProjects ? db.get("SELECT id FROM project ORDER BY created_at, id LIMIT 1")?.id : undefined;
     this.mainProject = typeof main === "string" ? main : null;
@@ -140,12 +144,12 @@ export class ArcueDatabase {
     const version = userVersion(db);
     if (version > latest) {
       options.log(`Arcue's database has schema ${version}, newer than this build's ${latest}, so it opens read only.`);
-      return new ArcueDatabase(db, NEWER_SCHEMA);
+      return new ArcueDatabase(db, NEWER_SCHEMA, options);
     }
     if (version < latest) {
       if (options.migrate === false) {
         warn(`Arcue's database has schema ${version}, older than this build's ${latest}, so it opens read only.`);
-        return new ArcueDatabase(db, LOCK_BUSY);
+        return new ArcueDatabase(db, LOCK_BUSY, options);
       }
       if (version > 0 || db.get("SELECT 1 AS found FROM sqlite_master LIMIT 1") !== undefined) {
         try {
@@ -155,7 +159,7 @@ export class ArcueDatabase {
           warn(
             `Arcue's database could not be backed up before its schema changed, so it opens read only: ${text(error)}`,
           );
-          return new ArcueDatabase(db, NOT_BACKED_UP);
+          return new ArcueDatabase(db, NOT_BACKED_UP, options);
         }
       }
       for (let next = version; next < latest; next++) {
@@ -171,7 +175,7 @@ export class ArcueDatabase {
           warn(
             `Migration ${next + 1} of Arcue's database failed, so it stays on schema ${next} and opens read only: ${text(error)}`,
           );
-          return new ArcueDatabase(db, NOT_MIGRATED);
+          return new ArcueDatabase(db, NOT_MIGRATED, options);
         }
       }
       options.log(`Arcue's database went from schema ${version} to ${latest}.`);
@@ -188,9 +192,14 @@ export class ArcueDatabase {
       });
     } catch (error) {
       warn(`Arcue's database could not start its main project, so it opens read only: ${text(error)}`);
-      return new ArcueDatabase(db, NOT_MIGRATED);
+      return new ArcueDatabase(db, NOT_MIGRATED, options);
     }
-    return new ArcueDatabase(db, null);
+    return new ArcueDatabase(db, null, options);
+  }
+
+  /** Why the database takes no writes, or null when it does. */
+  get readOnly(): string | null {
+    return this.#readOnly;
   }
 
   get(sql: string, params: readonly SqlValue[] = []): SqlRow | undefined {
@@ -203,11 +212,25 @@ export class ArcueDatabase {
 
   /**
    * Runs the writes in `write` as one transaction, which another core's writes wait for. `write` must be synchronous:
-   * an `await` inside it would hold SQLite's write lock across other work.
+   * an `await` inside it would hold SQLite's write lock across other work. A read-only database refuses it with
+   * "conflict", and so does one that a newer build changed meanwhile, which stays read only from then on.
    */
   transaction<T>(write: (db: Database) => T): T {
-    if (this.readOnly !== null) throw new ArcueError("conflict", this.readOnly);
-    return inTransaction(this.#db, () => write(this.#db));
+    if (this.#readOnly !== null) throw new ArcueError("conflict", this.#readOnly);
+    return inTransaction(this.#db, () => {
+      const version = userVersion(this.#db);
+      if (version > this.#latest) this.#newerSchema(version);
+      return write(this.#db);
+    });
+  }
+
+  /** Turns the database read only for good, since a newer build changed its schema, and refuses the write. */
+  #newerSchema(version: number): never {
+    this.#readOnly = NEWER_SCHEMA;
+    this.#log(
+      `Arcue's database has schema ${version}, newer than this build's ${this.#latest}, so it is read only from now on.`,
+    );
+    throw new ArcueError("conflict", NEWER_SCHEMA);
   }
 
   close(): void {

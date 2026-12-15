@@ -238,6 +238,10 @@ function AssetView({
   reconnectingTip: string | undefined;
 }) {
   const rootRef = useRef<HTMLElement>(null);
+  const hasNote = useSelect(session.state, (view) => view.note !== "");
+  useEffect(() => {
+    if (agentChat && hasNote) store.moveNoteToChat(session);
+  }, [agentChat, hasNote, session, store]);
   useEffect(() => {
     if (!active) return;
     let spaceUsed = false;

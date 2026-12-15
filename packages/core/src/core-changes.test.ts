@@ -136,6 +136,58 @@ describe("the change history", () => {
     expect(read.version).toBe(first);
   });
 
+  it("reads an earlier version back without a member or an image that came after it", async () => {
+    const prop = "/work/game/Assets/Art/Prop.fbx";
+    const image = "/work/game/Assets/Art/Hero.png";
+    const textured = (step: number): FakeAssetSpec => ({ ...raised(step), textures: ["Hero.png"] });
+    const test = await startTestCore({
+      ...heroFiles(textured(0)),
+      [`${HERO_REVIEW}/composition.json`]: JSON.stringify({ version: 1, attach: [{ file: "Prop.fbx" }] }),
+    });
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    await test.platform.writeFile(prop, fakeAsset({ meshes: [{ name: "Prop", grid: 2 }], clips: [] }));
+    await test.platform.writeFile(image, "image");
+    for (let step = 1; step <= HELD_VERSIONS + 1; step++) await exportVersion(test, assetId, textured(step / 10));
+    const { changes: listed } = await changes(test, assetId);
+    expect(listed[0]?.files.map((file) => file.file).sort()).toEqual(
+      ["Hero.fbx", "Hero.png", "Prop.fbx", "composition.json"].sort(),
+    );
+    const read = await test.core.client.query("scene.get", { assetId, version: first });
+    expect(read.version).toBe(first);
+    expect(read.scene.textures).toHaveLength(0);
+  });
+
+  it("keeps a copy of an image the model only locates, and reads an earlier version back with it", async () => {
+    const spare = "/work/game/Assets/Art/Spare.png";
+    const locating = (step: number): FakeAssetSpec => ({ ...raised(step), locatedTextures: ["Spare.png"] });
+    const test = await startTestCore({ ...heroFiles(locating(0)), [spare]: "spare" });
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    for (let step = 1; step <= HELD_VERSIONS + 1; step++) await exportVersion(test, assetId, locating(step / 10));
+    await test.platform.remove(spare);
+    await exportVersion(test, assetId, locating(1));
+    const { changes: listed } = await changes(test, assetId);
+    expect(listed.at(-1)?.files.map((file) => file.file)).toEqual(["Hero.fbx", "Spare.png"]);
+    const read = await test.core.client.query("scene.get", { assetId, version: first });
+    expect(read.version).toBe(first);
+  });
+
+  it("reads an earlier version back with an image it found in a folder that is gone since", async () => {
+    const finding = (step: number): FakeAssetSpec => ({ ...raised(step), foundTextures: ["Body.png"] });
+    const test = await startTestCore({
+      ...heroFiles(finding(0)),
+      "/work/game/Assets/Art/Textures/Body.png": "body",
+    });
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    await test.platform.remove("/work/game/Assets/Art/Textures");
+    for (let step = 1; step <= HELD_VERSIONS + 1; step++) await exportVersion(test, assetId, finding(step / 10));
+    const read = await test.core.client.query("scene.get", { assetId, version: first });
+    expect(read.version).toBe(first);
+    expect(read.scene.textures.map((texture) => texture.foundPath)).toEqual(["Textures/Body.png"]);
+  });
+
   it("copies a file again when its copy went missing since Arcue last saw it", async () => {
     const test = await startTestCore(heroFiles());
     const assetId = await openAsset(test);
@@ -527,6 +579,32 @@ describe("changes an agent makes", () => {
     await test.core.client.execute("asset.reload", { assetId });
     await test.core.idle();
     expect((await changes(test, assetId)).changes[0]?.cause).toEqual({ kind: "outside" });
+  });
+
+  it("names a change of only a texture the model reads after the message whose turn wrote it", async () => {
+    const texture = "/work/game/Assets/Art/Hero.png";
+    let finish: () => void = () => undefined;
+    const test = await chatSetup(
+      (turn) => {
+        finish = () => turn.complete();
+      },
+      { [HERO]: fakeAsset({ ...heroSpec, textures: ["Hero.png"] }), [texture]: "dull" },
+    );
+    const { assetId } = test;
+    await test.core.idle();
+    const original = (await changes(test, assetId)).changes[0]?.to;
+    test.clock.advance(1000);
+    await test.send("Brighten it", { itemId: "arcue:user:brighten" });
+    await untilTurn(test);
+    await test.platform.writeFile(texture, "bright");
+    const { version } = await test.core.client.execute("asset.reload", { assetId });
+    await test.core.idle();
+    finish();
+    await test.untilIdle();
+    const list = (await changes(test, assetId)).changes;
+    expect(version).not.toBe(original);
+    expect(list.map((change) => change.to)).toEqual([version, original]);
+    expect(list[0]?.cause).toMatchObject({ kind: "chat", message: "arcue:user:brighten" });
   });
 
   it("keeps a change Arcue makes to the composition during a turn apart from the turn's change", async () => {

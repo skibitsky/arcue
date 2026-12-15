@@ -1,26 +1,46 @@
 import { spawnSync } from "node:child_process";
+import type { PathLike } from "node:fs";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import type { Database, ImportWorker } from "@arcue/core";
 import { ArcueCore } from "@arcue/core";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fromNativePath } from "./native-paths";
 import { DATABASE_FILE, openNodeDatabase } from "./node-database";
 import { NodePlatform } from "./node-platform";
 import type { Fixture } from "./test-children";
 import { buildFixture } from "./test-children";
 import { outsideSessions } from "./test-cores";
+
+/** Codes the next renames fail with, one each, as Windows refuses a rename while another program holds the file. */
+const renames = vi.hoisted(() => ({ refusals: [] as string[] }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    renameSync: (from: PathLike, to: PathLike) => {
+      const code = renames.refusals.shift();
+      if (code !== undefined) throw Object.assign(new Error(`${code}: the rename was refused`), { code });
+      fs.renameSync(from, to);
+    },
+  };
+});
 
 const noWorker = (): ImportWorker => {
   throw new Error("No import worker in this test.");
@@ -43,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  renames.refusals.splice(0);
   for (const db of open.splice(0)) db.close();
   await fixture.stopAll();
   rmSync(folder, { recursive: true, force: true });
@@ -113,26 +134,28 @@ describe("openNodeDatabase", () => {
     ["a damaged header", () => damaged((bytes) => bytes.fill(0x7f, 16, 100))],
     ["a damaged schema", () => damaged((bytes) => bytes.fill(0xff, 100, 4096))],
     ["a cut-off file", () => damaged((bytes) => bytes.subarray(0, 50))],
-  ])("moves a file that holds %s aside with its -wal and -shm files and starts a new one", (_kind, bytes) => {
-    const content = bytes();
-    writeFileSync(file, content);
-    writeFileSync(`${file}-wal`, "wal");
-    writeFileSync(`${file}-shm`, "shm");
-    const logged: string[] = [];
-    const db = connect((message) => logged.push(message));
-    db.exec("CREATE TABLE fresh (id TEXT)");
-    expect(value(db, "PRAGMA journal_mode")).toBe("wal");
-    const moved = readdirSync(folder).filter((name) => name.includes("-unreadable-"));
-    const [main] = moved.filter((name) => name.endsWith(".db"));
-    expect(main).toMatch(/^arcue-unreadable-\d{8}T\d{6}Z\.db$/);
-    expect(moved.sort()).toEqual([main, `${main}-shm`, `${main}-wal`]);
-    expect(readFileSync(join(folder, main ?? "")).equals(content)).toBe(true);
-    expect(readFileSync(join(folder, `${main}-wal`), "utf8")).toBe("wal");
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toMatch(
-      new RegExp(`could not be read \\(.+\\), so it was moved to ${main} and a new one started\\.$`),
-    );
-  });
+  ])(
+    "moves a file that holds %s aside with its -shm file, and its -wal file checked in, and starts a new one",
+    (_kind, bytes) => {
+      const content = bytes();
+      writeFileSync(file, content);
+      writeFileSync(`${file}-wal`, "wal");
+      writeFileSync(`${file}-shm`, "shm");
+      const logged: string[] = [];
+      const db = connect((message) => logged.push(message));
+      db.exec("CREATE TABLE fresh (id TEXT)");
+      expect(value(db, "PRAGMA journal_mode")).toBe("wal");
+      const moved = readdirSync(folder).filter((name) => name.includes("-unreadable-"));
+      const [main] = moved.filter((name) => name.endsWith(".db"));
+      expect(main).toMatch(/^arcue-unreadable-\d{8}T\d{6}Z\.db$/);
+      expect(moved.sort()).toEqual([main, `${main}-shm`]);
+      expect(readFileSync(join(folder, main ?? "")).equals(content)).toBe(true);
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toMatch(
+        new RegExp(`could not be read \\(.+\\), so it was moved to ${main} and a new one started\\.$`),
+      );
+    },
+  );
 
   it("keeps a migrated file whose schema this SQLite can't parse, as a newer Arcue may write, and throws", () => {
     const db = connect();
@@ -151,6 +174,47 @@ describe("openNodeDatabase", () => {
     unmigrated.close();
     connect().exec("CREATE TABLE fresh (id TEXT)");
     expect(readdirSync(folder).filter((name) => /-unreadable-.*\.db$/.test(name))).toHaveLength(1);
+  });
+
+  it("leaves an unreadable file alone while another connection has it open, which goes on writing into it", () => {
+    const running = connect();
+    running.exec("CREATE TABLE note (text TEXT)");
+    running.run("INSERT INTO note (text) VALUES (?)", ["before"]);
+    running.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    damageSchemaPage();
+
+    expect(() => openNodeDatabase(file, () => undefined)).toThrow(
+      /could not be read \(.+\), and another Arcue has it open, so it stays as it is\.$/,
+    );
+    expect(movedAside()).toEqual([]);
+    running.run("INSERT INTO note (text) VALUES (?)", ["after"]);
+    expect(running.all("SELECT text FROM note")).toEqual([{ text: "before" }, { text: "after" }]);
+    running.close();
+    open.splice(0);
+
+    const logged: string[] = [];
+    connect((message) => logged.push(message)).exec("CREATE TABLE fresh (id TEXT)");
+    expect(movedAside().filter((name) => name.endsWith(".db"))).toHaveLength(1);
+    expect(logged).toEqual([expect.stringMatching(/so it was moved to arcue-unreadable-/)]);
+  });
+
+  it("leaves an unreadable file alone while another process has it open, and moves it aside once that closed", async () => {
+    const seed = connect();
+    seed.exec("CREATE TABLE note (text TEXT)");
+    seed.close();
+    open.splice(0);
+    const child = fixture.start({ mode: "database-open", userData: folder }, folder);
+    await child.message((message) => message === "open", 10_000);
+    damageSchemaPage();
+
+    expect(() => openNodeDatabase(file, () => undefined)).toThrow(/another Arcue has it open, so it stays as it is/);
+    expect(movedAside()).toEqual([]);
+    child.send("close");
+    await child.message((message) => message === "closed", 10_000);
+    await expect(child.exited).resolves.toBe(0);
+
+    connect().exec("CREATE TABLE fresh (id TEXT)");
+    expect(movedAside().filter((name) => name.endsWith(".db"))).toHaveLength(1);
   });
 
   it("gives a second unreadable file a name of its own", () => {
@@ -184,6 +248,40 @@ describe("openNodeDatabase", () => {
     ]);
     file = join(folder, "arcue-schema-2-backup.db");
     expect(connect().all("SELECT text FROM note")).toEqual([{ text: "kept" }, { text: "later" }]);
+  });
+  it("keeps a backup it made when an old one can't be removed, which stays and is logged", () => {
+    const logged: string[] = [];
+    const db = connect((message) => logged.push(message));
+    db.exec("CREATE TABLE note (text TEXT)");
+    mkdirSync(join(folder, "arcue-schema-0-backup.db", "inside"), { recursive: true });
+    expect(db.backUp?.(1, 2)).toBe("arcue-schema-1-backup.db");
+    expect(logged).toEqual([]);
+    expect(db.backUp?.(2, 2)).toBe("arcue-schema-2-backup.db");
+    expect(readdirSync(folder).filter((name) => name.includes("backup"))).toEqual([
+      "arcue-schema-0-backup.db",
+      "arcue-schema-1-backup.db",
+      "arcue-schema-2-backup.db",
+    ]);
+    expect(logged).toEqual([
+      expect.stringMatching(/^Arcue's database could not remove arcue-schema-0-backup\.db, which stays: /),
+    ]);
+  });
+
+  it("backs up while its rename is refused a moment, and stops when the refusals go on or are of another kind", () => {
+    const db = connect();
+    db.exec("CREATE TABLE note (text TEXT)");
+    renames.refusals.push("EBUSY", "EPERM", "EACCES");
+    expect(db.backUp?.(1, 2)).toBe("arcue-schema-1-backup.db");
+    expect(renames.refusals).toEqual([]);
+
+    renames.refusals.push("EBUSY", "EBUSY", "EBUSY", "EBUSY", "EBUSY", "EBUSY");
+    expect(() => db.backUp?.(2, 2)).toThrow(/EBUSY/);
+    expect(renames.refusals).toEqual(["EBUSY"]);
+    renames.refusals.splice(0);
+    renames.refusals.push("ENOSPC", "EBUSY");
+    expect(() => db.backUp?.(2, 2)).toThrow(/ENOSPC/);
+    expect(renames.refusals).toEqual(["EBUSY"]);
+    expect(readdirSync(folder).filter((name) => name.includes("backup"))).toEqual(["arcue-schema-1-backup.db"]);
   });
 });
 
@@ -233,16 +331,54 @@ describe("NodePlatform's database", () => {
     expect(existsSync(file)).toBe(true);
 
     rmSync(file);
+    const warns = join(folder, "warns.mjs");
+    writeFileSync(
+      warns,
+      `const load = process.getBuiltinModule;
+      process.getBuiltinModule = (id) => {
+        if (id === "node:sqlite") {
+          process.emitWarning("SQLite is an experimental feature and might change at any time", "ExperimentalWarning");
+          process.emitWarning("Sound is an experimental feature and might change at any time", "ExperimentalWarning");
+          process.emitWarning("SQLite is an experimental feature, said another program", "Warning");
+        }
+        return load.call(process, id);
+      };`,
+    );
     const child = spawnSync(
       process.execPath,
-      [fixture.script, JSON.stringify({ mode: "database-hold", userData: folder, ms: 0 })],
+      [
+        "--import",
+        pathToFileURL(warns).href,
+        fixture.script,
+        JSON.stringify({ mode: "database-hold", userData: folder, ms: 0 }),
+      ],
       { env: outsideSessions(), encoding: "utf8" },
     );
     expect(child.status).toBe(0);
-    expect(child.stderr).toBe("");
     expect(child.stdout).toBe("");
+    const warnings = child.stderr.split("\n").filter((line) => line.startsWith("(node:"));
+    expect(warnings.map((line) => line.replace(/^\(node:\d+\) /, ""))).toEqual([
+      "ExperimentalWarning: Sound is an experimental feature and might change at any time",
+      "Warning: SQLite is an experimental feature, said another program",
+    ]);
   });
 });
+
+/** Writes over the header of the schema's page, which SQLite then can't read, and leaves the file's header alone. */
+function damageSchemaPage(): void {
+  const descriptor = openSync(file, "r+");
+  try {
+    writeSync(descriptor, Buffer.alloc(8, 0xff), 0, 8, 100);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function movedAside(): string[] {
+  return readdirSync(folder)
+    .filter((name) => name.includes("-unreadable-"))
+    .sort();
+}
 
 /** A small database's bytes, changed by `change`. */
 function damaged(change: (bytes: Buffer) => Buffer): Buffer {

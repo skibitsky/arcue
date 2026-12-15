@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { unwatchFile, watchFile } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import type {
   AgentHost,
   Clock,
@@ -21,6 +21,7 @@ import { FolderWatchers, isFolder } from "./folder-watchers";
 import type { PathStyle } from "./native-paths";
 import { fromNativePath, hostPathStyle, toNativePath } from "./native-paths";
 import { DATABASE_FILE, openNodeDatabase } from "./node-database";
+import { renameWithRetry } from "./rename-retry";
 
 export interface NodePlatformOptions {
   /** Holds settings, and review data for assets outside a git repository, such as the desktop app's user data. */
@@ -50,7 +51,6 @@ export const systemClock: Clock = {
   },
 };
 
-const RENAME_ATTEMPTS = 5;
 /**
  * How often removing a folder tries again, and how far apart, when another program holds a file in it for a moment, as
  * antivirus and indexing do on Windows.
@@ -261,20 +261,6 @@ function toArcueError(error: unknown, path: string): ArcueError {
   if (code === "EACCES" || code === "EPERM" || code === "EROFS")
     return new ArcueError("forbidden", `${path}: ${message}`, { cause: error });
   return new ArcueError("internal", `${path}: ${message}`, { cause: error });
-}
-
-/** Windows refuses a rename while another program, such as a virus scanner, holds the target open; it retries. */
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (error) {
-      const code = codeOf(error);
-      if (attempt >= RENAME_ATTEMPTS || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw error;
-      await new Promise((resolve) => setTimeout(resolve, attempt * 20));
-    }
-  }
 }
 
 /**

@@ -4,6 +4,7 @@ import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
 import type { Database, Platform } from "./platform";
 import { driveThere } from "./relink";
+import type { MovedKeys } from "./review-move";
 import type { ReviewChange, ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { loadReview, modelPathOf, reviewLocationIn } from "./review-store";
@@ -27,8 +28,11 @@ const ATTEMPTS = 3;
  * Gives models permanent keys, "asset_" and a lowercase ULID, which their review.json keeps, and keeps the `asset`
  * table's record of where each model with a key was last seen. Rows are written only while the database takes writes;
  * a core without them still gives keys. When two review folders claim one key, as when someone copied one by hand, the
- * one the table records keeps it and the other gets a new key, so the two never become one model. Two paths that reach
- * one folder, through a link or in another case, are one review.
+ * one the table records keeps it and the other gets a new key, so the two never become one model; so does the other
+ * while the recorded one can't be read or its drive is not connected. Two paths that reach one folder, through a link
+ * or in another case, are one review. A key whose review a move replaced is handed over to the key that took its
+ * place. A row counts only while the review at its place holds its key, so a row left at a place whose review holds
+ * another key, as when a core failed between a move and its write, is dropped as the place is next recorded.
  */
 export class AssetKeys {
   readonly #platform: Platform;
@@ -69,6 +73,32 @@ export class AssetKeys {
     }
   }
 
+  /**
+   * Records a move of a review folder to `to`, which the caller made with `moveReview` and holds the reviews lock of:
+   * the kept key's row follows the review from where it was, and a key whose review the move replaced is handed over
+   * to the kept key. A row that another core changed meanwhile, or that names another folder holding the key or one
+   * that can't be checked, stays for the model's next record to settle. It never rejects; a write that fails is
+   * reported.
+   */
+  async moved(to: ReviewLocation, keys: MovedKeys): Promise<void> {
+    const { key, replaced } = keys;
+    const database = this.#writable();
+    if (key === undefined || database === null) return;
+    const here = spotOf(to);
+    let seen: Spot | undefined;
+    try {
+      seen = seenAt(database, key);
+    } catch (error) {
+      this.#onError(error);
+      return;
+    }
+    if (seen !== undefined && !sameSpot(seen, here)) {
+      const claim = await this.#claim(key, seen, to);
+      if (claim === "copy" || claim === "unknown") return;
+    }
+    this.#move(key, seen, here, replaced);
+  }
+
   async #check(location: ReviewLocation, review: ReviewFile, assign: boolean): Promise<ReviewChange<Outcome>> {
     const here = spotOf(location);
     const key = review.asset.key;
@@ -78,8 +108,7 @@ export class AssetKeys {
     const seen = seenAt(database, key);
     if (seen !== undefined && !sameSpot(seen, here)) {
       const claim = await this.#claim(key, seen, location);
-      if (claim === "copy") return this.#withNewKey(review, here);
-      if (claim === "unknown") return { next: null, result: settled(key) };
+      if (claim === "copy" || claim === "unknown") return this.#withNewKey(review, here);
     }
     const outcome: Outcome = { key, settled: false };
     return { next: null, result: outcome, apply: () => (outcome.settled = this.#move(key, seen, here)) };
@@ -105,9 +134,9 @@ export class AssetKeys {
     if (there.folder === here.folder) return "same";
     try {
       if (!(await driveThere(this.#platform, seen.path))) return "unknown";
+      if (await this.#platform.sameFile?.(there.folder, here.folder)) return "same";
       const { review, text } = await loadReview(this.#platform, there);
-      if (text === null || review.asset.key !== key) return "free";
-      return (await this.#platform.sameFile?.(there.folder, here.folder)) ? "same" : "copy";
+      return text === null || review.asset.key !== key ? "free" : "copy";
     } catch {
       return "unknown";
     }
@@ -138,17 +167,18 @@ export class AssetKeys {
           ]).changes === 1,
       );
     } catch (error) {
-      this.#onError(error);
+      this.#failed(database, error);
       return true;
     }
   }
 
   /**
-   * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`. False when
-   * another core moved or added it meanwhile. A write that fails is reported and counts as done, so it never holds up
-   * a review.
+   * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`, hands
+   * `replaced`, the key of a review a move replaced at `to`, over to it unless that key's row names another place, and
+   * drops the other rows at `to`, since the review there holds this key now. False when another core moved or added
+   * the key's row meanwhile. A write that fails is reported and counts as done, so it never holds up a review.
    */
-  #move(key: string, from: Spot | undefined, to: Spot): boolean {
+  #move(key: string, from: Spot | undefined, to: Spot, replaced?: string): boolean {
     const database = this.#writable();
     if (database === null) return true;
     try {
@@ -166,18 +196,39 @@ export class AssetKeys {
         } else {
           db.run("UPDATE asset SET path = ?, root = ?, seen_at = ? WHERE id = ?", [to.path, to.root, seenAtTime, key]);
         }
+        if (replaced !== undefined) {
+          const place = seenAt(db, replaced);
+          if (place === undefined || sameSpot(place, to)) handOverKey(db, replaced, key);
+        }
+        db.run("DELETE FROM asset WHERE path = ? AND root IS ? AND id != ?", [to.path, to.root, key]);
         return true;
       });
     } catch (error) {
-      this.#onError(error);
+      this.#failed(database, error);
       return true;
     }
+  }
+
+  /** Reports a write that failed, unless the database refused it because a newer build changed it, which it logged. */
+  #failed(database: ArcueDatabase, error: unknown): void {
+    if (database.readOnly === null) this.#onError(error);
   }
 
   #writable(): ArcueDatabase | null {
     const database = this.#database();
     return database !== null && database.readOnly === null ? database : null;
   }
+}
+
+/**
+ * Hands a key over to the key that took its model's place, in the caller's transaction, as when a review replaced an
+ * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another.
+ * Only a move that removed the key's review hands it over; a row merely left behind is dropped, as two models never
+ * become one without that evidence.
+ */
+export function handOverKey(db: Database, key: string, to: string): void {
+  if (key === to) return;
+  db.run("DELETE FROM asset WHERE id = ?", [key]);
 }
 
 function spotOf(location: ReviewLocation): Spot {
