@@ -28,11 +28,11 @@ const ATTEMPTS = 3;
  * Gives models permanent keys, "asset_" and a lowercase ULID, which their review.json keeps, and keeps the `asset`
  * table's record of where each model with a key was last seen. Rows are written only while the database takes writes;
  * a core without them still gives keys. When two review folders claim one key, as when someone copied one by hand, the
- * one the table records keeps it and the other gets a new key, so the two never become one model. Two paths that reach
- * one folder, through a link or in another case, are one review. A key whose review a move replaced is handed over to
- * the key that took its place. A row counts only while the review at its place holds its key, so a row left at a place
- * whose review holds another key, as when a core failed between a move and its write, is dropped as the place is next
- * recorded.
+ * one the table records keeps it and the other gets a new key, so the two never become one model; so does the other
+ * while the recorded one can't be read or its drive is not connected. Two paths that reach one folder, through a link
+ * or in another case, are one review. A key whose review a move replaced is handed over to the key that took its
+ * place. A row counts only while the review at its place holds its key, so a row left at a place whose review holds
+ * another key, as when a core failed between a move and its write, is dropped as the place is next recorded.
  */
 export class AssetKeys {
   readonly #platform: Platform;
@@ -108,8 +108,7 @@ export class AssetKeys {
     const seen = seenAt(database, key);
     if (seen !== undefined && !sameSpot(seen, here)) {
       const claim = await this.#claim(key, seen, location);
-      if (claim === "copy") return this.#withNewKey(review, here);
-      if (claim === "unknown") return { next: null, result: settled(key) };
+      if (claim === "copy" || claim === "unknown") return this.#withNewKey(review, here);
     }
     const outcome: Outcome = { key, settled: false };
     return { next: null, result: outcome, apply: () => (outcome.settled = this.#move(key, seen, here)) };
@@ -135,9 +134,9 @@ export class AssetKeys {
     if (there.folder === here.folder) return "same";
     try {
       if (!(await driveThere(this.#platform, seen.path))) return "unknown";
+      if (await this.#platform.sameFile?.(there.folder, here.folder)) return "same";
       const { review, text } = await loadReview(this.#platform, there);
-      if (text === null || review.asset.key !== key) return "free";
-      return (await this.#platform.sameFile?.(there.folder, here.folder)) ? "same" : "copy";
+      return text === null || review.asset.key !== key ? "free" : "copy";
     } catch {
       return "unknown";
     }
