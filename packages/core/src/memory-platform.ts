@@ -198,6 +198,11 @@ export class MemoryPlatform implements Platform {
     return findGitRoot(path, (candidate) => this.exists(candidate));
   }
 
+  async sameFile(a: string, b: string): Promise<boolean> {
+    const first = this.#resolve(a, true);
+    return this.#entries.has(first) && first === this.#resolve(b, true);
+  }
+
   async lock(folder: string, name: string): Promise<Unlock> {
     const key = this.lockKey(folder, name);
     const queue = this.#locks.get(key) ?? { held: false, waiters: [] };

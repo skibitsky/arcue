@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -197,6 +198,17 @@ describe("NodePlatform symbolic links", () => {
     await expect(platform.readText(at("repo/link.png"))).resolves.toBe("secret");
     await expect(platform.stat(at("repo/folder/a.png"))).resolves.toMatchObject({ kind: "file" });
     await expect(platform.list(at("repo/folder"))).resolves.toEqual([{ name: "a.png", kind: "file" }]);
+  });
+
+  it("knows two paths for the same file or folder, through a link or a hard link, and nothing else", async () => {
+    linkSync(join(native, "repo", "real", "a.png"), join(native, "repo", "hard.png"));
+    writeFileSync(join(native, "repo", "real", "b.png"), "a");
+    await expect(platform.sameFile(at("repo/folder"), at("repo/real"))).resolves.toBe(true);
+    await expect(platform.sameFile(at("repo/folder/a.png"), at("repo/real/a.png"))).resolves.toBe(true);
+    await expect(platform.sameFile(at("repo/link.png"), at("outside/secret.png"))).resolves.toBe(true);
+    await expect(platform.sameFile(at("repo/hard.png"), at("repo/real/a.png"))).resolves.toBe(true);
+    await expect(platform.sameFile(at("repo/real/b.png"), at("repo/real/a.png"))).resolves.toBe(false);
+    await expect(platform.sameFile(at("repo/missing.png"), at("repo/missing.png"))).resolves.toBe(false);
   });
 
   it("replaces a link on atomic writes, and removes the link, not its target", async () => {

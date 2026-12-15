@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { unwatchFile, watchFile } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import type {
   AgentHost,
   Clock,
@@ -153,6 +153,17 @@ export class NodePlatform implements Platform {
 
   watch(path: string, listener: (change: FileChange) => void): () => void {
     return watchPath(normalizePath(path), (native) => this.#native(native), this.#folders, listener);
+  }
+
+  /** Compares the device and file numbers of what the paths reach, or their real paths where the file system has none. */
+  async sameFile(a: string, b: string): Promise<boolean> {
+    const reached = (path: string) => stat(this.#native(path), { bigint: true }).catch(() => null);
+    const [first, second] = await Promise.all([reached(a), reached(b)]);
+    if (first === null || second === null) return false;
+    if (first.ino !== 0n && second.ino !== 0n) return first.dev === second.dev && first.ino === second.ino;
+    const real = (path: string) => realpath(this.#native(path)).catch(() => null);
+    const [left, right] = await Promise.all([real(a), real(b)]);
+    return left !== null && left === right;
   }
 
   findWorkspaceRoot(path: string): Promise<string | null> {

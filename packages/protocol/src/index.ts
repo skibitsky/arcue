@@ -48,6 +48,7 @@ export {
 export type { AssetStatus, AssetSummary } from "./assets";
 export {
   assetIdSchema,
+  assetKeySchema,
   assetStatusSchema,
   assetSummarySchema,
   bytesSchema,

@@ -145,4 +145,10 @@ export interface Platform {
    * the file can't be opened at all.
    */
   openDatabase?(log: (message: string) => void): Database;
+  /**
+   * Whether two paths reach the same file or folder, as through a link, or as two spellings of one name on a file
+   * system that ignores case. False when either is missing. Without it, the core takes two paths for one only when they
+   * are spelled alike.
+   */
+  sameFile?(a: string, b: string): Promise<boolean>;
 }

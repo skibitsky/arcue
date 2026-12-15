@@ -356,6 +356,7 @@ export class RecordingPlatform extends MemoryPlatform {
       rename: (from, to) => this.#rename(actor, from, to),
       watch: (path, listener) => this.watch(path, listener),
       findWorkspaceRoot: (path) => this.findWorkspaceRoot(path),
+      sameFile: (a, b) => this.sameFile(a, b),
       lock: (folder, name) => this.#lock(actor, folder, name),
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
