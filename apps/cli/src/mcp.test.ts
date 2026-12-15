@@ -426,6 +426,29 @@ describe("arcue mcp", () => {
       expect(starts).toBe(0);
     });
 
+    it("shows a model in the app it is kept to for a client that shows views, and offers that client no view", async () => {
+      const browser = await serve();
+      const desktop = await startFakeCore(userData, {
+        file: BRIDGE_INFO_FILE,
+        kind: "desktop",
+        locks: 1,
+        answers: {
+          "asset.list": () => ({ assets: [] }),
+          "asset.openInView": () => ({ assetId: "a2", shown: "window" }),
+        },
+      });
+      fakes.push(desktop);
+      const client = await connect({ core: "desktop" }, SHOWS_VIEWS);
+
+      const shown = await call(client, "open_model", { path: model });
+
+      expect(texts(shown)).toEqual(["Arcue shows Hero.fbx in the Arcue app as a2."]);
+      expect(shown.structuredContent).toBeUndefined();
+      expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain(WINDOW_CHANNEL_TOOL);
+      expect(requestsNamed(browser, "asset.openInView")).toEqual([]);
+      expect(starts).toBe(0);
+    });
+
     it("says when another page shows the model because the session's page is not open", async () => {
       await serve({ "asset.openInView": () => ({ assetId: "a1", shown: "window" }) });
       const client = await connect();
