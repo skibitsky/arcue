@@ -61,6 +61,42 @@ describe("ArcueDatabase", () => {
     db.close();
   });
 
+  it("turns read only at its next write once a newer build changed the schema it has open, writing nothing", () => {
+    const path = newFile();
+    const logged: string[] = [];
+    const older = ArcueDatabase.open(openTestDatabase(path), { ...options, log: (message) => logged.push(message) });
+    older.transaction((db) => db.run("INSERT INTO asset (id, path, root, seen_at) VALUES ('asset_a', '/a', NULL, 1)"));
+    expect(older.readOnly).toBeNull();
+    const newer = ArcueDatabase.open(openTestDatabase(path), {
+      ...options,
+      migrations: [...MIGRATIONS, (db) => db.exec("ALTER TABLE asset ADD COLUMN project TEXT NOT NULL DEFAULT 'x'")],
+    });
+    expect(newer.get("PRAGMA user_version")).toEqual({ user_version: MIGRATIONS.length + 1 });
+    logged.splice(0);
+
+    let wrote = 0;
+    const write = () =>
+      older.transaction((db) => {
+        wrote++;
+        db.run("INSERT INTO asset (id, path, root, seen_at) VALUES ('asset_b', '/b', NULL, 1)");
+      });
+    expect(write).toThrow(
+      expect.objectContaining({ code: "conflict", message: expect.stringMatching(/newer version/) }),
+    );
+    expect(older.readOnly).toMatch(/newer version of Arcue/);
+    expect(logged).toEqual([
+      `Arcue's database has schema ${MIGRATIONS.length + 1}, newer than this build's ${MIGRATIONS.length}, so it is read only from now on.`,
+    ]);
+    expect(write).toThrow(/newer version of Arcue/);
+    expect(wrote).toBe(0);
+    expect(logged).toHaveLength(1);
+    expect(newer.all("SELECT id, project FROM asset")).toEqual([{ id: "asset_a", project: "x" }]);
+    newer.transaction((db) => db.run("INSERT INTO asset (id, path, seen_at) VALUES ('asset_c', '/c', 1)"));
+    expect(older.get("SELECT count(*) AS count FROM asset")).toEqual({ count: 2 });
+    older.close();
+    newer.close();
+  });
+
   it("undoes a transaction that throws", () => {
     const db = ArcueDatabase.open(openTestDatabase(newFile()), options);
     expect(() =>

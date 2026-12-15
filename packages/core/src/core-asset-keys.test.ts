@@ -312,7 +312,8 @@ describe("two review folders with one key", () => {
           ...db,
           get: (sql, params) => {
             const row = db.get(sql, params);
-            const write = sql.startsWith("SELECT path, root FROM asset") ? meanwhile : null;
+            if (!sql.startsWith("SELECT path, root FROM asset")) return row;
+            const write = meanwhile;
             meanwhile = null;
             write?.();
             return row;
@@ -410,6 +411,24 @@ describe("a model's key without Arcue's database", () => {
     withConnection(test, (db) =>
       expect(db.get("SELECT count(*) AS tables FROM sqlite_master WHERE name = 'asset'")).toEqual({ tables: 0 }),
     );
+    expect(test.errors).toEqual([]);
+  });
+
+  it("is given without a row, and without an error, once a newer Arcue changed the database the core has open", async () => {
+    const logged: string[] = [];
+    const test = await startTestCore(heroFiles(), {
+      database: true,
+      core: { log: (message) => logged.push(message) },
+    });
+    withConnection(test, (db) => db.exec(`ALTER TABLE asset ADD COLUMN later TEXT; PRAGMA user_version = 99`));
+
+    const { assetId, key } = await keyed(test);
+    await expect(savedKey(test)).resolves.toBe(key);
+    expect(rows(test)).toEqual([]);
+    await test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" });
+    await expect(test.core.assetKey(assetId)).resolves.toBe(key);
+    expect(rows(test)).toEqual([]);
+    expect(logged.filter((message) => message.includes("read only from now on"))).toHaveLength(1);
     expect(test.errors).toEqual([]);
   });
 

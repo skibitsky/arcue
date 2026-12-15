@@ -138,7 +138,7 @@ export class AssetKeys {
           ]).changes === 1,
       );
     } catch (error) {
-      this.#onError(error);
+      this.#failed(database, error);
       return true;
     }
   }
@@ -169,9 +169,14 @@ export class AssetKeys {
         return true;
       });
     } catch (error) {
-      this.#onError(error);
+      this.#failed(database, error);
       return true;
     }
+  }
+
+  /** Reports a write that failed, unless the database refused it because a newer build changed it, which it logged. */
+  #failed(database: ArcueDatabase, error: unknown): void {
+    if (database.readOnly === null) this.#onError(error);
   }
 
   #writable(): ArcueDatabase | null {
