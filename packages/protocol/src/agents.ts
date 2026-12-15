@@ -1,0 +1,288 @@
+import { z } from "zod";
+import { commentIdSchema } from "./assets";
+
+/** The agents Arcue can talk to. Each one runs as its own program on the person's computer. */
+export const agentProviderIdSchema = z.enum(["codex"]);
+
+/**
+ * Where an agent stands. "stopped" until something needs it, and after it was idle a while; "missing" when its program
+ * is not installed; "outdated" when the installed program is too old for Arcue; "installing" while Arcue downloads it.
+ */
+export const agentStateSchema = z.enum([
+  "stopped",
+  "starting",
+  "missing",
+  "outdated",
+  "installing",
+  "signed-out",
+  "signing-in",
+  "ready",
+  "failed",
+]);
+
+/**
+ * Why something an agent did failed, in words for the person and a code for the window. "limit" when the plan's usage
+ * ran out, "signed-out" when the agent needs a new sign-in, "network" when it could not reach its service,
+ * "too-long" when the conversation no longer fits, "incompatible" when the agent's program speaks a protocol Arcue
+ * does not understand, "stopped" when the program ended.
+ */
+export const agentProblemSchema = z.object({
+  code: z.enum([
+    "limit",
+    "signed-out",
+    "network",
+    "too-long",
+    "incompatible",
+    "outdated",
+    "stopped",
+    "refused",
+    "other",
+  ]),
+  message: z.string(),
+  /** When a usage limit resets, in milliseconds since the Unix epoch. */
+  resetsAt: z.number().nullable().default(null),
+});
+
+/** One of a plan's usage windows, such as five hours or a week. */
+export const agentUsageWindowSchema = z.object({
+  /** How long the window is, in minutes, when the agent says. */
+  minutes: z.number().nullable(),
+  /** How much of the window the plan has used, 0 to 100. */
+  usedPercent: z.number(),
+  /** When the window resets, in milliseconds since the Unix epoch. */
+  resetsAt: z.number().nullable(),
+});
+
+export const agentUsageSchema = z.object({
+  /** The plan's windows, shortest first. */
+  windows: z.array(agentUsageWindowSchema),
+});
+
+/** How hard a model thinks before it answers. */
+export const agentEffortSchema = z.object({
+  id: z.string().min(1),
+  /** Its name for people, such as "Extra high". */
+  name: z.string(),
+});
+
+/** A model the agent offers the person's plan. */
+export const agentModelSchema = z.object({
+  id: z.string().min(1),
+  /** Its name for people, such as "GPT-5". */
+  name: z.string(),
+  /** True for the one the agent uses when the person chose none. */
+  isDefault: z.boolean(),
+  /** The efforts the model offers, least first; empty when the agent did not say. */
+  efforts: z.array(agentEffortSchema),
+  /** The effort the model uses when the person chose none, by its id. */
+  defaultEffort: z.string().nullable(),
+});
+
+export const agentStatusSchema = z.object({
+  provider: agentProviderIdSchema,
+  /** The agent's name for people, such as "ChatGPT". */
+  name: z.string(),
+  state: agentStateSchema,
+  /** The agent program's version, such as "0.177.4", once it ran. */
+  version: z.string().nullable(),
+  /** Who is signed in, such as an email, and the plan's name. */
+  account: z.object({ label: z.string().nullable(), plan: z.string().nullable() }).nullable(),
+  usage: agentUsageSchema.nullable(),
+  problem: agentProblemSchema.nullable(),
+  /** Whether Arcue can download the agent's program itself on this computer, as when it is missing or outdated. */
+  installable: z.boolean(),
+  /** How much of the program has downloaded while it installs, from 0 to 1; null when the size is not known yet. */
+  progress: z.number().min(0).max(1).nullable(),
+  /** True when the running program is the copy Arcue downloaded, not one installed on the computer. */
+  bundled: z.boolean(),
+  /**
+   * True when the agent uses Arcue's own sign-in, kept in Arcue's data folder; false when it uses the one the agent's
+   * other apps on this computer share.
+   */
+  ownSignIn: z.boolean().default(false),
+  /** The models the agent offers, once it ran and said; empty before. */
+  models: z.array(agentModelSchema),
+});
+
+const itemIdSchema = z.string().min(1);
+
+/**
+ * The version of the chat files in a review folder. A build that adds a chat item kind or a field raises it, so that an
+ * older build leaves a newer chat as it is instead of dropping what it can't read.
+ */
+export const CHAT_FORMAT = 1;
+
+/** What a step did, which picks its icon. */
+export const chatStepToolSchema = z.enum(["command", "edit", "search", "tool", "image", "think", "other"]);
+
+export const chatItemSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("user"),
+    id: itemIdSchema,
+    text: z.string(),
+    /** The comments the message carried, in their order in the round. */
+    comments: z.array(commentIdSchema),
+    /** The review round that carried them, so each shows what it said then. */
+    round: z.number().int().positive().optional(),
+    /** "steer" when it went into a running turn. */
+    delivery: z.enum(["turn", "steer"]),
+    /** Why the message never reached the agent. It waits until the person tries again or removes it. */
+    failed: z.string().optional(),
+  }),
+  z.object({ kind: z.literal("agent"), id: itemIdSchema, text: z.string() }),
+  z.object({
+    kind: z.literal("step"),
+    id: itemIdSchema,
+    tool: chatStepToolSchema,
+    title: z.string(),
+    /** What exactly it ran or used, such as a command, for people who look closer. */
+    detail: z.string().optional(),
+    /** "stopped" when its turn ended before it did. */
+    state: z.enum(["running", "done", "failed", "stopped"]),
+  }),
+  z.object({
+    kind: z.literal("request"),
+    id: itemIdSchema,
+    /**
+     * "command" asks to run a command, "edit" to change files, "tool" to use a tool such as an MCP server's, and
+     * "question" asks the person to answer.
+     */
+    request: z.enum(["command", "edit", "tool", "question"]),
+    title: z.string(),
+    detail: z.string().nullable(),
+    /** Whether the person can allow it for the rest of the chat. */
+    always: z.boolean().default(true),
+    questions: z
+      .array(
+        z.object({
+          id: z.string(),
+          question: z.string(),
+          options: z.array(z.string()),
+          /** Whether the person can write their own answer instead of choosing an option. */
+          other: z.boolean().default(false),
+          /** Whether the answer should not show on screen, such as a password. */
+          secret: z.boolean().default(false),
+        }),
+      )
+      .default([]),
+    state: z.enum(["pending", "accepted", "accepted-always", "declined", "answered", "expired"]),
+  }),
+  /** Where a turn ended, and how long the agent worked in it. */
+  z.object({
+    kind: z.literal("turn"),
+    id: itemIdSchema,
+    outcome: z.enum(["completed", "interrupted", "failed"]),
+    durationMs: z.number().nonnegative().nullable(),
+  }),
+  z.object({
+    kind: z.literal("notice"),
+    id: itemIdSchema,
+    tone: z.enum(["info", "warning", "error"]),
+    text: z.string(),
+    problem: agentProblemSchema.nullable().default(null),
+  }),
+]);
+
+/** A message that waits for the running turn to end. It takes the queued comments when it goes. */
+export const chatQueuedSchema = z.object({
+  id: itemIdSchema,
+  text: z.string(),
+  /** True when the message already carries comments saved as sent, so it can be sent but not removed. */
+  held: z.boolean().optional(),
+});
+
+/** "working" while a turn runs, "waiting" while it waits for the person to answer a request. */
+export const chatStatusSchema = z.enum(["idle", "working", "waiting"]);
+
+export const chatStateSchema = z.object({
+  /** Counts the batches of changes sent so far. A window applies only the changes numbered after the state it holds. */
+  version: z.number().int().nonnegative(),
+  provider: agentProviderIdSchema,
+  status: chatStatusSchema,
+  /** When the running turn started, in milliseconds since the Unix epoch. */
+  startedAt: z.number().nullable(),
+  items: z.array(chatItemSchema),
+  queue: z.array(chatQueuedSchema),
+  /** True after a stop, until the person sends or resumes: the queue does not start by itself. */
+  paused: z.boolean(),
+  /** True while the earlier conversation is being read back from the agent. */
+  loading: z.boolean(),
+  /** What the agent says while it retries, such as reconnecting to its service. */
+  retrying: z.string().nullable(),
+  /** A short name for the conversation, which the agent gives it after the first message; null until then. */
+  title: z.string().nullable().default(null),
+  /** Where the conversation before `items` continues, for `chat.earlier`; null when `items` start it. */
+  earlier: z.string().nullable().default(null),
+  /** Why the chat takes no messages, as a notice in it says: Arcue can't keep this chat. Null when it can. */
+  frozen: z.string().nullable().default(null),
+});
+
+/** One change to a chat, as the core sends them in order. */
+export const chatChangeSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("item"), item: chatItemSchema }),
+  /** Text that streamed into an agent message. */
+  z.object({ type: z.literal("append"), itemId: itemIdSchema, text: z.string() }),
+  z.object({ type: z.literal("reset"), state: chatStateSchema }),
+  z.object({ type: z.literal("title"), title: z.string() }),
+  z.object({
+    type: z.literal("state"),
+    status: chatStatusSchema,
+    startedAt: z.number().nullable(),
+    queue: z.array(chatQueuedSchema),
+    paused: z.boolean(),
+    loading: z.boolean(),
+    retrying: z.string().nullable(),
+  }),
+]);
+
+export const chatAnswerSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("decision"), decision: z.enum(["accept", "accept-always", "decline"]) }),
+  z.object({ type: z.literal("answers"), answers: z.record(z.string(), z.string()) }),
+]);
+
+export type AgentProviderId = z.output<typeof agentProviderIdSchema>;
+export type AgentState = z.output<typeof agentStateSchema>;
+export type AgentProblem = z.output<typeof agentProblemSchema>;
+export type AgentUsageWindow = z.output<typeof agentUsageWindowSchema>;
+export type AgentUsage = z.output<typeof agentUsageSchema>;
+export type AgentEffort = z.output<typeof agentEffortSchema>;
+export type AgentModel = z.output<typeof agentModelSchema>;
+export type AgentStatus = z.output<typeof agentStatusSchema>;
+export type ChatStepTool = z.output<typeof chatStepToolSchema>;
+export type ChatItem = z.output<typeof chatItemSchema>;
+export type ChatQueued = z.output<typeof chatQueuedSchema>;
+export type ChatStatus = z.output<typeof chatStatusSchema>;
+export type ChatState = z.output<typeof chatStateSchema>;
+export type ChatChange = z.output<typeof chatChangeSchema>;
+export type ChatAnswer = z.output<typeof chatAnswerSchema>;
+
+/**
+ * The model and effort an agent uses: the person's choices while the agent offers them, else its defaults. The effort is
+ * one the model offers, else the model's default, so a choice waits while another model is in use.
+ */
+export function agentChoice(
+  status: Pick<AgentStatus, "models">,
+  chosen: { model?: string; effort?: string } | undefined,
+): { model: AgentModel | null; effort: AgentEffort | null } {
+  const model =
+    status.models.find((offered) => offered.id === chosen?.model) ??
+    status.models.find((offered) => offered.isDefault) ??
+    null;
+  const effort =
+    model?.efforts.find((offered) => offered.id === chosen?.effort) ??
+    model?.efforts.find((offered) => offered.id === model.defaultEffort) ??
+    null;
+  return { model, effort };
+}
+
+/** How the agent chat names each step that called one of Arcue's own tools, for people who never see tool names. */
+export const ARCUE_TOOL_TITLES: Readonly<Record<string, string>> = {
+  list_models: "Checked which models are open",
+  get_comments: "Read your comments",
+  inspect_model: "Looked at the model's details",
+  open_model: "Showed the model",
+  screenshot: "Took a screenshot",
+  resolve_comment: "Resolved a comment",
+  reopen_comment: "Reopened a comment",
+  send_round: "Sent your comments",
+};
