@@ -26,12 +26,6 @@ on:
     paths:
       - apps/desktop/**
       - apps/cli/**
-      - apps/plugin/package.json
-      - apps/plugin/src/assemble.ts
-      - apps/plugin/src/mcpb.ts
-      - apps/plugin/src/zip.ts
-      - apps/plugin/scripts/build-mcpb.ts
-      - apps/plugin/scripts/check-mcpb.mjs
       - assets/branding/**
       - pnpm-workspace.yaml
       - pnpm-lock.yaml
@@ -40,6 +34,9 @@ on:
       - "!**/vitest*.config.ts"
       - "!apps/desktop/e2e/**"
       - "!apps/desktop/release-notes/**"
+      - "!apps/cli/e2e/**"
+      - "!apps/cli/playwright.config.ts"
+      - "!apps/cli/scripts/build-local.ts"
       - "!apps/cli/src/fixtures/**"
       - "!apps/cli/src/test-*.ts"
   workflow_dispatch:

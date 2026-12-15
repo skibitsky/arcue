@@ -48,7 +48,7 @@ const appDir = fileURLToPath(new URL("..", import.meta.url));
 /** The app's folder as the app records it in launch.json, without the trailing separator `appDir` has. */
 const appPath = resolve(appDir);
 const repo = resolve(appDir, "../..");
-const arcueJs = join(repo, "apps", "plugin", "dist", "plugins", "arcue", "skills", "arcue", "scripts", "arcue.js");
+const arcueJs = join(repo, "apps", "cli", "dist-local", "arcue.js");
 const electronPath = createRequire(import.meta.url)("electron") as string;
 /** Containers often run as root, where Electron starts only without its sandbox. */
 const sandbox: Record<string, string> = process.getuid?.() === 0 ? { ELECTRON_DISABLE_SANDBOX: "1" } : {};
@@ -93,7 +93,7 @@ function launch(preload?: string): Promise<ElectronApplication> {
     });
 }
 
-/** Runs the built plugin's arcue, as an agent does, collecting its output until it exits. */
+/** Runs the built arcue, collecting its output until it exits. */
 function arcue(args: string[], more: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolvePromise) => {
     execFile(process.execPath, [arcueJs, ...args], { env: env(more), timeout: 60_000 }, (error, stdout, stderr) => {

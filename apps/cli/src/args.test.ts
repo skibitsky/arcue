@@ -91,7 +91,6 @@ describe("parseArgs", () => {
 
   it("parses status and help", () => {
     expect(parseArgs(["status"])).toEqual({ command: "status" });
-    expect(parseArgs(["setup"])).toEqual({ command: "setup" });
     expect(parseArgs([])).toEqual({ command: "help" });
     expect(parseArgs(["--help"])).toEqual({ command: "help" });
   });
@@ -112,7 +111,6 @@ describe("parseArgs", () => {
     expect(() => parseArgs(["mcp", "Hero.fbx"])).toThrow('"arcue mcp" takes no arguments but --view, got "Hero.fbx".');
     expect(() => parseArgs(["open", "a.fbx", "--view="])).toThrow("--view needs a value");
     expect(() => parseArgs(["open", "a.fbx", "--move=yes"])).toThrow('Unknown option "--move=yes"');
-    expect(() => parseArgs(["setup", "now"])).toThrow('"arcue setup" takes no arguments, got "now".');
     expect(() => parseArgs(["inspect"])).toThrow("needs a file");
     expect(() => parseArgs(["inspect", "--json"])).toThrow("needs a file");
     expect(() => parseArgs(["inspect", "a.fbx", "b.fbx"])).toThrow("takes one file");

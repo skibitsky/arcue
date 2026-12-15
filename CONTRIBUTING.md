@@ -4,19 +4,19 @@
 
 ## Develop
 
-Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 or later, which the agent plugin runs it on, and CI runs the tests on Node 24.
+Arcue needs Node 22.12 or later and pnpm. Its command line is built for Node 24 or later, which the desktop app runs it on, and CI runs the tests on Node 24.
 
 ```sh
 pnpm install
 pnpm dev                           # the web host at http://localhost:5173
 pnpm --filter @arcue/desktop dev   # the desktop app
-pnpm --filter @arcue/plugin build  # the agent plugin and its marketplace, in apps/plugin/dist
-node apps/plugin/dist/plugins/arcue/skills/arcue/scripts/arcue.js serve --detach  # Arcue on this computer's files at http://localhost:4530, or the port it ran on last; arcue.js stop stops it
+pnpm --filter @arcue/cli build:local  # the command line with its pages, in apps/cli/dist-local
+node apps/cli/dist-local/arcue.js serve --detach  # Arcue on this computer's files at http://localhost:4530, or the port it ran on last; arcue.js stop stops it
 pnpm typecheck
 pnpm lint
 pnpm test
 pnpm --filter @arcue/web test:e2e
-pnpm --filter @arcue/plugin test:e2e
+pnpm --filter @arcue/cli test:e2e
 pnpm --filter @arcue/desktop test:e2e
 ```
 
@@ -76,6 +76,6 @@ git push origin :refs/tags/v<version>
 git tag -d v<version>
 ```
 
-The release notes start with that file: a sentence or two, and a short list of what is new for people who use Arcue, as in `apps/desktop/release-notes/0.1.0.md`. The workflow adds a table that links each installer, how to open what is not signed, and how to check a download. GitHub then lists the pull requests merged since the last release, grouped by their labels as [`.github/release.yml`](.github/release.yml) says: `desktop`, `plugin` and `fix` give them a heading, and `internal` leaves them out, for changes to tests, CI and tooling that people who use Arcue never see. Give each pull request one of those labels as it is merged, and create them once in the repository's Issues > Labels; Dependabot labels its own `internal`. You can still edit the notes on the release page once it is published.
+The release notes start with that file: a sentence or two, and a short list of what is new for people who use Arcue, as in `apps/desktop/release-notes/0.1.0.md`. The workflow adds a table that links each installer, how to open what is not signed, and how to check a download. GitHub then lists the pull requests merged since the last release, grouped by their labels as [`.github/release.yml`](.github/release.yml) says: `desktop`, `cli` and `fix` give them a heading, and `internal` leaves them out, for changes to tests, CI and tooling that people who use Arcue never see. Give each pull request one of those labels as it is merged, and create them once in the repository's Issues > Labels; Dependabot labels its own `internal`. You can still edit the notes on the release page once it is published.
 
 The workflow replaces a draft release for the tag, which a failed run leaves behind. A run for a tag that is already released fails: delete the release first, or tag a new version.

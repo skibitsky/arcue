@@ -5,7 +5,7 @@ const gpuFlags = softwareRendering
   ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
   : ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"];
 
-/** Runs the built plugin's own `arcue serve`, as an agent starts it for the built-in browser of the Claude or Codex app. */
+/** Runs the built command line with its pages, as the desktop app ships it. */
 export default defineConfig({
   testDir: "e2e",
   testMatch: "*.e2e.ts",

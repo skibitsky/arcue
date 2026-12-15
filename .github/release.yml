@@ -8,8 +8,9 @@ changelog:
     - title: Desktop app
       labels:
         - desktop
-    - title: Agent plugin and skill
+    - title: Command line and MCP server
       labels:
+        - cli
         - plugin
     - title: Fixes
       labels:

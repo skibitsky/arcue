@@ -18,7 +18,7 @@ interface ViewProbe {
   };
 }
 
-const BUILT = fileURLToPath(new URL("../dist/plugins/arcue/skills/arcue/scripts", import.meta.url));
+const BUILT = fileURLToPath(new URL("../dist-local", import.meta.url));
 const SAMPLE = fileURLToPath(new URL("../../../samples/stone-striker.fbx", import.meta.url));
 const HOST = fileURLToPath(new URL("./mcp-host.ts", import.meta.url));
 const WALK = "StoneResonatorRig|Walk";
@@ -127,7 +127,7 @@ test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
   temp = realpathSync(mkdtempSync(join(tmpdir(), "arcue-mcp-e2e-")));
-  scripts = join(temp, "plugin", "scripts");
+  scripts = join(temp, "cli");
   cpSync(BUILT, scripts, { recursive: true });
   project = join(temp, "project");
   mkdirSync(join(project, ".git"), { recursive: true });

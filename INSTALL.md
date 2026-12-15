@@ -8,49 +8,14 @@ Arcue is an app for reviewing 3D models and animations with an AI agent. The use
 
 | You run in | Go to |
 |---|---|
-| Claude Code, in a terminal or the Code tab of the Claude desktop app | [Claude Code](#claude-code) |
-| Codex, in a terminal or the Codex app | [Codex](#codex) |
+| Claude Code, Codex, the Claude desktop app's chat, or any app that connects to MCP servers | [MCP server](#mcp-server) |
 | Any other agent | [Other agents](#other-agents) |
-| The Claude desktop app's chat, or any app that connects to MCP servers | [MCP server](#mcp-server) |
 | Only the desktop app and its `arcue` command | [Desktop app](#desktop-app) |
-
-## Claude Code
-
-1. Run:
-
-   ```sh
-   claude plugin marketplace add skibitsky/arcue#plugin
-   claude plugin install arcue@arcue
-   ```
-
-   If `claude` is not on your PATH, give the user these two commands to run in a terminal.
-2. Plugins load when a session starts. Ask the user to start a new session.
-
-In the Claude desktop app, the plugin shows Arcue in the Browser pane next to the conversation. In a terminal, it opens the [Arcue desktop app](#desktop-app), started at least once. When that app has never run or can't start, or Arcue in the browser runs or ran last, it gives the user the address of Arcue in the browser instead.
-
-## Codex
-
-1. Run:
-
-   ```sh
-   codex plugin marketplace add skibitsky/arcue@plugin
-   codex plugin add arcue@arcue
-   ```
-
-2. Ask the user to start a new thread, so Codex loads the plugin.
-
-In the Codex app, the plugin shows Arcue in the in-app browser. In a terminal, it opens the [Arcue desktop app](#desktop-app), started at least once. When that app has never run or can't start, or Arcue in the browser runs or ran last, it gives the user the address of Arcue in the browser instead.
 
 ## Other agents
 
-1. Install the Arcue skill. If it asks which agents to install it for, pick yourself.
-
-   ```sh
-   npx skills add skibitsky/arcue
-   ```
-
-2. Install the Arcue desktop app as [Desktop app](#desktop-app) describes, and tell the user to paste each round of comments to you.
-3. Check that `arcue help` runs. The skill uses the `arcue` command to open models in the app and to inspect files, in bash, zsh, Git Bash or PowerShell.
+1. Install the Arcue desktop app as [Desktop app](#desktop-app) describes, and tell the user to paste each round of comments to you. Each one points you to its review data and screenshots.
+2. Check that `arcue help` runs. `arcue open` shows a model in the app at a clip and frame, and `arcue inspect` summarizes a file, in bash, zsh, Git Bash or PowerShell.
 
 ## MCP server
 
@@ -85,7 +50,7 @@ The desktop app shows models in its own window and installs the `arcue` command,
 
 Arcue needs macOS 13 or later, Windows 10 or later, or a 64-bit Linux desktop.
 
-Open Arcue once after you install it, so the agent plugin can find it and start it later: from the applications menu, with `open -a Arcue` on macOS, or with `Start-Process "$env:LOCALAPPDATA\Programs\Arcue\Arcue.exe"` on Windows. `arcue open <file>` with the app's own command starts it too.
+Open Arcue once after you install it, so the `arcue` command can find it and start it later: from the applications menu, with `open -a Arcue` on macOS, or with `Start-Process "$env:LOCALAPPDATA\Programs\Arcue\Arcue.exe"` on Windows. `arcue open <file>` with the app's own command starts it too.
 
 ### macOS
 

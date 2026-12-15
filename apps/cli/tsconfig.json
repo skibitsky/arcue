@@ -7,6 +7,7 @@
   "include": [
     "src",
     "card-page.ts",
+    "scripts",
     "vite.config.ts",
     "vitest.config.ts",
     "vitest.processes.config.ts",
