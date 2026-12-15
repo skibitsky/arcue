@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newChatId, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
+import { newChatId, pump, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
 import { openAsset, pinComment } from "./test-support";
 
 describe("chat races", () => {
@@ -116,6 +116,54 @@ describe("deleting a chat", () => {
     expect(userTexts(state.items)).toEqual(["Start"]);
     expect(state.queue.map((entry) => entry.text)).toContain("Much later");
     expect(state).toMatchObject({ status: "idle", paused: true });
+  });
+});
+
+describe("a chat let go of while it opened its conversation", () => {
+  it("opens the conversation again only once the late one closed, and goes on with it", async () => {
+    const resumed = Promise.withResolvers<void>();
+    let hold = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method) => {
+          if (method !== "thread/resume" || !hold) return undefined;
+          hold = false;
+          return resumed.promise;
+        };
+      },
+    });
+    await test.send("One");
+    await test.untilIdle();
+    const later = await restartChat(test);
+    hold = true;
+    await later.send("Two", { itemId: "arcue:user:two" });
+    for (let attempt = 0; attempt < 50 && hold; attempt++) await test.settle();
+    expect(hold).toBe(false);
+    await later.window.client.execute("chat.delete", { chatId: test.chatId });
+    await later.window.client.execute("chat.restore", { chatId: test.chatId });
+    expect((await later.state()).items.at(-1)).toMatchObject({ id: "arcue:user:two", failed: expect.any(String) });
+    const resuming = later.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:two" });
+    await pump(test);
+    expect(test.fake().keptCalls("thread/resume")).toHaveLength(1);
+    resumed.resolve();
+    await resuming;
+    const state = await later.untilIdle();
+    expect({ frozen: state.frozen, texts: userTexts(state.items), last: state.items.at(-1) }).toEqual({
+      frozen: null,
+      texts: ["One", "Two"],
+      last: expect.objectContaining({ kind: "turn", outcome: "completed" }),
+    });
+    expect(state.items.find((item) => item.id === "arcue:user:two")).not.toHaveProperty("failed");
+    const methods = test
+      .fake()
+      .sent.flatMap((message) => (typeof message.method === "string" ? [message.method] : []))
+      .filter((method) => method.startsWith("thread/"));
+    expect(methods.filter((method) => method !== "thread/start")).toEqual([
+      "thread/resume",
+      "thread/unsubscribe",
+      "thread/resume",
+    ]);
   });
 });
 

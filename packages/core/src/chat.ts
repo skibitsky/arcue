@@ -129,6 +129,7 @@ const NEWER = "This chat was saved by a newer version of Arcue. Update Arcue to 
 const CHANGED_ELSEWHERE = "This chat changed in another Arcue. Open it again to go on.";
 const BUSY_ELSEWHERE = "This chat is working in another Arcue. You can write here once it's done.";
 const DELETED = "This chat was deleted.";
+const CLOSED = "The chat closed.";
 const EMPTY = "Write a message or add comments to send.";
 const UNAVAILABLE = "Agents don't run here. Use the Arcue desktop app to chat.";
 /** The id of the notice that says why a chat takes no messages, which only shows and is never saved. */
@@ -216,6 +217,8 @@ interface Chat {
   cancelFlush: (() => void) | null;
   /** The chat let go of its memory: it was deleted or put away, or the core stopped. Nothing of it changes any more. */
   closed: boolean;
+  /** Settles when the chat lets go of its memory, so nothing it waits on from its agent keeps it from finishing. */
+  readonly ended: PromiseWithResolvers<void>;
   /** True while a message is on its way to the agent, before its turn starts. */
   delivering: boolean;
   /** The person stopped while a message was on its way: it waits in the queue instead. */
@@ -297,6 +300,8 @@ export class ChatService {
   /** The chats whose write waits for the end of the moment, so the changes of one moment are one write. */
   readonly #writing = new Set<Chat>();
   #flushing: Promise<void> | null = null;
+  /** The conversations a chat let go of while it opened them, by id, which open again only once they are let go. */
+  readonly #lateOpens = new Map<string, Promise<void>>();
   #cancelWatch: (() => void) | null = null;
   #dataVersion = -1;
   #seenChange = 0;
@@ -684,6 +689,7 @@ export class ChatService {
       buffered: [],
       cancelFlush: null,
       closed: false,
+      ended: Promise.withResolvers<void>(),
       delivering: false,
       stopWanted: false,
       stored: false,
@@ -1005,7 +1011,7 @@ export class ChatService {
     }
     if (chat.stopWanted) return stopped();
     if (!turn && thread.running) {
-      if (await thread.steer(sent)) {
+      if (await this.#unlessClosed(chat, thread.steer(sent))) {
         this.#delivered(chat, notes.length > 0, message.asset, described);
         if (input.tag !== null) chat.steering.set(input.tag, { itemId, asset: message.asset, ...carried });
         const into = thread.turn;
@@ -1045,7 +1051,7 @@ export class ChatService {
     }
     const choice = this.#options.choice?.(chat.provider);
     try {
-      await thread.start({ ...sent, ...choice });
+      await this.#unlessClosed(chat, thread.start({ ...sent, ...choice }));
     } catch (error) {
       if (error instanceof AgentProblemError && (thread.closed || error.problem.code === "stopped")) {
         this.#closeThread(chat);
@@ -1246,17 +1252,20 @@ export class ChatService {
       return current;
     const reopened = current !== null;
     if (current) this.#closeThread(chat);
-    const thread = await chat.provider.openThread({
+    const resume = chat.threadId;
+    if (resume !== null) await this.#unlessClosed(chat, this.#lateOpens.get(resume) ?? Promise.resolve());
+    const opening = chat.provider.openThread({
       cwd: context.cwd,
       access: "workspace-write",
       approvals: "auto",
       instructions: instructions(context, this.#tools, this.#settingsPath),
-      resume: chat.threadId,
+      resume,
       ...(this.#tools ? { tools: this.#tools } : {}),
     });
+    const thread = await this.#unlessClosed(chat, opening, () => this.#abandon(opening, resume));
     if (chat.closed || chat.frozen !== null) {
-      thread.close();
-      throw new ArcueError("conflict", chat.frozen ?? "The chat closed.");
+      this.#letGo(thread);
+      throw new ArcueError("conflict", chat.frozen ?? CLOSED);
     }
     if (chat.thread && !chat.thread.closed && chat.thread !== thread) return chat.thread;
     chat.cwd = context.cwd;
@@ -1281,6 +1290,39 @@ export class ChatService {
     chat.stopThread = thread.onEvent((event) => this.#onEvent(chat, thread, event));
     if (lost) chat.handoff = this.#handoff(chat);
     return thread;
+  }
+
+  /**
+   * What the agent answers, unless the chat lets go of its memory first: then it stops waiting, `abandoned` runs, and
+   * this rejects.
+   */
+  #unlessClosed<Result>(chat: Chat, answer: Promise<Result>, abandoned: () => void = () => undefined): Promise<Result> {
+    return Promise.race([answer.then((value) => ({ value })), chat.ended.promise.then(() => null)]).then((answered) => {
+      if (answered !== null) return answered.value;
+      abandoned();
+      throw new ArcueError("conflict", CLOSED);
+    });
+  }
+
+  /**
+   * Lets go of a conversation that opens after its chat stopped waiting for it, unless a chat holds it by then. The chat
+   * opens that conversation again only once this is done, so it never gets a conversation that is about to close.
+   */
+  #abandon(opening: Promise<AgentThread>, resume: string | null): void {
+    const closing = opening.then(
+      (late) => this.#letGo(late),
+      () => undefined,
+    );
+    if (resume === null) return;
+    this.#lateOpens.set(resume, closing);
+    void closing.finally(() => {
+      if (this.#lateOpens.get(resume) === closing) this.#lateOpens.delete(resume);
+    });
+  }
+
+  /** Closes a conversation no chat holds. */
+  #letGo(thread: AgentThread): void {
+    if (![...this.#chats.values()].some((other) => other.thread === thread)) thread.close();
   }
 
   /** What the agent is told about a model: the open asset, else where Arcue last saw it. */
@@ -1757,6 +1799,7 @@ export class ChatService {
     }
     this.#flush(chat);
     chat.closed = true;
+    chat.ended.resolve();
     this.#writing.delete(chat);
     chat.cancelSave?.();
     chat.cancelSave = null;
