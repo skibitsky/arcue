@@ -3,7 +3,7 @@ import { ArcueError } from "@arcue/protocol";
 import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
 import type { Database, Platform } from "./platform";
-import { volumeThere } from "./relink";
+import { driveThere } from "./relink";
 import type { ReviewChange, ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { loadReview, modelPathOf, reviewLocationIn } from "./review-store";
@@ -104,7 +104,7 @@ export class AssetKeys {
     if (there === null) return "free";
     if (there.folder === here.folder) return "same";
     try {
-      if (!(await volumeThere(this.#platform, there, seen.path))) return "unknown";
+      if (!(await driveThere(this.#platform, seen.path))) return "unknown";
       const { review, text } = await loadReview(this.#platform, there);
       if (text === null || review.asset.key !== key) return "free";
       return (await this.#platform.sameFile?.(there.folder, here.folder)) ? "same" : "copy";

@@ -352,6 +352,25 @@ describe("two review folders with one key", () => {
     expect(rows(test)).toEqual([expect.objectContaining({ id: key, path: "/link/game/Assets/Art/Hero.fbx" })]);
   });
 
+  it("are left alone while the drive of the folder the database names is not connected", async () => {
+    const usb = "/Volumes/USB/game";
+    const test = await startTestCore(
+      { [`${usb}/.git/HEAD`]: "ref: refs/heads/main", [`${usb}/Hero.fbx`]: fakeAsset(heroSpec) },
+      { database: true },
+    );
+    const { assetId, key } = await keyed(test, `${usb}/Hero.fbx`);
+    await test.core.client.execute("asset.close", { assetId });
+    const review = await test.platform.readText(`${usb}/.arcue/reviews/Hero.fbx/review.json`);
+    await test.platform.writeFile("/work/copy/.git/HEAD", "ref: refs/heads/main");
+    await test.platform.writeFile("/work/copy/Hero.fbx", fakeAsset(heroSpec));
+    await test.platform.writeFile("/work/copy/.arcue/reviews/Hero.fbx/review.json", review);
+    await test.platform.remove("/Volumes/USB");
+
+    const copy = await openAsset(test, "/work/copy/Hero.fbx");
+    await expect(test.core.assetKey(copy)).resolves.toBe(key);
+    expect(rows(test)).toEqual([expect.objectContaining({ id: key, path: `${usb}/Hero.fbx`, root: usb })]);
+  });
+
   it("are left alone while the folder the database names can't be read", async () => {
     const test = await startTestCore(heroFiles(), { database: true });
     const { assetId, key } = await keyed(test);

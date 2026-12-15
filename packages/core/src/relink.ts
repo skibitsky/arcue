@@ -107,7 +107,12 @@ async function modelPathsGone(platform: Platform, workspaceRoot: string | null, 
 
 /** Whether the drive, network share or mounted volume of `model` is there; always true inside a repository. */
 export async function volumeThere(platform: Platform, location: ReviewLocation, model: string): Promise<boolean> {
-  const volume = location.workspaceRoot === null ? volumeOf(model) : null;
+  return location.workspaceRoot !== null || (await driveThere(platform, model));
+}
+
+/** Whether the drive, network share or mounted volume an absolute path is on is there. */
+export async function driveThere(platform: Platform, path: string): Promise<boolean> {
+  const volume = volumeOf(path);
   return volume === null || (await platform.stat(volume).catch(() => null))?.kind === "directory";
 }
 
