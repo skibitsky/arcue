@@ -1413,6 +1413,16 @@ export class AssetSession {
     this.state.patch({ note });
   }
 
+  /**
+   * Moves text typed for a comment without a pin into the message for the agent, as in a window whose agent chat takes
+   * the place of that field, after the text came back with a view saved where the field showed.
+   */
+  moveNoteToChat(): void {
+    const { note, chatDraft } = this.state.get();
+    if (note === "") return;
+    this.state.patch({ note: "", chatDraft: chatDraft.trim() === "" ? note : `${chatDraft}\n\n${note}` });
+  }
+
   /** Opens the tab's rename field with this text, changes its text, or closes it with null. */
   setRenameText(rename: string | null): void {
     this.state.patch({ rename });
