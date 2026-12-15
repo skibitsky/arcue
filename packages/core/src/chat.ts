@@ -944,8 +944,8 @@ export class ChatService {
    * Gives a message to the agent: steers the running turn or starts one. A message that starts a turn shows in the chat
    * at once, and `shown` says so. If it then never reaches the agent, it stays there with why, and waits at the front of
    * the queue, paused, so trying again carries its comments. A steer the agent can't take before it shows, or that the
-   * chat can't be saved for, is refused, so the person keeps their text; one it never takes waits in the queue. A stop while the message is on its way leaves
-   * it waiting too.
+   * chat can't be saved for, is refused, so the person keeps their text; one it never takes waits in the queue. A stop
+   * while the message is on its way leaves it waiting too.
    */
   async #deliver(
     chat: Chat,
@@ -2072,13 +2072,13 @@ function finished(item: ChatItem): ChatItem {
   return item;
 }
 
-/** The comments a queued message carries, and their round, as its chat item shows them. */
 /** A round's screenshots where its review keeps them now, as after the model was renamed while the message waited. */
 function withRoundImagesIn(input: AgentInput, folder: string): AgentInput {
   if (input.images.length === 0) return input;
   return { ...input, images: input.images.map((image) => joinPath(folder, basename(image))) };
 }
 
+/** The comments a queued message carries, and their round, as its chat item shows them. */
 function carriedOf(entry: { comments: string[]; round?: number }): { comments: string[]; round?: number } {
   return entry.round === undefined
     ? { comments: [...entry.comments] }
