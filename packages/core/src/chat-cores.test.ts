@@ -262,6 +262,55 @@ describe("a chat in two cores", () => {
     expect(userTexts(blockItems(test.sql(), test.chatId))).toEqual(["Start", "Go on"]);
   });
 
+  it("takes no turn for dead when the computer slept, before its core had time to say it still drives it", async () => {
+    let finish: (() => void) | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          if (finish !== null) return turn.complete();
+          finish = () => turn.complete();
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    const second = await secondChatCore(test);
+    expect(await second.state()).toMatchObject({ status: "working", frozen: BUSY });
+
+    test.clock.sleep(10 * 60_000);
+    expect((await second.window.client.query("chat.list", {})).chats[0]).toMatchObject({ status: "working" });
+    expect(await second.state()).toMatchObject({ status: "working", frozen: BUSY });
+    for (let step = 0; step < 12; step++) {
+      test.clock.advance(DRIVER_STALE_MS / 4);
+      await test.settle();
+    }
+    expect(await second.state()).toMatchObject({ status: "working", frozen: BUSY });
+    expect(await test.state()).toMatchObject({ status: "working", frozen: null });
+
+    (finish as (() => void) | null)?.();
+    await test.untilIdle();
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(await second.state()).toMatchObject({ status: "idle", frozen: null });
+    expect((await test.state()).frozen).toBeNull();
+  });
+
+  it("finds a core that died before the computer slept gone once it watched a while after", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("Start");
+    await test.settle();
+    const later = await restartChat(test, test, { crash: true });
+    expect(await later.state()).toMatchObject({ status: "working", frozen: BUSY });
+    test.clock.sleep(10 * 60_000);
+    expect(await later.state()).toMatchObject({ status: "working", frozen: BUSY });
+    test.clock.advance(DRIVER_STALE_MS / 2);
+    await test.settle();
+    expect(await later.state()).toMatchObject({ status: "working", frozen: BUSY });
+    test.clock.advance(DRIVER_STALE_MS / 2);
+    await test.settle();
+    expect(await later.state()).toMatchObject({ status: "idle", frozen: null });
+  });
+
   it("keeps saying it drives a long turn, so the other core never takes it for dead", async () => {
     const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
     await test.send("Start");

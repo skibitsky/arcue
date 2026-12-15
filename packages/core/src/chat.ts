@@ -119,6 +119,8 @@ const WATCH_MS = 1_000;
 const BEAT_MS = 5_000;
 /** A chat whose core last said it drives it longer ago than this has lost its core, as when that core crashed. */
 export const DRIVER_STALE_MS = 30_000;
+/** Looks further apart than this mean that this core stopped meanwhile, as every core does while the computer sleeps. */
+const LOOK_GAP_MS = 5_000;
 /** How many chats a core keeps in memory, besides those that are busy. */
 const KEPT_CHATS = 50;
 /** How many finished items a chat holds before a window that opens it gets only its latest page again. */
@@ -310,6 +312,8 @@ export class ChatService {
   #dataVersion = -1;
   #seenChange = 0;
   #lastBeat = Number.NEGATIVE_INFINITY;
+  #lookedAt = Number.NEGATIVE_INFINITY;
+  #awakeSince = Number.NEGATIVE_INFINITY;
   #disposed = false;
 
   constructor(options: ChatServiceOptions) {
@@ -339,7 +343,7 @@ export class ChatService {
     const store = this.#usable();
     if (store === null) return { chats: [], next: null };
     this.#settleStale(store);
-    return store.list(options, this.#clock.now() - DRIVER_STALE_MS);
+    return store.list(options, this.#staleBefore());
   }
 
   /**
@@ -1873,8 +1877,14 @@ export class ChatService {
     else this.#options.removed(chatId);
   }
 
+  /**
+   * Cores that last said they drive a chat before this are gone. A core that stopped, as when the computer slept, finds
+   * none gone until it watched for `DRIVER_STALE_MS` again, since the others stopped too.
+   */
   #staleBefore(): number {
-    return this.#clock.now() - DRIVER_STALE_MS;
+    const now = this.#clock.now();
+    const watched = now - this.#lookedAt <= LOOK_GAP_MS && now - this.#awakeSince >= DRIVER_STALE_MS;
+    return watched ? now - DRIVER_STALE_MS : Number.MIN_SAFE_INTEGER;
   }
 
   /** Ends the turns of chats whose core is gone, and tells windows. */
@@ -1898,6 +1908,7 @@ export class ChatService {
   #watch(): void {
     const store = this.#store;
     if (this.#cancelWatch !== null || this.#disposed || store === null) return;
+    this.#lookedAt = this.#clock.now();
     try {
       this.#seenChange = store.latestChange();
       this.#dataVersion = store.dataVersion();
@@ -1915,8 +1926,10 @@ export class ChatService {
 
   #look(store: ChatStore): void {
     if (this.#disposed) return;
+    const now = this.#clock.now();
+    if (now - this.#lookedAt > LOOK_GAP_MS) this.#awakeSince = now;
+    this.#lookedAt = now;
     try {
-      const now = this.#clock.now();
       if (store.readOnly === null && now - this.#lastBeat >= BEAT_MS && this.#drives()) {
         store.beat(now);
         this.#lastBeat = now;

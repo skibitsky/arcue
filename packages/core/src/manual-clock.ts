@@ -32,6 +32,12 @@ export class ManualClock implements Clock {
     return this.#timers.length;
   }
 
+  /** Moves time forward without running timers, as a computer that sleeps: those that fell due run at the next `advance`. */
+  sleep(ms: number): void {
+    this.#now += ms;
+    for (const timer of this.#timers) timer.due = Math.max(timer.due, this.#now);
+  }
+
   /** Moves time forward, running each timer that falls due in order of due time. */
   advance(ms: number): void {
     const target = this.#now + ms;
