@@ -331,6 +331,46 @@ describe("chat files", () => {
     );
   });
 
+  it("starts no turn on the shared conversation once another core changed the chat", async () => {
+    const test = await setup();
+    const { assetId } = test;
+    await test.window.client.execute("chat.send", { assetId, text: "One" });
+    await untilIdleOf(test, assetId);
+    const second = await startSecondCore(test);
+    const { assetId: other } = await second.window.client.execute("asset.open", { path: HERO });
+    await second.core.idle();
+    await second.window.client.query("chat.get", { assetId: other });
+    await test.settle();
+    await test.window.client.execute("chat.send", { assetId, text: "Two" });
+    await untilIdleOf(test, assetId);
+    const codexes = test.fakes.length;
+    await second.window.client.execute("chat.send", { assetId: other, text: "Three", itemId: "arcue:user:three" });
+    for (let round = 0; round < 5; round++) {
+      await test.settle();
+      await second.core.idle();
+      test.clock.advance(100);
+    }
+    const shown = await second.window.client.query("chat.get", { assetId: other });
+    const started = test.fakes
+      .flatMap((fake) => fake.keptCalls("turn/start"))
+      .map((call) => JSON.stringify(call.params));
+    expect({
+      frozen: shown.frozen,
+      three: shown.items.find((item) => item.id === "arcue:user:three"),
+      threeStarted: started.some((params) => params.includes("Three")),
+      codexesStarted: test.fakes.length - codexes,
+      logged: userTexts(await loggedItems(test.platform)),
+    }).toEqual({
+      frozen: "This chat changed in another Arcue. Close the model and open it again to go on.",
+      three: expect.objectContaining({
+        failed: "This chat changed in another Arcue. Close the model and open it again to go on.",
+      }),
+      threeStarted: false,
+      codexesStarted: 0,
+      logged: ["One", "Two"],
+    });
+  });
+
   it("shows what the closing chat saved last when the model opens again while that save waits for the lock", async () => {
     const test = await setup();
     const { assetId } = test;

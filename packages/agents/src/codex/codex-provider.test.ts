@@ -238,6 +238,27 @@ describe("CodexProvider", () => {
     expect(logs.some((line) => line.includes("did not list its models"))).toBe(true);
   });
 
+  it("reads the models again when another account signs in", async () => {
+    const { provider, fake } = setup();
+    await provider.check();
+    await settle();
+    expect(provider.status.models.map((model) => model.id)).toEqual(["gpt-5.5", "gpt-5.5-mini"]);
+    fake().handle("model/list", () => ({
+      data: [{ model: "gpt-5.5-pro", displayName: "GPT-5.5 Pro", isDefault: true, supportedReasoningEfforts: [] }],
+      nextCursor: null,
+    }));
+    fake().handle("account/read", () => ({
+      account: { type: "chatgpt", email: "other@example.com", planType: "pro" },
+      requiresOpenaiAuth: true,
+    }));
+    fake().notify("account/updated", {});
+    await settle();
+    await settle();
+    expect(provider.status.account).toEqual({ label: "other@example.com", plan: "pro" });
+    expect(provider.status.models.map((model) => model.id)).toEqual(["gpt-5.5-pro"]);
+    expect(fake().calls("model/list")).toHaveLength(2);
+  });
+
   it("starts a running Codex again with the other sign-in when the choice changes and reads that account", async () => {
     const starts: boolean[] = [];
     const codex = (signedIn: boolean) => {
@@ -913,6 +934,25 @@ describe("CodexProvider", () => {
     expect(history.map((entry) => entry.item)).toContainEqual(shown[1]);
   });
 
+  it("says the summary stopped when the turn ends before Codex finished it", async () => {
+    const { provider, fake } = setup();
+    fake().onTurn = (turn) => {
+      turn.item({ type: "contextCompaction", id: "k1" }, "started");
+      turn.complete("failed", { message: "boom", codexErrorInfo: "other" });
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start(input("go"));
+    await untilEnded(events);
+    const shown = events.flatMap((event) =>
+      event.type === "item" && event.item.kind === "notice" && event.item.id.endsWith("/k1") ? [event.item.text] : [],
+    );
+    expect(shown).toEqual([
+      "Summarizing the earlier conversation to make room…",
+      "Stopped summarizing the earlier conversation.",
+    ]);
+  });
+
   it("says a conversation that no longer fits is too long, so the person starts a new chat", async () => {
     const { provider, fake } = setup();
     fake().onTurn = (turn) => {
@@ -1060,6 +1100,32 @@ describe("CodexProvider", () => {
     expect(events.at(-1)).toMatchObject({ type: "turn-ended", outcome: "interrupted" });
   });
 
+  it("ignores Codex's late end of a turn whose stop it refused, while the next turn starts", async () => {
+    const { provider, fake } = setup();
+    let first: TurnScript | null = null;
+    fake().onTurn = (turn) => {
+      first ??= turn;
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start(input("one"));
+    await settle();
+    fake().handle("turn/interrupt", () => {
+      throw new FakeRpcError(-32600, "turn is not active");
+    });
+    await thread.interrupt();
+    fake().handle("turn/start", () => new Promise(() => undefined));
+    void thread.start(input("two")).catch(() => undefined);
+    await settle();
+    fake().notify("turn/completed", {
+      threadId: thread.id,
+      turn: { id: (first as TurnScript | null)?.turnId, status: "completed", error: null, items: [], durationMs: 5 },
+    });
+    await settle();
+    expect(events.filter((event) => event.type === "turn-ended")).toHaveLength(1);
+    expect(thread.running).toBe(true);
+  });
+
   it("drops text and items that come after a turn ended", async () => {
     const { provider, fake } = setup();
     let late: TurnScript | null = null;
@@ -1098,6 +1164,21 @@ describe("CodexProvider", () => {
     expect(again).not.toBe(thread);
   });
 
+  it("rejects a turn still starting when Codex is started again, and leaves the closed thread idle", async () => {
+    const { provider, fake } = setup();
+    const thread = await provider.openThread(threadOptions());
+    const codex = fake();
+    codex.handle("turn/start", () => new Promise(() => undefined));
+    const starting = thread.start(input("go"));
+    await settle();
+    const id = codex.calls("turn/start")[0]?.id;
+    void provider.restart();
+    codex.writeRaw(JSON.stringify({ id, result: { turn: { id: "turn-9", status: "inProgress", items: [] } } }));
+    await expect(starting).rejects.toMatchObject({ problem: { code: "stopped" } });
+    expect(thread.closed).toBe(true);
+    expect(thread.running).toBe(false);
+  });
+
   it("gives up after Codex stops three times in two minutes, until a restart", async () => {
     const { provider, fake, fakes, clock } = setup();
     for (let index = 0; index < 3; index++) {
@@ -1121,6 +1202,17 @@ describe("CodexProvider", () => {
     const fresh = await provider.openThread({ ...threadOptions(), resume: "thread-gone" });
     expect(fresh.id).not.toBe("thread-gone");
     expect(fake().calls("thread/start")).toHaveLength(1);
+  });
+
+  it("continues a conversation once when two callers continue it at the same time", async () => {
+    const { provider, fake } = setup();
+    fake().threads.set("thread-old", []);
+    const [a, b] = await Promise.all([
+      provider.openThread({ ...threadOptions(), resume: "thread-old" }),
+      provider.openThread({ ...threadOptions(), resume: "thread-old" }),
+    ]);
+    expect(a).toBe(b);
+    expect(fake().calls("thread/resume")).toHaveLength(1);
   });
 
   it("reads the conversation back, oldest first, without Arcue's context and with its tags", async () => {
@@ -1341,6 +1433,27 @@ describe("CodexProvider", () => {
     expect((await untilEnded(events)).unsent).toEqual([]);
   });
 
+  it("does not count a message as taken when Codex answers its steer after the turn gave it back", async () => {
+    const { provider, fake } = setup();
+    let script: TurnScript | null = null;
+    fake().onTurn = (turn) => {
+      script = turn;
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({ ...input("go"), tag: "arcue:m1" });
+    await settle();
+    let answerSteer: (result: unknown) => void = () => undefined;
+    fake().handle("turn/steer", () => new Promise((resolve) => (answerSteer = resolve)));
+    const steered = thread.steer({ ...input("also the tail"), tag: "arcue:m2" });
+    await settle();
+    const turn = script as TurnScript | null;
+    turn?.complete();
+    expect((await untilEnded(events)).unsent.map((unsent) => unsent.tag)).toEqual(["arcue:m2"]);
+    answerSteer({ turnId: turn?.turnId });
+    expect(await steered).toBe(false);
+  });
+
   it("brings back an archived conversation to continue it", async () => {
     const { provider, fake } = setup();
     fake().threads.set("thread-old", []);
@@ -1384,6 +1497,29 @@ describe("CodexProvider", () => {
     const again = await provider.openThread({ ...threadOptions(), resume: thread.id });
     expect(again).not.toBe(thread);
     expect(again.id).toBe(thread.id);
+  });
+
+  it("rejects a turn still starting when Codex archives its conversation, and leaves the thread idle", async () => {
+    const { provider, fake } = setup();
+    const thread = await provider.openThread(threadOptions());
+    let answer: () => void = () => undefined;
+    fake().handle(
+      "turn/start",
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ turn: { id: "turn-9", status: "inProgress", items: [] } });
+        }),
+    );
+    const starting = thread.start(input("go"));
+    await settle();
+    fake().notify("thread/archived", { threadId: thread.id });
+    await settle();
+    answer();
+    await expect(starting).rejects.toMatchObject({
+      problem: { code: "stopped", message: "Codex closed this conversation." },
+    });
+    expect(thread.closed).toBe(true);
+    expect(thread.running).toBe(false);
   });
 
   it("reads usage only for Codex's own limit, not for other models' limits", async () => {
@@ -1476,6 +1612,31 @@ describe("CodexProvider", () => {
     expect((await untilEnded(events)).outcome).toBe("failed");
     await expect(provider.check()).resolves.toMatchObject({ state: "stopped" });
   });
+
+  it("stops a Codex that is still starting when disposed", async () => {
+    const { provider, fake } = setup();
+    const codex = fake();
+    let closed = false;
+    codex.channel.onClose(() => {
+      closed = true;
+    });
+    let answer: () => void = () => undefined;
+    codex.handle(
+      "initialize",
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ userAgent: "arcue/0.177.4 (Test 1.0; x86_64) test (arcue; 0.0.0)" });
+        }),
+    );
+    const checking = provider.check();
+    await settle();
+    provider.dispose();
+    answer();
+    expect(await checking).toMatchObject({ state: "stopped" });
+    await settle();
+    expect(closed).toBe(true);
+    expect(codex.calls("account/read")).toHaveLength(0);
+  });
 });
 
 describe("unwrapShell", () => {
@@ -1484,6 +1645,17 @@ describe("unwrapShell", () => {
     expect(unwrapShell(`bash -lc 'echo '\\''hi'\\'''`)).toBe("echo 'hi'");
     expect(unwrapShell("/bin/zsh -lc 'a'; rm -rf ~; echo 'b'")).toBe("/bin/zsh -lc 'a'; rm -rf ~; echo 'b'");
     expect(unwrapShell("make build")).toBe("make build");
+  });
+
+  it("shows the script PowerShell runs on Windows, past its options", () => {
+    expect(unwrapShell("powershell.exe -NoProfile -Command 'blender -b hero.blend'")).toBe("blender -b hero.blend");
+    expect(unwrapShell("pwsh -NoLogo -NonInteractive -ExecutionPolicy Bypass -c 'npm test'")).toBe("npm test");
+    expect(
+      unwrapShell(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe -noprofile -command "dir"`),
+    ).toBe("dir");
+    expect(unwrapShell("powershell.exe -Command 'a'; rm -rf ~; echo 'b'")).toBe(
+      "powershell.exe -Command 'a'; rm -rf ~; echo 'b'",
+    );
   });
 });
 
