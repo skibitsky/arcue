@@ -222,13 +222,24 @@ export class AssetKeys {
 
 /**
  * Hands a key over to the key that took its model's place, in the caller's transaction, as when a review replaced an
- * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another.
- * Only a move that removed the key's review hands it over; a row merely left behind is dropped, as two models never
- * become one without that evidence.
+ * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another,
+ * and the chats that worked on the model link to the kept key, a chat that linked to both keys once, from the first
+ * time it worked on either to the last. Only a move that removed the key's review hands it over; a row merely left
+ * behind is dropped, as two models never become one without that evidence.
  */
 export function handOverKey(db: Database, key: string, to: string): void {
   if (key === to) return;
   db.run("DELETE FROM asset WHERE id = ?", [key]);
+  db.run(
+    `INSERT INTO chat_model (chat_id, asset_id, first_at, last_at, briefed_version)
+     SELECT chat_id, ?, first_at, last_at, briefed_version FROM chat_model WHERE asset_id = ?
+     ON CONFLICT (chat_id, asset_id) DO UPDATE SET
+       first_at = MIN(first_at, excluded.first_at),
+       last_at = MAX(last_at, excluded.last_at),
+       briefed_version = COALESCE(briefed_version, excluded.briefed_version)`,
+    [to, key],
+  );
+  db.run("DELETE FROM chat_model WHERE asset_id = ?", [key]);
 }
 
 function spotOf(location: ReviewLocation): Spot {

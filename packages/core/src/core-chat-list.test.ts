@@ -12,7 +12,7 @@ import {
 } from "./chat-test-support";
 import { ArcueDatabase, MIGRATIONS } from "./database";
 import { openTestDatabase } from "./test-database";
-import { fakeAsset, HERO, heroSpec, startSecondCore } from "./test-support";
+import { fakeAsset, HERO, heroSpec, openAsset, pinComment, startSecondCore } from "./test-support";
 
 function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
   return test.window.client.query("chat.list", options);
@@ -254,6 +254,71 @@ describe("a chat on models in two folders", () => {
     ]);
     const shown = await test.state();
     expect(userTexts(shown.items)).toEqual(["On the hero", "On the rock", "On the hero again"]);
+  });
+});
+
+describe("a model's key handed over", () => {
+  it("links the chats of a fresh tab's model to the original once that model's review takes its place", async () => {
+    const STRIKER = "/work/game/Assets/Art/Striker.fbx";
+    const test = await setupChat();
+    const both = newChatId();
+    test.clock.advance(1_000);
+    await test.send("On the hero", { chatId: both });
+    await test.untilIdle(both);
+    const original = await test.core.assetKey(test.assetId);
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.platform.remove(HERO);
+    await test.platform.writeFile(STRIKER, fakeAsset({ ...heroSpec, fps: 30 }));
+    const fresh = await openAsset(test, STRIKER);
+    test.clock.advance(1_000);
+    await test.send("On the fresh tab", { assetId: fresh });
+    await test.untilIdle();
+    test.clock.advance(1_000);
+    await test.send("On the fresh tab too", { chatId: both, assetId: fresh });
+    await test.untilIdle(both);
+    const replaced = await test.core.assetKey(fresh);
+    expect(replaced).not.toBe(original);
+    const linked = () =>
+      test
+        .sql()
+        .all("SELECT chat_id, asset_id, first_at, last_at FROM chat_model ORDER BY chat_id, asset_id")
+        .map((row) => ({ ...row }));
+    const before = linked();
+    const at = (chatId: string, key: string, column: "first_at" | "last_at") =>
+      before.find((row) => row.chat_id === chatId && row.asset_id === key)?.[column];
+
+    await test.window.client.execute("review.relink", { assetId: fresh, from: HERO });
+    await test.settle();
+    await expect(test.core.assetKey(fresh)).resolves.toBe(original);
+    expect(linked()).toEqual(
+      [
+        {
+          chat_id: test.chatId,
+          asset_id: original,
+          first_at: at(test.chatId, replaced, "first_at"),
+          last_at: at(test.chatId, replaced, "last_at"),
+        },
+        {
+          chat_id: both,
+          asset_id: original,
+          first_at: at(both, original, "first_at"),
+          last_at: at(both, replaced, "last_at"),
+        },
+      ].sort((a, b) => a.chat_id.localeCompare(b.chat_id)),
+    );
+    const striker = { name: "Striker.fbx", path: STRIKER };
+    expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
+      [both, [striker]],
+      [test.chatId, [striker]],
+    ]);
+    expect((await list(test, { search: "Striker" })).chats.map((chat) => chat.id)).toEqual([both, test.chatId]);
+
+    test.clock.advance(1_000);
+    await test.send("After the relink", { assetId: fresh });
+    await test.untilIdle();
+    expect(linked().filter((row) => row.asset_id === replaced)).toEqual([]);
+    expect(test.errors).toEqual([]);
   });
 });
 
