@@ -2,18 +2,30 @@ import type { ChatItem, ChatModel } from "@arcue/protocol";
 import type { FakeChatSeed } from "./fake-core";
 import { STONE_RESONATOR_PATH } from "./sample-data";
 
+/** The key a dev model has, in the shape of a real one. */
+function key(n: number): string {
+  return `asset_01kc${String(n).padStart(22, "0")}`;
+}
+
 const MODELS: ChatModel[] = [
-  { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
-  { name: "BoulderBug.fbx", path: "/work/iza/Assets/Art/Characters/BoulderBug/Models/BoulderBug.fbx" },
-  { name: "StoneStriker.fbx", path: "/work/iza/Assets/Art/Characters/StoneStriker/Models/StoneStriker.fbx" },
-  { name: "rock-lods.fbx", path: "/work/iza/Assets/Art/Props/Rocks/rock-lods.fbx" },
-  { name: "crate.fbx", path: "/work/iza/Assets/Art/Props/Crate/crate.fbx" },
-  { name: "beetle.fbx", path: "/work/iza/Assets/Art/Characters/Beetle/beetle.fbx" },
+  { asset: key(1), name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
+  { asset: key(2), name: "BoulderBug.fbx", path: "/work/iza/Assets/Art/Characters/BoulderBug/Models/BoulderBug.fbx" },
   {
+    asset: key(3),
+    name: "StoneStriker.fbx",
+    path: "/work/iza/Assets/Art/Characters/StoneStriker/Models/StoneStriker.fbx",
+  },
+  { asset: key(4), name: "rock-lods.fbx", path: "/work/iza/Assets/Art/Props/Rocks/rock-lods.fbx" },
+  { asset: key(5), name: "crate.fbx", path: "/work/iza/Assets/Art/Props/Crate/crate.fbx" },
+  { asset: key(6), name: "beetle.fbx", path: "/work/iza/Assets/Art/Characters/Beetle/beetle.fbx" },
+  {
+    asset: key(7),
     name: "Moss_Golem_Final_v3_backup.fbx",
     path: "/work/iza/Assets/Art/Characters/MossGolem/Moss_Golem_Final_v3_backup.fbx",
   },
 ];
+
+const [RESONATOR, BOULDER_BUG] = MODELS;
 
 const ASKS = [
   "Wider shoulders",
@@ -45,6 +57,13 @@ const FIRST_MESSAGES = [
   "Can you merge the three rock LODs into one file with the right names?",
   "The crate's corners look too sharp next to the rocks.",
   "Lower the tail so it doesn't clip through the ground when he turns.",
+];
+
+const FOLLOW_UPS = [
+  "Now do the same on this one.",
+  "Match the proportions of the other model here.",
+  "Use the same stone texture on this one, keep the legs dark.",
+  "Check the weights here too.",
 ];
 
 const REPLIES = [
@@ -101,10 +120,18 @@ export function devChats(now: number, count = 320): FakeChatSeed[] {
       const model = pick(MODELS, random);
       if (!models.includes(model)) models.push(model);
     }
-    const items: ChatItem[] = [
-      { kind: "user", id: `u${n}`, text: first, comments: [], delivery: "turn" },
-      { kind: "agent", id: `a${n}`, text: pick(REPLIES, random) },
-    ];
+    const items: ChatItem[] = [...models].reverse().flatMap((model, index): ChatItem[] => [
+      { kind: "model", id: `m${n}-${index}`, asset: model.asset, name: model.name },
+      {
+        kind: "user",
+        id: `u${n}-${index}`,
+        text: index === 0 ? first : pick(FOLLOW_UPS, random),
+        comments: [],
+        delivery: "turn",
+        asset: model.asset,
+      },
+      { kind: "agent", id: `a${n}-${index}`, text: pick(REPLIES, random) },
+    ]);
     chats.push({
       id: chatId(count - n),
       title,
@@ -113,9 +140,58 @@ export function devChats(now: number, count = 320): FakeChatSeed[] {
       updatedAt: at,
       ...(n === 1 ? { status: "waiting" as const } : n === 2 ? { status: "working" as const } : {}),
       ...(n === 3 ? { unread: true } : {}),
-      items: n === 2 ? items.slice(0, 1) : items,
+      items: n === 2 ? items.slice(0, -1) : items,
     });
     at -= Math.floor((n < 12 ? 40 : 600) * 60_000 * (0.2 + random()));
   }
+  const first = chats[0];
+  if (first && RESONATOR && BOULDER_BUG) chats[0] = { ...first, ...stoneForTheBug(first.id, first.updatedAt) };
   return chats;
+}
+
+/**
+ * The newest dev chat: comments sent on the Stone Resonator, then a message on the Boulder Bug, so its first message's
+ * comments are on a model other than the chat's.
+ */
+function stoneForTheBug(id: string, updatedAt: number): FakeChatSeed {
+  const resonator = RESONATOR as ChatModel;
+  const bug = BOULDER_BUG as ChatModel;
+  return {
+    id,
+    title: "Stone texture for the bug",
+    preview: "I like this stone. Can you reuse it on other models?",
+    models: [bug, resonator],
+    updatedAt,
+    items: [
+      { kind: "model", id: "m0-0", asset: resonator.asset, name: resonator.name },
+      {
+        kind: "user",
+        id: "u0-0",
+        text: "I like this stone. Can you reuse it on other models?",
+        comments: ["c4", "c5"],
+        round: 3,
+        delivery: "turn",
+        asset: resonator.asset,
+      },
+      {
+        kind: "agent",
+        id: "a0-0",
+        text: "Yes. The stone is one material with a color map and a roughness map, so it moves to another model as it is. Open the model you want it on and tell me where.",
+      },
+      { kind: "model", id: "m0-1", asset: bug.asset, name: bug.name },
+      {
+        kind: "user",
+        id: "u0-1",
+        text: "Put it on the shell. Keep the legs dark.",
+        comments: [],
+        delivery: "turn",
+        asset: bug.asset,
+      },
+      {
+        kind: "agent",
+        id: "a0-1",
+        text: "The bug's **shell** now uses the stone, scaled down to fit its size. The legs keep their dark tint.\n\nOpen the comparison to see the change.",
+      },
+    ],
+  };
 }
