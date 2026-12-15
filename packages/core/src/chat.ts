@@ -647,13 +647,17 @@ export class ChatService {
     );
   }
 
-  /** Reads the chat again from the database, in place of what this core held, and gives windows the new state. */
+  /**
+   * Reads the chat again from the database, in place of what this core held, and gives windows the new state, which is
+   * no change of this core's to write.
+   */
   #reload(chat: Chat): Chat {
     const record = this.#store?.record(chat.id) ?? null;
     this.#release(chat, false);
     const fresh = this.#load(chat.id, record);
     this.#chats.set(chat.id, fresh);
-    this.#push(fresh, { type: "reset", state: fresh.state });
+    fresh.buffered.push({ type: "reset", state: fresh.state });
+    this.#flush(fresh);
     return fresh;
   }
 

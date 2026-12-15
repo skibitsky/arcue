@@ -57,6 +57,27 @@ describe("a chat in two cores", () => {
     expect(test.fakes.flatMap((fake) => fake.keptCalls("thread/start"))).toHaveLength(1);
   });
 
+  it("follows each turn the other core runs, the next one too", async () => {
+    const test = await setupChat();
+    await test.send("First");
+    await test.untilIdle();
+    const second = await secondChatCore(test);
+    expect(await second.state()).toMatchObject({ status: "idle", frozen: null });
+    const frozen: (string | null)[] = [];
+    second.window.client.subscribe("chat.changed", ({ changes }) => {
+      for (const change of changes) if (change.type === "reset") frozen.push(change.state.frozen);
+    });
+
+    for (const text of ["Second", "Third"]) {
+      await test.send(text);
+      await test.untilIdle();
+      test.clock.advance(1_000);
+      await test.settle();
+    }
+    expect(frozen).not.toContain("This chat changed in another Arcue. Open it again to go on.");
+    expect(userTexts((await second.state()).items)).toEqual(["First", "Second", "Third"]);
+  });
+
   it("keeps what another core wrote, and stops saving the chat that would replace it", async () => {
     let finish: (() => void) | null = null;
     const test = await setupChat({
