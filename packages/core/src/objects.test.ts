@@ -1,9 +1,10 @@
-import type { Change } from "@arcue/protocol";
+import { CHANGES_FORMAT, type Change } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { writeChange } from "./change-log";
 import { ManualClock } from "./manual-clock";
 import { MemoryPlatform } from "./memory-platform";
 import { changeLogsUnder, collectObjects, keptObjects, OBJECT_GRACE_MS, sha256Of } from "./objects";
+import type { DirectoryEntry } from "./platform";
 import { reviewLocationIn } from "./review-store";
 
 const ROOT = "/work/game";
@@ -27,6 +28,23 @@ function change(number: number, files: string[]): Change {
 async function log(platform: MemoryPlatform, folder: string, versions: string[][]): Promise<void> {
   for (const [number, files] of versions.entries())
     await writeChange(platform, folder, change(number, files), "append");
+}
+
+/** Fails to list one folder, once, as a busy or locked folder does. */
+class FlakyList extends MemoryPlatform {
+  failing: string | null = null;
+
+  override async list(path: string): Promise<DirectoryEntry[]> {
+    if (path === this.failing) {
+      this.failing = null;
+      throw new Error("EBUSY: resource busy or locked, scandir");
+    }
+    return super.list(path);
+  }
+}
+
+async function names(platform: MemoryPlatform, folder: string): Promise<string[]> {
+  return (await platform.list(folder)).map((entry) => entry.name).sort();
 }
 
 describe("copies of earlier versions", () => {
@@ -124,5 +142,60 @@ describe("copies of earlier versions", () => {
     expect((await platform.list(`${ROOT}/.arcue/objects`)).map((entry) => entry.name).sort()).toEqual(
       [sha("a"), sha("c"), sha("d"), sha("e")].sort(),
     );
+  });
+
+  it("removes nothing when a folder under the reviews root can't be listed", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 11, 15));
+    const platform = new FlakyList({ clock });
+    const hero = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
+    const bug = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Bug/Bug.fbx`);
+    if (!hero || !bug) throw new Error("Hero.fbx and Bug.fbx have review folders.");
+    for (const [location, letter] of [
+      [hero, "a"],
+      [bug, "b"],
+    ] as const) {
+      await log(platform, `${location.folder}/changes`, [[letter]]);
+      await platform.writeFile(`${location.folder}/review.json`, "{}");
+      await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
+    }
+    clock.advance(OBJECT_GRACE_MS);
+    platform.failing = `${ROOT}/.arcue/reviews/Bug`;
+    await expect(collectObjects(platform, hero, { versions: 50, bytes: 1e12 })).rejects.toThrow("EBUSY");
+    platform.failing = `${ROOT}/.arcue/reviews`;
+    await expect(collectObjects(platform, hero, { versions: 50, bytes: 1e12 })).rejects.toThrow("EBUSY");
+    expect(await names(platform, `${ROOT}/.arcue/objects`)).toEqual([sha("a"), sha("b")].sort());
+  });
+
+  it("keeps every copy a newer Arcue's line mentions, also in fields this build does not know", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 11, 15));
+    const platform = new MemoryPlatform({ clock });
+    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
+    if (!location) throw new Error("Hero.fbx has a review folder.");
+    const changes = `${location.folder}/changes`;
+    await log(platform, changes, [["a"]]);
+    const newer = {
+      format: CHANGES_FORMAT + 1,
+      ...change(1, ["b"]),
+      before: [{ file: "Hero.blend", sha256: sha("c"), size: 1 }],
+    };
+    const lines = (await platform.readText(`${changes}/000000.jsonl`)).trimEnd();
+    await platform.writeFile(`${changes}/000000.jsonl`, `${lines}\n${JSON.stringify(newer)}\n`);
+    await platform.writeFile(`${location.folder}/review.json`, "{}");
+    for (const letter of ["a", "b", "c"]) await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
+    clock.advance(OBJECT_GRACE_MS);
+    expect(await collectObjects(platform, location, { versions: 1, bytes: 1000 })).toBe(0);
+  });
+
+  it("collects nothing in an objects folder reached through a link", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 11, 15));
+    const platform = new MemoryPlatform({ clock, symlinks: { [`${ROOT}/.arcue/objects`]: "/disk2/objects" } });
+    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
+    if (!location) throw new Error("Hero.fbx has a review folder.");
+    await log(platform, `${location.folder}/changes`, [["a"]]);
+    await platform.writeFile(`${location.folder}/review.json`, "{}");
+    await platform.writeFile(`/disk2/objects/${sha("f")}`, "f");
+    clock.advance(OBJECT_GRACE_MS);
+    expect(await collectObjects(platform, location, { versions: 1, bytes: 1000 })).toBe(0);
+    expect(await names(platform, "/disk2/objects")).toEqual([sha("f")]);
   });
 });

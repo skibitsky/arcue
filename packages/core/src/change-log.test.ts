@@ -1,4 +1,4 @@
-import type { Change } from "@arcue/protocol";
+import { CHANGES_FORMAT, type Change } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import {
   CHANGES_PER_FILE,
@@ -7,6 +7,7 @@ import {
   firstChange,
   latestChange,
   logFiles,
+  parseChange,
   readLogFile,
   writeChange,
 } from "./change-log";
@@ -110,5 +111,20 @@ describe("the change log", () => {
     await platform.writeFile(`${FOLDER}/notes.txt`, "hi");
     await platform.writeFile(`${FOLDER}/12.jsonl`, JSON.stringify(change(5)));
     expect(await logFiles(platform, FOLDER)).toEqual([0]);
+  });
+
+  it("writes its format on each line, and never rewrites a line in a newer one", async () => {
+    const platform = new MemoryPlatform();
+    await appendAll(platform, 1);
+    const [line] = (await readLogFile(platform, FOLDER, 0)).lines;
+    expect(JSON.parse(line ?? "")).toMatchObject({ format: CHANGES_FORMAT, to: "v0" });
+    expect(parseChange(JSON.stringify(change(0)))).toEqual(change(0));
+    const newer = JSON.stringify({ ...change(1), format: CHANGES_FORMAT + 1, parts: ["Hero.blend"] });
+    await platform.writeFile(`${FOLDER}/000000.jsonl`, `${line}\n${newer}\n`);
+    expect(parseChange(newer)).toBeNull();
+    expect((await latestChange(platform, FOLDER)).change?.to).toBe("v0");
+    await expect(writeChange(platform, FOLDER, { ...change(1), to: "v9" }, "replace")).rejects.toThrow("is not");
+    await expect(writeChange(platform, FOLDER, change(1), "drop")).rejects.toThrow("is not");
+    expect((await readLogFile(platform, FOLDER, 0)).lines).toEqual([line, newer]);
   });
 });

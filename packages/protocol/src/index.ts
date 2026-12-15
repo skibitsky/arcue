@@ -89,10 +89,12 @@ export {
 } from "./bridge";
 export type { Change, ChangeCause, ChangeEntry, ChangeFile } from "./changes";
 export {
+  CHANGES_FORMAT,
   changeCauseSchema,
   changeEntrySchema,
   changeFileSchema,
   changeIdSchema,
+  changeRecordSchema,
   changeSchema,
   chatIdSchema,
   sha256Schema,
