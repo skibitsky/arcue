@@ -48,7 +48,14 @@ export interface TurnScript {
   complete(status?: "completed" | "interrupted" | "failed", error?: Json | null): void;
 }
 
-interface StoredTurn {
+/** What Codex keeps on disk, which every Codex process of a test may share, as two Arcues' Codexes do. */
+export interface CodexHome {
+  threads: Map<string, StoredTurn[]>;
+  /** The last number a thread, turn or item id took. */
+  ids: number;
+}
+
+export interface StoredTurn {
   id: string;
   status: string;
   items: Json[];
@@ -77,7 +84,7 @@ export class FakeCodex {
   skillFolders: string[] | null = [];
   /** Requests this Codex sent Arcue, by id. */
   readonly asked: { id: number; method: string }[] = [];
-  readonly threads = new Map<string, StoredTurn[]>();
+  readonly #home: CodexHome;
   readonly archived = new Set<string>();
   onTurn: (turn: TurnScript) => void | Promise<void> = (turn) => {
     turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "" }, "started");
@@ -98,12 +105,20 @@ export class FakeCodex {
   readonly #lineListeners = new Set<(line: string) => void>();
   readonly #closeListeners = new Set<(closed: ChannelClosed) => void>();
   readonly #answers = new Map<number, (result: unknown) => void>();
-  #active: { threadId: string; turnId: string } | null = null;
+  /** The running turn of each thread, by thread id, as Codex runs one turn in each thread at a time. */
+  readonly #active = new Map<string, string>();
   readonly #ephemeral = new Set<string>();
-  #ids = 0;
   #ephemeralIds = 0;
   #requestIds = 1000;
   #closed = false;
+
+  constructor(home: CodexHome = { threads: new Map(), ids: 0 }) {
+    this.#home = home;
+  }
+
+  get threads(): Map<string, StoredTurn[]> {
+    return this.#home.threads;
+  }
 
   /** Answers `method` with what `handler` returns, or an error when it throws `FakeRpcError`. */
   handle(method: string, handler: (params: Json) => unknown): void {
@@ -128,8 +143,10 @@ export class FakeCodex {
     close: () => this.crash(0, ""),
   };
 
+  /** The turn that started last of those running. */
   get activeTurn(): { threadId: string; turnId: string } | null {
-    return this.#active;
+    const last = [...this.#active].at(-1);
+    return last ? { threadId: last[0], turnId: last[1] } : null;
   }
 
   /** Messages Arcue sent with this method in threads Codex keeps, leaving out ephemeral ones such as a chat's naming. */
@@ -157,7 +174,7 @@ export class FakeCodex {
   crash(code: number | null, stderr: string): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#active = null;
+    this.#active.clear();
     later(() => {
       for (const listener of [...this.#closeListeners]) listener({ code, stderr });
     });
@@ -271,7 +288,7 @@ export class FakeCodex {
             ? String(params.threadId)
             : params.ephemeral === true
               ? `ephemeral-${++this.#ephemeralIds}`
-              : `thread-${++this.#ids}`;
+              : `thread-${++this.#home.ids}`;
         if (params.ephemeral === true) this.#ephemeral.add(threadId);
         if (method === "thread/resume" && !this.threads.has(threadId)) {
           throw new FakeRpcError(-32600, `no rollout found for thread id ${threadId}`);
@@ -293,22 +310,24 @@ export class FakeCodex {
         if (this.#ephemeral.has(String(params.threadId))) {
           return { turn: { id: `${params.threadId}-turn-${++this.#ephemeralIds}`, status: "inProgress", items: [] } };
         }
-        if (this.#active) throw new FakeRpcError(-32600, "a turn is already running");
+        if (this.#active.has(String(params.threadId))) throw new FakeRpcError(-32600, "a turn is already running");
         const refused = this.refuseTurn(params);
         if (refused) throw refused;
-        const turnId = `turn-${++this.#ids}`;
-        this.#active = { threadId: String(params.threadId), turnId };
+        const turnId = `turn-${++this.#home.ids}`;
+        this.#active.set(String(params.threadId), turnId);
         return { turn: { id: turnId, status: "inProgress", items: [], error: null } };
       }
       case "turn/steer": {
-        const active = this.#active;
-        if (active?.turnId !== params.expectedTurnId || !active) {
+        const threadId = String(params.threadId);
+        const turnId = this.#active.get(threadId);
+        if (turnId === undefined || turnId !== params.expectedTurnId) {
           throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
         }
+        const active = { threadId, turnId };
         if (this.steerArrives) {
           const user = {
             type: "userMessage",
-            id: `${active.turnId}-steer-${++this.#ids}`,
+            id: `${active.turnId}-steer-${++this.#home.ids}`,
             clientId: params.clientUserMessageId ?? null,
             content: params.input,
           };
@@ -322,7 +341,9 @@ export class FakeCodex {
         return { turnId: active.turnId };
       }
       case "turn/interrupt":
-        if (this.#active?.turnId === params.turnId) this.#finish("interrupted", null);
+        if (this.#active.get(String(params.threadId)) === params.turnId) {
+          this.#finish(String(params.threadId), "interrupted", null);
+        }
         return {};
       case "thread/turns/list": {
         const turns = [...(this.threads.get(String(params.threadId)) ?? [])].reverse();
@@ -341,7 +362,7 @@ export class FakeCodex {
   async #runTurn(params: Json, turnId: string): Promise<void> {
     const threadId = String(params.threadId);
     const ephemeral = this.#ephemeral.has(threadId);
-    if (!ephemeral && this.#active?.turnId !== turnId) return;
+    if (!ephemeral && this.#active.get(threadId) !== turnId) return;
     const stored: StoredTurn = { id: turnId, status: "inProgress", items: [], error: null };
     this.threads.get(threadId)?.push(stored);
     const input = Array.isArray(params.input) ? params.input : [];
@@ -377,23 +398,23 @@ export class FakeCodex {
       },
       complete: (status = "completed", error = null) => {
         if (ephemeral) this.#completed(threadId, turnId, status, error);
-        else if (this.#active?.turnId === turnId) this.#finish(status, error);
+        else if (this.#active.get(threadId) === turnId) this.#finish(threadId, status, error);
       },
     };
     await (ephemeral ? this.onEphemeralTurn(script) : this.onTurn(script));
   }
 
-  #finish(status: string, error: Json | null): void {
-    const active = this.#active;
-    if (!active) return;
-    this.#active = null;
-    const stored = this.threads.get(active.threadId)?.find((turn) => turn.id === active.turnId);
+  #finish(threadId: string, status: string, error: Json | null): void {
+    const turnId = this.#active.get(threadId);
+    if (turnId === undefined) return;
+    this.#active.delete(threadId);
+    const stored = this.threads.get(threadId)?.find((turn) => turn.id === turnId);
     if (stored) {
       stored.status = status;
       stored.error = error;
       stored.durationMs = 1000;
     }
-    this.#completed(active.threadId, active.turnId, status, error);
+    this.#completed(threadId, turnId, status, error);
   }
 
   #completed(threadId: string, turnId: string, status: string, error: Json | null): void {
