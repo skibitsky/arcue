@@ -214,21 +214,102 @@ describe("a model's key", () => {
     const review = (await readJson(test.platform, `${STRIKER_REVIEW}/review.json`)) as ReviewFile;
     expect(review).toMatchObject({ asset: { key }, comments: [{ text: "The thumb bends outward." }] });
     expect(rows(test)).toMatchObject([{ id: key, path: STRIKER }]);
+    expect(test.errors).toEqual([]);
+  });
 
-    const other = await startTestCore(heroFiles(), { database: true });
-    const { assetId: kept, key: earlierKey } = await keyed(other);
-    await other.core.client.execute("comment.create", pinComment(kept));
-    await other.core.client.execute("asset.close", { assetId: kept });
-    await other.platform.remove(HERO);
-    await other.platform.writeFile(STRIKER, fakeAsset({ ...heroSpec, fps: 30 }));
-    const { assetId: replacing, key: replacedKey } = await keyed(other, STRIKER);
-    await other.window.client.execute("review.relink", { assetId: replacing, from: HERO });
-    await other.core.idle();
-    await expect(savedKey(other, STRIKER_REVIEW)).resolves.toBe(earlierKey);
-    expect(rows(other)).toEqual([
-      expect.objectContaining({ id: earlierKey, path: STRIKER }),
-      expect.objectContaining({ id: replacedKey, path: STRIKER }),
+  it("hands the key of a replaced review with only versions over to the earlier review's key", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
+    const { assetId: kept, key } = await keyed(test);
+    await test.core.client.execute("comment.create", pinComment(kept));
+    await test.core.client.execute("asset.close", { assetId: kept });
+    await test.platform.remove(HERO);
+    await test.platform.writeFile(STRIKER, fakeAsset({ ...heroSpec, fps: 30 }));
+    const { assetId, key: replaced } = await keyed(test, STRIKER);
+    expect(replaced).not.toBe(key);
+    const relinked: Row[][] = [];
+    test.core.client.subscribe("review.relinked", () => relinked.push(rows(test)));
+
+    await test.window.client.execute("review.relink", { assetId, from: HERO });
+    await test.core.idle();
+    await expect(savedKey(test, STRIKER_REVIEW)).resolves.toBe(key);
+    await expect(test.core.assetKey(assetId)).resolves.toBe(key);
+    expect(relinked).toEqual([[expect.objectContaining({ id: key, path: STRIKER })]]);
+    expect(rows(test)).toEqual([expect.objectContaining({ id: key, path: STRIKER })]);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("hands a replaced key over as the model next opens when the row could not change with the move", async () => {
+    const failing = { writes: false };
+    const test = await startTestCore(heroFiles(), {
+      database: (path) => {
+        const db = openTestDatabase(path);
+        return {
+          ...db,
+          run: (sql, params) => {
+            if (failing.writes && sql.includes("asset")) throw new Error("disk I/O error");
+            return db.run(sql, params);
+          },
+        };
+      },
+    });
+    const { assetId: kept, key } = await keyed(test);
+    await test.core.client.execute("comment.create", pinComment(kept));
+    await test.core.client.execute("asset.close", { assetId: kept });
+    await test.platform.remove(HERO);
+    await test.platform.writeFile(STRIKER, fakeAsset({ ...heroSpec, fps: 30 }));
+    const { assetId, key: replaced } = await keyed(test, STRIKER);
+
+    failing.writes = true;
+    await test.window.client.execute("review.relink", { assetId, from: HERO });
+    await test.core.idle();
+    await test.core.client.execute("asset.close", { assetId });
+    expect(rows(test)).toEqual([
+      expect.objectContaining({ id: key, path: HERO }),
+      expect.objectContaining({ id: replaced, path: STRIKER }),
     ]);
+    expect(test.errors.length).toBeGreaterThan(0);
+    expect(test.errors).toEqual(test.errors.map(() => expect.objectContaining({ message: "disk I/O error" })));
+    test.errors.splice(0);
+
+    failing.writes = false;
+    const reopened = await openAsset(test, STRIKER);
+    expect(rows(test)).toEqual([expect.objectContaining({ id: key, path: STRIKER })]);
+    await expect(test.core.assetKey(reopened)).resolves.toBe(key);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("drops a row left where another model's review is now, without handing its key over, until its review opens", async () => {
+    const failing = { writes: false };
+    const test = await startTestCore(heroFiles(), {
+      database: (path) => {
+        const db = openTestDatabase(path);
+        return {
+          ...db,
+          run: (sql, params) => {
+            if (failing.writes && sql.includes("asset")) throw new Error("disk I/O error");
+            return db.run(sql, params);
+          },
+        };
+      },
+    });
+    const { assetId, key: moved } = await keyed(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    failing.writes = true;
+    await test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" });
+    await test.core.client.execute("asset.close", { assetId });
+    failing.writes = false;
+    test.errors.splice(0);
+    expect(rows(test)).toEqual([expect.objectContaining({ id: moved, path: HERO })]);
+
+    await test.platform.writeFile(HERO, fakeAsset({ ...heroSpec, fps: 24 }));
+    const { key } = await keyed(test, HERO);
+    expect(rows(test)).toEqual([expect.objectContaining({ id: key, path: HERO })]);
+    await expect(test.core.assetKey(await openAsset(test, STRIKER))).resolves.toBe(moved);
+    expect(rows(test)).toEqual([
+      expect.objectContaining({ id: key, path: HERO }),
+      expect.objectContaining({ id: moved, path: STRIKER }),
+    ]);
+    expect(test.errors).toEqual([]);
   });
 
   it("follows the review as it moves, before the model loads again, through each kind of move", async () => {

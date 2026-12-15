@@ -29,7 +29,10 @@ const ATTEMPTS = 3;
  * table's record of where each model with a key was last seen. Rows are written only while the database takes writes;
  * a core without them still gives keys. When two review folders claim one key, as when someone copied one by hand, the
  * one the table records keeps it and the other gets a new key, so the two never become one model. Two paths that reach
- * one folder, through a link or in another case, are one review.
+ * one folder, through a link or in another case, are one review. A key whose review a move replaced is handed over to
+ * the key that took its place. A row counts only while the review at its place holds its key, so a row left at a place
+ * whose review holds another key, as when a core failed between a move and its write, is dropped as the place is next
+ * recorded.
  */
 export class AssetKeys {
   readonly #platform: Platform;
@@ -72,12 +75,13 @@ export class AssetKeys {
 
   /**
    * Records a move of a review folder to `to`, which the caller made with `moveReview` and holds the reviews lock of:
-   * the kept key's row follows the review from where it was. A row that another core changed meanwhile, or that names
-   * another folder holding the key or one that can't be checked, stays for the model's next record to settle. It never
-   * rejects; a write that fails is reported.
+   * the kept key's row follows the review from where it was, and a key whose review the move replaced is handed over
+   * to the kept key. A row that another core changed meanwhile, or that names another folder holding the key or one
+   * that can't be checked, stays for the model's next record to settle. It never rejects; a write that fails is
+   * reported.
    */
   async moved(to: ReviewLocation, keys: MovedKeys): Promise<void> {
-    const { key } = keys;
+    const { key, replaced } = keys;
     const database = this.#writable();
     if (key === undefined || database === null) return;
     const here = spotOf(to);
@@ -92,7 +96,7 @@ export class AssetKeys {
       const claim = await this.#claim(key, seen, to);
       if (claim === "copy" || claim === "unknown") return;
     }
-    this.#move(key, seen, here);
+    this.#move(key, seen, here, replaced);
   }
 
   async #check(location: ReviewLocation, review: ReviewFile, assign: boolean): Promise<ReviewChange<Outcome>> {
@@ -170,11 +174,12 @@ export class AssetKeys {
   }
 
   /**
-   * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`. False when
-   * another core moved or added it meanwhile. A write that fails is reported and counts as done, so it never holds up
-   * a review.
+   * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`, hands
+   * `replaced`, the key of a review a move replaced at `to`, over to it unless that key's row names another place, and
+   * drops the other rows at `to`, since the review there holds this key now. False when another core moved or added
+   * the key's row meanwhile. A write that fails is reported and counts as done, so it never holds up a review.
    */
-  #move(key: string, from: Spot | undefined, to: Spot): boolean {
+  #move(key: string, from: Spot | undefined, to: Spot, replaced?: string): boolean {
     const database = this.#writable();
     if (database === null) return true;
     try {
@@ -192,6 +197,11 @@ export class AssetKeys {
         } else {
           db.run("UPDATE asset SET path = ?, root = ?, seen_at = ? WHERE id = ?", [to.path, to.root, seenAtTime, key]);
         }
+        if (replaced !== undefined) {
+          const place = seenAt(db, replaced);
+          if (place === undefined || sameSpot(place, to)) handOverKey(db, replaced, key);
+        }
+        db.run("DELETE FROM asset WHERE path = ? AND root IS ? AND id != ?", [to.path, to.root, key]);
         return true;
       });
     } catch (error) {
@@ -209,6 +219,17 @@ export class AssetKeys {
     const database = this.#database();
     return database !== null && database.readOnly === null ? database : null;
   }
+}
+
+/**
+ * Hands a key over to the key that took its model's place, in the caller's transaction, as when a review replaced an
+ * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another.
+ * Only a move that removed the key's review hands it over; a row merely left behind is dropped, as two models never
+ * become one without that evidence.
+ */
+export function handOverKey(db: Database, key: string, to: string): void {
+  if (key === to) return;
+  db.run("DELETE FROM asset WHERE id = ?", [key]);
 }
 
 function spotOf(location: ReviewLocation): Spot {
