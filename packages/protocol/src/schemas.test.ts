@@ -500,6 +500,7 @@ describe("windowTabsSchema", () => {
       active: null,
       chat,
       drafts: { [chat]: "Make it wider" },
+      answers: { [chat]: { r1: { side: "Left" } } },
       renaming: { chatId: chat, name: "Wider" },
     };
     expect(windowTabsSchema.parse(tabs)).toEqual(tabs);
@@ -517,6 +518,25 @@ describe("windowTabsSchema", () => {
       Array.from({ length: MAX_CHAT_DRAFTS + 1 }, (_, index) => [`chat_${String(index).padStart(26, "0")}`, "Hi"]),
     );
     expect(windowTabsSchema.parse({ tabs: [], active: null, drafts: many }).drafts).toBeUndefined();
+  });
+
+  it("drops answers that do not parse but keeps the tabs and the drafts", () => {
+    const drafts = { [chat]: "Hi" };
+    for (const answers of [{ "not-a-chat": { r1: { q: "A" } } }, { [chat]: { r1: { q: 4 } } }, { [chat]: "A" }]) {
+      expect(windowTabsSchema.parse({ tabs: [], active: null, drafts, answers })).toEqual({
+        tabs: [],
+        active: null,
+        drafts,
+      });
+    }
+  });
+
+  it("leaves the answers and the chat text an earlier build kept with a tab's view out of the view", () => {
+    const view = { camera, clip: null, frame: 0, range: null, display: { mode: "lit", skeleton: false } };
+    const parsed = viewStateSchema.parse({ ...view, chat: "Hi", answers: { r1: { q: "A" } }, unseen: true });
+    expect(parsed).not.toHaveProperty("chat");
+    expect(parsed).not.toHaveProperty("answers");
+    expect(parsed.unseen).toBe(true);
   });
 });
 
