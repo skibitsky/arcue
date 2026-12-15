@@ -24,10 +24,12 @@ let sqlite: Sqlite | null = null;
 /**
  * Opens Arcue's database file, creating its folder and the file when they are missing: in WAL mode, so reads never wait,
  * syncing to disk at checkpoints rather than at every commit, so a commit takes microseconds and only a power loss can
- * undo the last ones, with a busy timeout, so a write waits a few seconds for another process's write, with foreign keys
- * on, and with a cache of prepared statements. A file SQLite can't read as a database, as when it is no database or its header or
- * schema is damaged, is moved aside with its `-wal` and `-shm` files to a name that says so, which `log` hears, and a
- * new database starts. Throws when the file can't be opened at all, as when the folder can't be written.
+ * undo the last ones, with a busy timeout, so a write waits a few seconds for another process's write, with foreign
+ * keys on, and with a cache of prepared statements. A file SQLite can't read as a database, as when it is no database
+ * or its header or pages are damaged, is moved aside with its `-wal` and `-shm` files to a name that says so, which
+ * `log` hears, and a new database starts. Throws when the file can't be opened at all, as when the folder can't be
+ * written, and for a migrated database whose schema this SQLite can't parse, which a newer Arcue on a newer SQLite may
+ * have written, so that file stays as it is.
  */
 export function openNodeDatabase(file: string, log: (message: string) => void): Database {
   mkdirSync(dirname(file), { recursive: true });
@@ -65,9 +67,24 @@ function readProblem(file: string): string | null {
     db.prepare("SELECT count(*) AS tables FROM sqlite_master").get();
     return null;
   } catch (error) {
-    return unreadable(error) ? messageOf(error) : null;
+    if (!unreadable(error)) return null;
+    if (messageOf(error).startsWith("malformed database schema") && migrated(db)) {
+      throw new Error(
+        `Arcue's database ${file} has a schema this build can't read, as a newer Arcue may have left it, so it stays as it is: ${messageOf(error)}`,
+      );
+    }
+    return messageOf(error);
   } finally {
     db.close();
+  }
+}
+
+/** Whether the file's header says Arcue migrated it, which SQLite reads without parsing the schema. */
+function migrated(db: DatabaseSync): boolean {
+  try {
+    return Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) > 0;
+  } catch {
+    return false;
   }
 }
 

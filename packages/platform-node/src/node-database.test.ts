@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Database, ImportWorker } from "@arcue/core";
 import { ArcueCore } from "@arcue/core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -131,6 +132,25 @@ describe("openNodeDatabase", () => {
     expect(logged[0]).toMatch(
       new RegExp(`could not be read \\(.+\\), so it was moved to ${main} and a new one started\\.$`),
     );
+  });
+
+  it("keeps a migrated file whose schema this SQLite can't parse, as a newer Arcue may write, and throws", () => {
+    const db = connect();
+    db.exec("CREATE TABLE later (id TEXT) STRICT; PRAGMA user_version = 3; PRAGMA writable_schema = ON");
+    db.run("UPDATE sqlite_master SET sql = 'CREATE TABLE later (id TEXT) LATERSYNTAX' WHERE name = 'later'");
+    db.close();
+    open.splice(0);
+    const before = readFileSync(file);
+
+    expect(() => connect()).toThrow(/has a schema this build can't read, as a newer Arcue may have left it/);
+    expect(readdirSync(folder).filter((name) => name.includes("-unreadable-"))).toEqual([]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+
+    const unmigrated = new DatabaseSync(file);
+    unmigrated.exec("PRAGMA user_version = 0");
+    unmigrated.close();
+    connect().exec("CREATE TABLE fresh (id TEXT)");
+    expect(readdirSync(folder).filter((name) => /-unreadable-.*\.db$/.test(name))).toHaveLength(1);
   });
 
   it("gives a second unreadable file a name of its own", () => {
