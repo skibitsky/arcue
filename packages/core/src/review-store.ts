@@ -90,6 +90,11 @@ export function reviewFilePath(location: ReviewLocation): string {
   return joinPath(location.folder, "review.json");
 }
 
+/** The folder of a round's `round.json`, `prompt.md` and screenshots in a review folder. */
+export function roundFolder(reviewFolder: string, round: number): string {
+  return joinPath(reviewFolder, "rounds", `round-${round}`);
+}
+
 export async function checkReviewPath(platform: Platform, location: ReviewLocation, path: string): Promise<void> {
   const root = location.workspaceRoot ?? platform.appDataDir;
   if (pathInside(location.folder, path) === null || !(await insideWithoutLinks(platform, root, path))) {

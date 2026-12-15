@@ -62,3 +62,28 @@ describe("ChatSession earlier pages", () => {
     expect(hasEarlier(session.state.get())).toBe(true);
   });
 });
+
+describe("ChatSession reading", () => {
+  it("reads a chat whose first read failed again once the window reconnects, and no chat that never showed", async () => {
+    let reads = 0;
+    let fail = true;
+    const client = {
+      query: () => {
+        reads++;
+        return fail
+          ? Promise.reject(new ArcueError("disconnected", "The connection closed before a response arrived."))
+          : Promise.resolve(chat({ version: 1 }));
+      },
+    } as unknown as CoreClient;
+    const unseen = new ChatSession("other", client);
+    const session = new ChatSession("asset", client);
+    await session.load();
+    expect(session.state.get().chat).toBeNull();
+
+    fail = false;
+    await Promise.all([unseen.reload(), session.reload()]);
+    expect(session.state.get().chat?.version).toBe(1);
+    expect(unseen.state.get().chat).toBeNull();
+    expect(reads).toBe(2);
+  });
+});

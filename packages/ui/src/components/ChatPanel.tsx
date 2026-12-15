@@ -855,7 +855,7 @@ const Composer = memo(function Composer({
   const canSend = !copy && !blocked && !loading && frozen === null && ready && !sending && !empty;
 
   const send = async (when: "now" | "queue") => {
-    if (!canSend || chat.busy()) return;
+    if (!canSend || chat.busy() || !(await session.saveOpenEdit())) return;
     const sent = session.state.get().chatDraft;
     if (sent.trim() === "" && drafts.length === 0) return;
     fieldRef.current?.focus();

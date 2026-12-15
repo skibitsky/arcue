@@ -171,6 +171,9 @@ export class CodexProvider implements AgentProvider {
   #signingInOver: string | null = null;
   #loginId: string | null = null;
   #requiresAuth = true;
+  /** Account reads sent, and the latest whose answer counts: an earlier read Codex answers after it tells nothing new. */
+  #accountReads = 0;
+  #accountAnswered = 0;
   #limits: RateLimitSnapshot | null = null;
   #ownSignIn = false;
 
@@ -629,13 +632,15 @@ export class CodexProvider implements AgentProvider {
    * are read again for it. `refreshToken` makes Codex check the sign-in with OpenAI, as after a refused request.
    */
   async #readAccount(session: Session, refreshToken = false): Promise<void> {
+    const read = ++this.#accountReads;
     let result: ReturnType<typeof accountReadResult.parse>;
     try {
       result = accountReadResult.parse(await session.rpc.request("account/read", { refreshToken }));
     } catch (error) {
       throw new AgentProblemError(requestProblem(error));
     }
-    if (this.#session !== session) return;
+    if (this.#session !== session || read < this.#accountAnswered) return;
+    this.#accountAnswered = read;
     const before = this.#status.account;
     this.#requiresAuth = result.requiresOpenaiAuth !== false;
     const { account } = result;
@@ -930,11 +935,18 @@ function olderThan(version: string, minimum: string): boolean {
   return false;
 }
 
-/** A folder path in one form for comparing: forward slashes, no trailing slash, lower case on Windows. */
+/** A folder path in one form for comparing: forward slashes, no `.` or `..` or trailing slash, lower case on Windows. */
 function comparable(path: string): string {
   const windows = /^[a-z]:[\\/]/i.test(path) || path.includes("\\");
-  const slashed = path.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
-  return windows ? slashed.toLowerCase() : slashed;
+  const slashed = path.replaceAll("\\", "/");
+  const root = /^(?:[a-z]:)?\/?/i.exec(slashed)?.[0] ?? "";
+  const segments: string[] = [];
+  for (const segment of slashed.slice(root.length).split("/")) {
+    if (segment === "..") segments.pop();
+    else if (segment !== "" && segment !== ".") segments.push(segment);
+  }
+  const normalized = `${root}${segments.join("/")}`.replace(/\/$/, "") || "/";
+  return windows ? normalized.toLowerCase() : normalized;
 }
 
 /** "0.177.4" from a user agent such as "arcue/0.177.4 (Ubuntu 24.4.0; x86_64) linux (arcue; 0.2.0)". */
