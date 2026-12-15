@@ -436,9 +436,12 @@ export class WorkspaceStore {
     }
   }
 
-  /** Whether the chat is one the window named that has nothing yet, so the core has none. */
+  /** Whether the chat has nothing yet, so the core has none: one the window named, or one it read empty. */
   #isNew(chatId: string): boolean {
-    return this.chats.summary(chatId) === null && (this.#chats.get(chatId)?.isEmpty() ?? true);
+    if (this.chats.summary(chatId) !== null) return false;
+    const session = this.#chats.get(chatId);
+    if (!session) return true;
+    return session.isEmpty() && (this.#named.has(chatId) || session.state.get().chat !== null);
   }
 
   #name(): string {
@@ -540,7 +543,10 @@ export class WorkspaceStore {
     if (connection === "connected" && previous !== "connected") void this.resync();
   }
 
-  /** Reads everything again after the connection to the core comes back, since events may have been missed. */
+  /**
+   * Reads everything again after the connection to the core comes back, since events may have been missed. Other chats
+   * the window keeps read themselves again when they show.
+   */
   async resync(): Promise<void> {
     await this.loadSettings();
     await this.agents.load();
@@ -549,7 +555,10 @@ export class WorkspaceStore {
         if (!(await session.refresh())) this.#removeAsset(session.assetId);
       }),
     );
-    await Promise.all([...[...this.#chats.values()].map((chat) => chat.reload()), this.chats.reload()]);
+    const shown = this.state.get().chat.id;
+    const current = this.#chats.get(shown);
+    const unsent = this.#named.has(shown) && (current?.isEmpty() ?? true);
+    await Promise.all([unsent ? undefined : current?.reload(), this.chats.reload()]);
   }
 
   /** An asset took over an earlier review. A relink nobody asked for gets a toast that names the earlier file. */

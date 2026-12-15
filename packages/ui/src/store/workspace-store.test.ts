@@ -991,21 +991,33 @@ describe("the window's chat", () => {
     expect(store.currentChat().isEmpty()).toBe(true);
   });
 
-  it("reads its chats and the list again after the connection comes back", async () => {
-    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+  it("reads the chat it shows and the list again after the connection comes back, and other chats as they show", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
     await flush();
     store.openChat(chatSeed(1).id);
+    store.openChat(chatSeed(2).id);
     await flush();
-    const reads = () =>
-      calls(client, "chat.get").filter((input) => JSON.stringify(input) === JSON.stringify({ chatId: chatSeed(1).id }))
+    const reads = (n: number) =>
+      calls(client, "chat.get").filter((input) => JSON.stringify(input) === JSON.stringify({ chatId: chatSeed(n).id }))
         .length;
-    const before = reads();
+    const before = [reads(1), reads(2)];
     const lists = calls(client, "chat.list").length;
     client.setConnectionState("reconnecting");
     client.setConnectionState("connected");
     await flush();
-    expect(reads()).toBe(before + 1);
+    expect([reads(1), reads(2)]).toEqual([before[0], (before[1] ?? 0) + 1]);
     expect(calls(client, "chat.list").length).toBe(lists + 1);
+    store.openChat(chatSeed(1).id);
+    expect(reads(1)).toBe((before[0] ?? 0) + 1);
+  });
+
+  it("starts a new chat at once from a chat it is still reading", async () => {
+    const { store } = setup({ agents: [CODEX], chats: Array.from({ length: 35 }, (_, index) => chatSeed(index + 1)) });
+    await flush();
+    store.openChat(chatSeed(35).id);
+    expect(store.chats.summary(chatSeed(35).id)).toBeNull();
+    store.newChat();
+    expect(store.state.get().chat.id).not.toBe(chatSeed(35).id);
   });
 });
 
