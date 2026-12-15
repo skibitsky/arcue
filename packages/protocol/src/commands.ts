@@ -301,7 +301,8 @@ export const commands = {
     output: z.void(),
   }),
   "chat.clear": command({
-    description: "Start a new conversation for the asset. The earlier one stays with the agent.",
+    description:
+      "Start a new conversation for the asset. The earlier one stays with the agent. A message whose comments were already saved as sent stays, waiting to be sent again. Refused while a turn runs, and for a chat a newer Arcue or another Arcue saved.",
     runsIn: "core",
     internal: true,
     input: z.object(assetRef),
