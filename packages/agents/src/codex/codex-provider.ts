@@ -16,6 +16,7 @@ import {
   AgentStartError,
   type AgentThread,
   type StartAgentProcess,
+  type ThreadAccess,
   type ThreadOptions,
   type ToolServer,
 } from "../provider";
@@ -35,7 +36,7 @@ import {
   toolsStatus,
 } from "./codex-messages";
 import { problem, requestProblem } from "./codex-problems";
-import { CodexThread, type ThreadHost } from "./codex-thread";
+import { CodexThread, type ThreadHost, type ThreadSandbox } from "./codex-thread";
 
 export interface CodexProviderOptions {
   /** Starts `codex app-server`. */
@@ -341,7 +342,14 @@ export class CodexProvider implements AgentProvider {
     if (this.#session !== session) throw new AgentProblemError(problem("stopped"));
     const applied = opened.sandbox?.type === "readOnly" ? "read-only" : access;
     const titles = options.tools?.titles ? { [options.tools.name]: options.tools.titles } : {};
-    const thread = new CodexThread(opened.thread.id, this.#threadHost(session), applied, options.cwd, titles);
+    const thread = new CodexThread(
+      opened.thread.id,
+      this.#threadHost(session),
+      applied,
+      options.cwd,
+      titles,
+      sandboxOf(access, opened.sandbox ?? null),
+    );
     session.threads.set(thread.id, thread);
     return thread;
   }
@@ -425,8 +433,8 @@ export class CodexProvider implements AgentProvider {
     }
   }
 
-  #mayWrite(cwd: string): boolean {
-    const folder = comparable(cwd);
+  #mayWrite(path: string): boolean {
+    const folder = comparable(path);
     return !(this.#options.readOnlyFolders ?? []).some((risky) => {
       const other = comparable(risky);
       return other === folder || other.startsWith(`${folder}/`);
@@ -462,6 +470,7 @@ export class CodexProvider implements AgentProvider {
       forget: (threadId) => {
         session.threads.delete(threadId);
       },
+      mayWrite: (folder) => this.#mayWrite(folder),
       log: (message) => this.#log(message),
     };
   }
@@ -878,6 +887,16 @@ class StateRaceError extends Error {
     super("Codex could not open its state.");
     this.cause = cause;
   }
+}
+
+/**
+ * What a thread's turns build their sandbox on: the policy Codex applied when Arcue asked to change files, or none when
+ * Arcue asked to only read. Codex keeps a thread it applied less or more to as it is.
+ */
+function sandboxOf(asked: ThreadAccess, applied: Readonly<Record<string, unknown>> | null): ThreadSandbox {
+  if (asked === "read-only") return { kind: "read" };
+  if (applied === null) return { kind: "write", policy: {} };
+  return applied.type === "workspaceWrite" ? { kind: "write", policy: applied } : { kind: "fixed" };
 }
 
 /** The stderr of a program that is ending, once its channel reports it, or null after a short wait. */

@@ -735,6 +735,120 @@ describe("CodexProvider", () => {
     expect(logs).toEqual([]);
   });
 
+  it("starts each turn in its folder, changing files there and in the chat's other folders besides Codex's own", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().writableRoots = ["/cache"];
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    const writable = ["/work/game", "/work/props", "/home/artist", "/home/artist/game"];
+    await thread.start({ ...input("one"), folders: { cwd: "/work/props", access: "workspace-write", writable } });
+    await untilEnded(events);
+    expect(thread.access).toBe("workspace-write");
+    const policy = {
+      type: "workspaceWrite",
+      writableRoots: ["/cache", "/work/game", "/work/props", "/home/artist/game"],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    };
+    expect(fake().calls("turn/start")[0]?.params).toMatchObject({ cwd: "/work/props", sandboxPolicy: policy });
+    await thread.start(input("two"));
+    await untilEnded(events);
+    expect(fake().calls("turn/start")[1]?.params).not.toHaveProperty("cwd");
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/work/props", sandbox: policy },
+      { cwd: "/work/props", sandbox: policy },
+    ]);
+  });
+
+  it("keeps a turn in the person's settings folders to reading, and lets the next turn elsewhere write again", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({
+      ...input("one"),
+      folders: { cwd: "/home/artist", access: "workspace-write", writable: ["/work/game"] },
+    });
+    await untilEnded(events);
+    expect(thread.access).toBe("read-only");
+    await thread.start({ ...input("two"), folders: { cwd: "/work/game", access: "read-only", writable: [] } });
+    await untilEnded(events);
+    expect(thread.access).toBe("read-only");
+    await thread.start({ ...input("three"), folders: { cwd: "/work/game", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    expect(thread.access).toBe("workspace-write");
+    expect(fake().turns.map(({ cwd, sandbox }) => [cwd, sandbox?.type])).toEqual([
+      ["/home/artist", "readOnly"],
+      ["/work/game", "readOnly"],
+      ["/work/game", "workspaceWrite"],
+    ]);
+  });
+
+  it("lets a turn write in a thread Arcue opened to read, with the policy Codex starts from", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    const thread = await provider.openThread({ ...threadOptions(), cwd: "/home/artist" });
+    expect(thread.access).toBe("read-only");
+    const events = record(thread);
+    await thread.start({
+      ...input("one"),
+      folders: { cwd: "/work/game", access: "workspace-write", writable: ["/work/game"] },
+    });
+    await untilEnded(events);
+    expect(thread.access).toBe("workspace-write");
+    expect(fake().turns[0]?.sandbox).toEqual({
+      type: "workspaceWrite",
+      writableRoots: ["/work/game"],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    });
+  });
+
+  it("leaves the sandbox of a thread Codex keeps to reading as it is, and moves only its folder", async () => {
+    const { provider, fake } = setup();
+    fake().handle("thread/start", () => ({ thread: { id: "t", turns: [] }, sandbox: { type: "readOnly" } }));
+    fake().handle("turn/start", () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }));
+    const thread = await provider.openThread(threadOptions());
+    await thread.start({ ...input("one"), folders: { cwd: "/work/props", access: "workspace-write", writable: [] } });
+    expect(thread.access).toBe("read-only");
+    const params = fake().calls("turn/start")[0]?.params;
+    expect(params).toMatchObject({ cwd: "/work/props" });
+    expect(params).not.toHaveProperty("sandboxPolicy");
+  });
+
+  it("starts the turn without its sandbox when Codex's settings refuse it, and logs why", async () => {
+    const { provider, fake, logs } = setup();
+    fake().refuseTurn = (params) =>
+      params.sandboxPolicy
+        ? new FakeRpcError(-32600, "sandboxPolicy.writableRoots exceeds the selected workspace roots")
+        : null;
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({
+      ...input("one"),
+      folders: { cwd: "/work/props", access: "workspace-write", writable: ["/work/props"] },
+    });
+    await untilEnded(events);
+    const [refused, started] = fake().calls("turn/start");
+    expect(refused?.params).toHaveProperty("sandboxPolicy");
+    expect(started?.params).toMatchObject({ cwd: "/work/props" });
+    expect(started?.params).not.toHaveProperty("sandboxPolicy");
+    expect(logs.filter((line) => line.startsWith("Codex refused the turn's folders"))).toHaveLength(1);
+    expect(thread.access).toBe("workspace-write");
+  });
+
+  it("steers a running turn without moving its folder", async () => {
+    const { provider, fake } = setup();
+    fake().onTurn = () => undefined;
+    const thread = await provider.openThread(threadOptions());
+    await thread.start(input("go"));
+    await settle();
+    await thread.steer({ ...input("more"), folders: { cwd: "/work/props", access: "workspace-write", writable: [] } });
+    const params = fake().calls("turn/steer")[0]?.params;
+    expect(params).not.toHaveProperty("cwd");
+    expect(params).not.toHaveProperty("sandboxPolicy");
+  });
+
   it("reports the access Codex applied when it is less than asked", async () => {
     const { provider, fake } = setup();
     fake().handle("thread/start", () => ({ thread: { id: "t", turns: [] }, sandbox: { type: "readOnly" } }));
@@ -974,6 +1088,31 @@ describe("CodexProvider", () => {
     ]);
     const history = await thread.history(20);
     expect(history.map((entry) => entry.item)).toContainEqual(shown[1]);
+  });
+
+  it("tells the chat once Codex summarized the conversation, also when the turn ended before it said so", async () => {
+    const { provider, fake } = setup();
+    let finish = true;
+    fake().onTurn = (turn) => {
+      turn.item({ type: "contextCompaction", id: "k1" }, "started");
+      if (finish) turn.item({ type: "contextCompaction", id: "k1" }, "completed");
+      turn.complete();
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start(input("go"));
+    await untilEnded(events);
+    expect(events.filter((event) => event.type === "compacted")).toHaveLength(1);
+    events.length = 0;
+    finish = false;
+    await thread.start(input("again"));
+    await untilEnded(events);
+    expect(events.filter((event) => event.type === "compacted")).toHaveLength(1);
+    events.length = 0;
+    fake().onTurn = (turn) => turn.complete();
+    await thread.start(input("plain"));
+    await untilEnded(events);
+    expect(events.filter((event) => event.type === "compacted")).toEqual([]);
   });
 
   it("says the summary stopped when the turn ends before Codex finished it", async () => {

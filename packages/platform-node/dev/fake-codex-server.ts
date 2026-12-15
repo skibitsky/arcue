@@ -9,7 +9,8 @@ import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing"
  * uses 92% of the 5-hour limit, "offline" retries and then fails to connect, "too long" fails on the conversation's
  * length, "compact" summarizes the earlier conversation for 2 seconds first, "expire" ends the sign-in, "fast" streams a long reply in thousands of small parts, "numbered" a list of 12, "table" a table, "long" streams a long reply of paragraphs,
  * lists and code at a quick reading pace, "work" says something, then uses Arcue's tools, Blender and a script, "hang"
- * does that with a screenshot that never ends, "refuse" fails to start the turn ("refuse once" only the first time), and "crash" ends the program.
+ * does that with a screenshot that never ends, "refuse" fails to start the turn ("refuse once" only the first time), "folders" says
+ * the folder and sandbox the turn got, and "crash" ends the program.
  * FAKE_CODEX_SIGNED_OUT=1 starts signed out, FAKE_CODEX_USED sets the 5-hour limit's percentage,
  * FAKE_CODEX_LOGIN_MS how long a sign-in takes, FAKE_CODEX_START_MS how long it takes to start, and FAKE_CODEX_VERSION
  * the version it reports. With CODEX_HOME set, as
@@ -297,7 +298,16 @@ fake.onTurn = async (turn) => {
   turn.item({ ...edit, status: "inProgress" }, "started");
   await wait(300);
   turn.item({ ...edit, status: "completed" });
-  if (said(turn, "fast")) {
+  if (said(turn, "folders")) {
+    const got = fake.turns.find((entry) => entry.turnId === turn.turnId);
+    const roots = got?.sandbox?.writableRoots;
+    const text = [
+      `Folder: ${got?.cwd ?? "unknown"}`,
+      `Sandbox: ${String(got?.sandbox?.type ?? "unknown")}`,
+      `Writable: ${Array.isArray(roots) && roots.length > 0 ? roots.join(", ") : "nothing else"}`,
+    ].join("\n\n");
+    await stream(turn, `${turn.turnId}-reply`, text, 4, 10);
+  } else if (said(turn, "fast")) {
     const long = Array.from(
       { length: 400 },
       (_, index) => `Line ${index + 1}: the quick brown fox jumps over the lazy dog.`,

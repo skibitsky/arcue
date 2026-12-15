@@ -27,4 +27,5 @@ export {
   type ThreadEvent,
   type ThreadOptions,
   type ToolServer,
+  type TurnFolders,
 } from "./provider";

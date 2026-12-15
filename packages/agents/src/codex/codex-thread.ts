@@ -7,6 +7,7 @@ import {
   type HistoryEntry,
   type ThreadAccess,
   type ThreadEvent,
+  type TurnFolders,
 } from "../provider";
 import {
   changedPaths,
@@ -53,8 +54,19 @@ export interface ThreadHost {
   /** Codex refused a request in a way that shows it is older or newer than Arcue knows, so it needs an update. */
   outdated(reason: AgentProblem): void;
   forget(threadId: string): void;
+  /** Whether Codex may change files in the folder, which it never may in the person's settings folders. */
+  mayWrite(folder: string): boolean;
   log(message: string): void;
 }
+
+/** The sandbox Codex opened a thread with, which each turn's folders build on. */
+export type ThreadSandbox =
+  /** Codex's own policy for changing files, as its settings make it, which a turn extends by its folders. */
+  | { kind: "write"; policy: Readonly<Record<string, unknown>> }
+  /** Arcue asked Codex to only read, so a turn that may write gets the policy Codex starts from. */
+  | { kind: "read" }
+  /** Codex keeps the thread as it opened it, whatever Arcue asks, as when its settings allow only reading. */
+  | { kind: "fixed" };
 
 type Answer = (result: unknown) => void;
 
@@ -86,7 +98,8 @@ function itemKey(turnId: string | null | undefined, itemId: string): string {
 
 export class CodexThread implements AgentThread {
   readonly id: string;
-  readonly access: ThreadAccess;
+  #access: ThreadAccess;
+  readonly #sandbox: ThreadSandbox;
   readonly #host: ThreadHost;
   readonly #listeners = new Set<(event: ThreadEvent) => void>();
   readonly #pending = new Map<string, PendingRequest>();
@@ -117,14 +130,26 @@ export class CodexThread implements AgentThread {
   #echoesTags = false;
   #cancelInterruptTimer: (() => void) | null = null;
 
-  readonly #cwd: string | null;
+  #cwd: string | null;
 
-  constructor(id: string, host: ThreadHost, access: ThreadAccess, cwd: string | null = null, tools: ToolTitles = {}) {
+  constructor(
+    id: string,
+    host: ThreadHost,
+    access: ThreadAccess,
+    cwd: string | null = null,
+    tools: ToolTitles = {},
+    sandbox: ThreadSandbox = { kind: "fixed" },
+  ) {
     this.id = id;
     this.#host = host;
-    this.access = access;
+    this.#access = access;
     this.#cwd = cwd;
     this.#tools = tools;
+    this.#sandbox = sandbox;
+  }
+
+  get access(): ThreadAccess {
+    return this.#access;
   }
 
   get running(): boolean {
@@ -197,19 +222,31 @@ export class CodexThread implements AgentThread {
     this.#stopWanted = false;
     this.#late = null;
     let turnId: string;
+    const folders = input.folders === undefined ? null : this.#turnFolders(input.folders);
     try {
-      const result = await this.#host.rpc.request(
-        "turn/start",
-        {
-          threadId: this.id,
-          input: userInput(input),
-          ...(input.tag ? { clientUserMessageId: input.tag } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          ...(input.model === undefined ? {} : { model: input.model }),
-          ...(input.effort === undefined ? {} : { effort: input.effort }),
-        },
-        { timeoutMs: START_TIMEOUT_MS },
-      );
+      const params = {
+        threadId: this.id,
+        input: userInput(input),
+        ...(input.tag ? { clientUserMessageId: input.tag } : {}),
+        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+        ...(input.model === undefined ? {} : { model: input.model }),
+        ...(input.effort === undefined ? {} : { effort: input.effort }),
+        ...(folders === null ? {} : { cwd: folders.cwd }),
+      };
+      let result: unknown;
+      try {
+        const sandbox = folders?.sandboxPolicy;
+        result = await this.#host.rpc.request(
+          "turn/start",
+          sandbox === undefined ? params : { ...params, sandboxPolicy: sandbox },
+          { timeoutMs: START_TIMEOUT_MS },
+        );
+      } catch (error) {
+        if (folders?.sandboxPolicy === undefined || !refusedSandbox(error)) throw error;
+        this.#host.log(`Codex refused the turn's folders, so it keeps the ones it had: ${String(error)}`);
+        folders.access = this.#access;
+        result = await this.#host.rpc.request("turn/start", params, { timeoutMs: START_TIMEOUT_MS });
+      }
       turnId = turnResult.parse(result).turn.id;
     } catch (error) {
       const current = this.#starting === attempt;
@@ -227,7 +264,42 @@ export class CodexThread implements AgentThread {
       throw new AgentProblemError(reason);
     }
     if (this.#lostWhileStarting) throw new AgentProblemError(this.#lostWhileStarting);
+    if (folders !== null) {
+      this.#cwd = folders.cwd;
+      this.#access = folders.access;
+    }
     if (this.#starting === attempt) this.#began(turnId);
+  }
+
+  /**
+   * The folder and sandbox a turn asks Codex for: to change files in the folder and the writable ones, besides what
+   * Codex's own policy lets it change, or only to read where the turn may not change files. A thread Codex keeps to
+   * reading takes only the folder.
+   */
+  #turnFolders(folders: TurnFolders): { cwd: string; sandboxPolicy?: Record<string, unknown>; access: ThreadAccess } {
+    const { cwd } = folders;
+    const sandbox = this.#sandbox;
+    if (sandbox.kind === "fixed") return { cwd, access: this.#access };
+    const base = sandbox.kind === "write" ? sandbox.policy : {};
+    const networkAccess = base.networkAccess === true;
+    if (folders.access !== "workspace-write" || !this.#host.mayWrite(cwd)) {
+      return { cwd, sandboxPolicy: { type: "readOnly", networkAccess }, access: "read-only" };
+    }
+    const kept = Array.isArray(base.writableRoots)
+      ? base.writableRoots.filter((root): root is string => typeof root === "string")
+      : [];
+    const writableRoots = [...new Set([...kept, ...folders.writable.filter((root) => this.#host.mayWrite(root))])];
+    return {
+      cwd,
+      sandboxPolicy: {
+        type: "workspaceWrite",
+        writableRoots,
+        networkAccess,
+        excludeTmpdirEnvVar: base.excludeTmpdirEnvVar === true,
+        excludeSlashTmp: base.excludeSlashTmp === true,
+      },
+      access: "workspace-write",
+    };
   }
 
   async steer(input: AgentInput): Promise<boolean> {
@@ -382,6 +454,7 @@ export class CodexThread implements AgentThread {
           if (done) this.#compacting.delete(id);
           else this.#compacting.add(id);
           this.#emit({ type: "item", item: compaction(id, done ? "done" : "running") });
+          if (done) this.#emit({ type: "compacted" });
           return;
         }
         if (raw.type === "fileChange") this.#changes.set(raw.id, changedPaths(raw));
@@ -596,6 +669,7 @@ export class CodexThread implements AgentThread {
     for (const id of this.#compacting) {
       this.#emit({ type: "item", item: compaction(id, outcome === "completed" ? "done" : "stopped") });
     }
+    if (this.#compacting.size > 0) this.#emit({ type: "compacted" });
     this.#compacting.clear();
     const unsent = this.#echoesTags ? [...this.#steers.values()] : [];
     for (const input of unsent) this.#givenBack.add(input);
@@ -630,6 +704,11 @@ export class CodexThread implements AgentThread {
       }
     }
   }
+}
+
+/** Whether Codex refused a turn for the sandbox it asked for, as its managed settings can. */
+function refusedSandbox(error: unknown): boolean {
+  return error instanceof RpcError && /sandbox|writableRoots/i.test(error.message);
 }
 
 /** The turn id of a notification Arcue couldn't otherwise read, so a turn it can't read still ends. */

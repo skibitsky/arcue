@@ -67,6 +67,19 @@ export interface AgentInput {
   model?: string;
   /** How hard the model thinks in this turn and the ones after it, by an id from its `efforts`; as before when left out. */
   effort?: string;
+  /** Where the agent works from this turn on; where it worked before when left out. `steer` ignores it. */
+  folders?: TurnFolders;
+}
+
+/** The folder a turn works in, and the folders it may change. */
+export interface TurnFolders {
+  cwd: string;
+  /**
+   * "workspace-write" lets the agent change files in `cwd` and `writable`, besides what its own settings let it
+   * change, unless the folder is one the agent only reads in; "read-only" changes nothing.
+   */
+  access: ThreadAccess;
+  writable: readonly string[];
 }
 
 /**
@@ -83,6 +96,8 @@ export type ThreadEvent =
   | { type: "turn-started"; turn: string; late?: string }
   /** The agent retries something, such as reconnecting to its service; null once it goes on. */
   | { type: "retrying"; message: string | null }
+  /** The agent summarized the conversation to make room, so it may no longer have what it was told before. */
+  | { type: "compacted" }
   | {
       type: "turn-ended";
       outcome: "completed" | "interrupted" | "failed";
@@ -106,7 +121,10 @@ export interface AgentThread {
   readonly turn: string | null;
   /** True once the thread takes nothing more, after `close` or when the agent's program ended. */
   readonly closed: boolean;
-  /** What the agent may change, as the agent applied it, which can be less than asked. */
+  /**
+   * What the agent may change in its folder, as the agent applied it to the latest turn, or to the thread before its
+   * first turn, which can be less than asked.
+   */
   readonly access: ThreadAccess;
   /** The conversation so far, oldest first, up to the last `turns` turns. */
   history(turns: number): Promise<HistoryEntry[]>;
