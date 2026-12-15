@@ -12,6 +12,7 @@ import type {
   VersionSettings,
   ViewLayout,
   ViewState,
+  WindowTabs,
 } from "@arcue/protocol";
 import { ArcueError, commands, isCommandName, MAX_CHAT_DRAFTS, MAX_PANES, withTransfer } from "@arcue/protocol";
 import type { TextureSlot } from "@arcue/scene";
@@ -59,6 +60,17 @@ export interface WindowChat {
   /** Whether the list of chats shows in the chat's place. */
   list: boolean;
 }
+
+/** A chat's name as the person types it, before they name the chat with it; no chat while none is renamed. */
+export interface ChatRenaming {
+  chatId: string | null;
+  name: string;
+}
+
+const NOT_RENAMING: ChatRenaming = { chatId: null, name: "" };
+
+/** The longest text the window keeps typed in a chat's box. */
+const MAX_DRAFT_CHARS = 100_000;
 
 /** Whether the person can see the window, which tells the core when a chat that shows is seen. */
 export interface WindowVisibility {
@@ -184,6 +196,8 @@ export class WorkspaceStore {
   readonly chats: ChatList;
   /** Text typed in each chat's box and not sent yet, by chat, the most recently typed last. */
   readonly drafts = new Store<Readonly<Record<string, string>>>({});
+  /** The chat being renamed, in its row in the list or in the chat's title, with the name typed so far. */
+  readonly renaming = new Store<ChatRenaming>(NOT_RENAMING);
   readonly #sessions = new Map<string, AssetSession>();
   /** The chats the window read, the one shown last at the end. */
   readonly #chats = new Map<string, ChatSession>();
@@ -315,12 +329,12 @@ export class WorkspaceStore {
   openChat(chatId: string): void {
     const { chat } = this.state.get();
     if (chat.id === chatId) {
-      if (chat.list) this.state.patch({ chat: { ...chat, list: false } });
+      if (chat.list) this.#setChat({ ...chat, list: false });
       return;
     }
     const session = this.#show(chatId);
     void session.refresh();
-    this.state.patch({ chat: { id: chatId, list: false } });
+    this.#setChat({ id: chatId, list: false });
     this.#bringForward(chatId);
   }
 
@@ -331,7 +345,7 @@ export class WorkspaceStore {
   newChat(): void {
     const { chat } = this.state.get();
     if (this.#isNew(chat.id)) {
-      if (chat.list) this.state.patch({ chat: { ...chat, list: false } });
+      if (chat.list) this.#setChat({ ...chat, list: false });
       return;
     }
     this.#startNewChat();
@@ -341,7 +355,26 @@ export class WorkspaceStore {
   showChatList(): void {
     const { chat } = this.state.get();
     void this.chats.load();
-    if (!chat.list) this.state.patch({ chat: { ...chat, list: true } });
+    if (!chat.list) this.#setChat({ ...chat, list: true });
+  }
+
+  /** Opens the field that renames a chat, in its row while the list shows, or in the title of the chat that shows. */
+  startRename(chatId: string, name: string): void {
+    this.renaming.set({ chatId, name });
+  }
+
+  /** Keeps the name typed for the chat being renamed. */
+  typeRename(name: string): void {
+    const renaming = this.renaming.get();
+    if (renaming.chatId !== null && renaming.name !== name) this.renaming.set({ ...renaming, name });
+  }
+
+  /** Closes the rename field, naming the chat with `name` unless it is null. */
+  endRename(name: string | null): void {
+    const { chatId } = this.renaming.get();
+    if (chatId === null) return;
+    this.renaming.set(NOT_RENAMING);
+    if (name !== null) void this.chats.rename(chatId, name);
   }
 
   /** The text typed in a chat's box and not sent yet. */
@@ -357,25 +390,50 @@ export class WorkspaceStore {
 
   /**
    * The chat a restored window showed and the text typed in its chats, from the window's saved session. It applies once,
-   * before the person chose a chat or typed in one.
+   * before the person chose a chat or typed in one. A chat being renamed other than the one that shows is renamed in
+   * the list.
    */
-  restoreChat(chatId: string | null | undefined, drafts: Readonly<Record<string, string>> | undefined): void {
+  restoreChat({ chat, drafts, renaming }: Pick<WindowTabs, "chat" | "drafts" | "renaming">): void {
     if (this.#chatRestored) return;
     this.#chatRestored = true;
     const current = this.state.get().chat;
-    if (Object.keys(this.drafts.get()).length > 0 || !this.#isNew(current.id)) return;
+    if (Object.keys(this.drafts.get()).length > 0 || this.renaming.get().chatId !== null || !this.#isNew(current.id)) {
+      return;
+    }
     if (drafts) this.drafts.set({ ...drafts });
-    if (chatId && chatId !== current.id) this.state.patch({ chat: { id: chatId, list: false } });
+    const id = chat ?? current.id;
+    this.#setChat({ id, list: renaming !== undefined && renaming.chatId !== id });
+    if (renaming) this.renaming.set({ ...renaming });
   }
 
   /** The window's chat and the text typed in its chats, for the window's saved session. */
-  savedChat(): { chat: string; drafts?: Record<string, string> } {
+  savedChat(): Pick<WindowTabs, "chat" | "drafts" | "renaming"> {
     const id = this.state.get().chat.id;
-    const entries = Object.entries(this.drafts.get());
+    const entries = Object.entries(this.drafts.get()).filter(([, text]) => text.length <= MAX_DRAFT_CHARS);
     const kept = entries.slice(-MAX_CHAT_DRAFTS);
     const current = this.drafts.get()[id];
-    if (current !== undefined && !kept.some(([chatId]) => chatId === id)) kept.splice(0, 1, [id, current]);
-    return kept.length === 0 ? { chat: id } : { chat: id, drafts: Object.fromEntries(kept) };
+    if (current !== undefined && current.length <= MAX_DRAFT_CHARS && !kept.some(([chatId]) => chatId === id)) {
+      kept.splice(0, 1, [id, current]);
+    }
+    const { chatId, name } = this.renaming.get();
+    return {
+      chat: id,
+      ...(kept.length === 0 ? {} : { drafts: Object.fromEntries(kept) }),
+      ...(chatId === null ? {} : { renaming: { chatId, name: name.slice(0, 200) } }),
+    };
+  }
+
+  /**
+   * Shows a chat or the list. A rename field closes as the list opens or closes, and one in the title as another
+   * chat shows.
+   */
+  #setChat(next: WindowChat): void {
+    const before = this.state.get().chat;
+    this.state.patch({ chat: next });
+    const { chatId } = this.renaming.get();
+    if (chatId !== null && (before.list !== next.list || (!next.list && chatId !== next.id))) {
+      this.renaming.set(NOT_RENAMING);
+    }
   }
 
   /** Whether the chat is one the window named that has nothing yet, so the core has none. */
@@ -389,12 +447,12 @@ export class WorkspaceStore {
     return id;
   }
 
-  #startNewChat(): void {
+  #startNewChat(list = false): void {
     const id = this.#name();
     const session = this.#show(id);
     const provider = this.agents.state.get().providers?.[0]?.provider;
     if (provider) session.showNew(provider);
-    this.state.patch({ chat: { id, list: false } });
+    this.#setChat({ id, list });
   }
 
   /** Takes the chat as the one shown last, so the window keeps what it read of it longest. */
@@ -435,11 +493,10 @@ export class WorkspaceStore {
   #chatGone(chatId: string): void {
     const text = this.draft(chatId);
     this.setDraft(chatId, "");
+    if (this.renaming.get().chatId === chatId) this.renaming.set(NOT_RENAMING);
     this.#chats.delete(chatId);
     if (this.state.get().chat.id !== chatId) return;
-    const list = this.state.get().chat.list;
-    this.#startNewChat();
-    if (list) this.state.patch({ chat: { ...this.state.get().chat, list: true } });
+    this.#startNewChat(this.state.get().chat.list);
     if (text !== "") this.setDraft(this.state.get().chat.id, text);
   }
 

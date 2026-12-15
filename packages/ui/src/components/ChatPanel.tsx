@@ -12,7 +12,7 @@ import { AgentPicker, useMinute } from "./AgentMenu";
 import { AgentSetup, DownloadButton, SigningIn } from "./AgentSetup";
 import { ChangeHistory } from "./ChangeHistory";
 import { CommentChip, Fold, Item, type ItemContext, useElapsed } from "./ChatItems";
-import { ChatList, listedName, NameField } from "./ChatList";
+import { ChatList, listedName, MAX_CHAT_NAME, NameField } from "./ChatList";
 import { foldTurns } from "./chat-turns";
 import { fitHeight, IconButton, Tip } from "./controls";
 import type { IconName } from "./Icon";
@@ -60,7 +60,6 @@ export function ChatPanel({
   const listShown = useSelect(store.state, (view) => view.chat.list);
   const chat = useMemo(() => store.chat(chatId), [store, chatId]);
   const [history, setHistory] = useState(false);
-  const [renaming, setRenaming] = useState(false);
   useEffect(() => {
     void chat.load();
   }, [chat]);
@@ -77,12 +76,12 @@ export function ChatPanel({
   const setup = status !== null && (!connected || status.state === "missing");
   const list = listShown && !setup && status !== null;
   const showsHistory = history && !list;
+  const renaming = useSelect(store.renaming, (state) => state.chatId === chatId) && !list;
   const viewKey = `${chatId}:${listShown}`;
   const [shownKey, setShownKey] = useState(viewKey);
   if (shownKey !== viewKey) {
     setShownKey(viewKey);
     setHistory(false);
-    setRenaming(false);
   }
   const limitResetsAt = useMemo(() => trailingLimitReset(state), [state]);
   const blockedState = status && !setup ? status.state : null;
@@ -152,20 +151,18 @@ export function ChatPanel({
           <>
             {!setup && status !== null ? <BackButton store={store} chatId={chatId} exists={exists} /> : null}
             {renaming && !showsHistory ? (
-              <TitleField
-                name={chatName ?? ""}
-                onDone={(text) => {
-                  setRenaming(false);
-                  if (text !== null) void store.chats.rename(chatId, text);
-                }}
-              />
+              <TitleField store={store} name={chatName ?? ""} />
             ) : (
               <ChatTitle
                 key={chatId}
                 title={title}
                 named={state === null ? undefined : (renamed ?? state.title)}
                 isNew={!showsHistory && !setup && status !== null && chatName === null}
-                onRename={!showsHistory && !setup && status !== null && exists ? () => setRenaming(true) : null}
+                onRename={
+                  !showsHistory && !setup && status !== null && exists
+                    ? () => store.startRename(chatId, (chatName ?? "").slice(0, MAX_CHAT_NAME))
+                    : null
+                }
               />
             )}
             <IconButton
@@ -316,10 +313,10 @@ function ChatTitle({
 }
 
 /** The field that renames the chat in its header. Enter or a click elsewhere names it; Escape leaves it as it was. */
-function TitleField({ name, onDone }: { name: string; onDone: (text: string | null) => void }) {
+function TitleField({ store, name }: { store: WorkspaceStore; name: string }) {
   return (
     <span className="chat-title chat-title-edit">
-      <NameField initial={name} label="Chat name" onDone={onDone} />
+      <NameField store={store} name={name} label="Chat name" />
     </span>
   );
 }

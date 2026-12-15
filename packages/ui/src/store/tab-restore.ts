@@ -61,7 +61,7 @@ export class TabRestore {
   /** A saved session to bring back: its tabs open on the next connection, and its chat and unsent text show at once. */
   restoreSession(saved: WindowTabs): void {
     this.pending(saved);
-    this.#store.restoreChat(saved.chat, saved.drafts);
+    this.#store.restoreChat(saved);
   }
 
   /** Saved tabs to open on the next connection: a restored session, or tabs a page saved. */

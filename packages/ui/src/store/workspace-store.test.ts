@@ -932,8 +932,8 @@ describe("the window's chat", () => {
 
   it("restores the chat and the unsent text a window saved, once and only before the person chose", async () => {
     const { store, client } = setup({ agents: [CODEX], chats: [chatSeed(1)] });
-    store.restoreChat(chatSeed(1).id, { [chatSeed(1).id]: "Half a thought" });
-    store.restoreChat(chatSeed(2).id, {});
+    store.restoreChat({ chat: chatSeed(1).id, drafts: { [chatSeed(1).id]: "Half a thought" } });
+    store.restoreChat({ chat: chatSeed(2).id, drafts: {} });
     expect(store.state.get().chat.id).toBe(chatSeed(1).id);
     expect(store.draft(chatSeed(1).id)).toBe("Half a thought");
     await store.currentChat().load();
@@ -941,13 +941,52 @@ describe("the window's chat", () => {
 
     const other = setup({ agents: [CODEX] });
     other.store.setDraft(other.store.state.get().chat.id, "Typed first");
-    other.store.restoreChat(chatSeed(1).id, { [chatSeed(1).id]: "Saved" });
+    other.store.restoreChat({ chat: chatSeed(1).id, drafts: { [chatSeed(1).id]: "Saved" } });
     expect(other.store.state.get().chat.id).not.toBe(chatSeed(1).id);
+  });
+
+  it("keeps a chat's name as it is typed, and brings it back with the window, in the list for another chat", async () => {
+    const { store, client } = setup({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    store.startRename(chatSeed(1).id, "Chat 1");
+    store.typeRename("Longer arms");
+    expect(store.savedChat()).toMatchObject({ renaming: { chatId: chatSeed(1).id, name: "Longer arms" } });
+    store.showChatList();
+    expect(store.renaming.get().chatId).toBeNull();
+    store.startRename(chatSeed(2).id, "Chat 2");
+    store.typeRename("Tail pass");
+    const saved = store.savedChat();
+
+    const restored = setup({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    restored.store.restoreChat(saved);
+    expect(restored.store.state.get().chat).toEqual({ id: chatSeed(1).id, list: true });
+    expect(restored.store.renaming.get()).toEqual({ chatId: chatSeed(2).id, name: "Tail pass" });
+    restored.store.endRename("Tail pass");
+    await flush();
+    expect(calls(restored.client, "chat.rename")).toEqual([{ chatId: chatSeed(2).id, title: "Tail pass" }]);
+    expect(calls(client, "chat.rename")).toEqual([]);
+  });
+
+  it("closes a rename field in the title when another chat shows, and one for a chat that goes", async () => {
+    const { store, client, timers } = setup({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    store.startRename(chatSeed(1).id, "Chat 1");
+    store.openChat(chatSeed(2).id);
+    expect(store.renaming.get().chatId).toBeNull();
+    store.showChatList();
+    store.startRename(chatSeed(1).id, "Chat 1");
+    await client.execute("chat.delete", { chatId: chatSeed(1).id });
+    timers.advance(UNDO_MS);
+    await flush();
+    expect(store.renaming.get().chatId).toBeNull();
+    expect(store.state.get().chat).toEqual({ id: chatSeed(2).id, list: true });
   });
 
   it("reads a chat the core has no item of as a new chat", async () => {
     const { store } = setup({ agents: [CODEX] });
-    store.restoreChat("chat_01m4gp93004tff59tdwh9edd1r", undefined);
+    store.restoreChat({ chat: "chat_01m4gp93004tff59tdwh9edd1r" });
     await store.currentChat().load();
     expect(store.currentChat().state.get().chat?.items).toEqual([]);
     expect(store.currentChat().isEmpty()).toBe(true);

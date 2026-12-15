@@ -2110,6 +2110,18 @@ describe("the chat list", () => {
     expect(calls(client, "chat.rename")).toHaveLength(2);
   });
 
+  it("opens the rename field with the name typed before the window restarted", async () => {
+    const { panel, user, client, store } = await renderChats([seed(1)]);
+    act(() => store.restoreChat({ chat: seed(1).id, renaming: { chatId: seed(1).id, name: "Half a na" } }));
+    await act(() => flush());
+    const field = within(panel).getByRole("textbox", { name: "Chat name" }) as HTMLInputElement;
+    expect(field.value).toBe("Half a na");
+    expect(document.activeElement).toBe(field);
+    await user.keyboard("{End}me{Enter}");
+    await act(() => flush());
+    expect(calls(client, "chat.rename")).toEqual([{ chatId: seed(1).id, title: "Half a name" }]);
+  });
+
   it("starts a new chat from the list, and stays on it while it is empty", async () => {
     const { panel, user, store } = await renderChats([seed(1)]);
     await user.click(within(panel).getByRole("button", { name: "Chats" }));

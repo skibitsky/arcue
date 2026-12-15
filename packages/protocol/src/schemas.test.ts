@@ -481,8 +481,15 @@ describe("windowTabsSchema", () => {
   const chat = "chat_01m4gp93004tff59tdwh9edd1r";
 
   it("keeps the window's chat and the unsent text of its chats", () => {
-    const tabs = { tabs: [], active: null, chat, drafts: { [chat]: "Make it wider" } };
+    const tabs = {
+      tabs: [],
+      active: null,
+      chat,
+      drafts: { [chat]: "Make it wider" },
+      renaming: { chatId: chat, name: "Wider" },
+    };
     expect(windowTabsSchema.parse(tabs)).toEqual(tabs);
+    expect(windowTabsSchema.parse({ ...tabs, renaming: { chatId: "x", name: "Wider" } }).renaming).toBeUndefined();
     expect(windowTabsSchema.parse({ tabs: [], active: null })).toEqual({ tabs: [], active: null });
   });
 

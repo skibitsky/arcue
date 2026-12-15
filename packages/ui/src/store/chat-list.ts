@@ -233,7 +233,7 @@ export class ChatList {
     deleted: {},
     renamed: {},
   });
-  /** Where the list was scrolled, so it opens there again. */
+  /** Where the list of all chats was scrolled, so it opens there again, also after a search. */
   scrollTop = 0;
   readonly #client: CoreClient;
   readonly #host: ChatListHost;

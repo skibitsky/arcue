@@ -13,7 +13,7 @@ import { Icon } from "./Icon";
 /** How close to the end, in screens, the person scrolls before the list reads its next page. */
 const MORE_SCREENS = 1.5;
 /** The longest name a chat takes. */
-const MAX_NAME = 80;
+export const MAX_CHAT_NAME = 80;
 
 /** The name a chat's row shows: its name, or its first message until it has one. */
 export function listedName(chat: Pick<ChatSummary, "title" | "preview">): string {
@@ -35,7 +35,7 @@ export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Dat
   const clock = now();
   const today = useRef(clock);
   if (today.current.toDateString() !== clock.toDateString()) today.current = clock;
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const renaming = useSelect(store.renaming, (state) => state.chatId);
   const [overflow, setOverflow] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const pages = found ?? all;
@@ -43,7 +43,7 @@ export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Dat
 
   useLayoutEffect(() => {
     const body = bodyRef.current;
-    if (body) body.scrollTop = list.scrollTop;
+    if (body && list.state.get().found === null) body.scrollTop = list.scrollTop;
   }, [list]);
   const lastSearched = useRef(searched);
   useLayoutEffect(() => {
@@ -51,8 +51,7 @@ export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Dat
     if (!body) return;
     if (lastSearched.current !== searched) {
       lastSearched.current = searched;
-      body.scrollTop = 0;
-      list.scrollTop = 0;
+      body.scrollTop = searched === "" ? list.scrollTop : 0;
     }
     if (!overflow && body.scrollHeight > body.clientHeight + 1) setOverflow(true);
     if (nearEnd(body)) void list.loadMore();
@@ -67,7 +66,7 @@ export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Dat
         ref={bodyRef}
         onScroll={(event) => {
           const body = event.currentTarget;
-          list.scrollTop = body.scrollTop;
+          if (found === null) list.scrollTop = body.scrollTop;
           if (nearEnd(body)) void list.loadMore();
         }}
       >
@@ -91,7 +90,6 @@ export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Dat
                 renaming={renaming === chat.id}
                 search={searched}
                 today={today.current}
-                onRename={setRenaming}
               />
             ))}
           </ol>
@@ -189,7 +187,6 @@ const ChatRow = memo(function ChatRow({
   renaming,
   search,
   today,
-  onRename,
 }: {
   store: WorkspaceStore;
   chat: ChatSummary;
@@ -199,7 +196,6 @@ const ChatRow = memo(function ChatRow({
   search: string;
   /** A time on the current day, which the row's time is told from. */
   today: Date;
-  onRename: (chatId: string | null) => void;
 }) {
   const list = store.chats;
   const undoRef = useRef<HTMLButtonElement>(null);
@@ -242,14 +238,7 @@ const ChatRow = memo(function ChatRow({
       <li className={`${classes} is-renaming`}>
         <div className="chat-row-main">
           <span className="chat-row-line">
-            <NameField
-              initial={name}
-              label="Chat name"
-              onDone={(text) => {
-                onRename(null);
-                if (text !== null) void list.rename(chat.id, text);
-              }}
-            />
+            <NameField store={store} name={name} label="Chat name" />
           </span>
           {modelsLine}
         </div>
@@ -316,7 +305,7 @@ const ChatRow = memo(function ChatRow({
             className="menu-item"
             onSelect={() => {
               renameNext.current = true;
-              onRename(chat.id);
+              store.startRename(chat.id, name.slice(0, MAX_CHAT_NAME));
             }}
           >
             <Icon name="pencil" className="mi-icon" />
@@ -369,20 +358,12 @@ export function matchParts(text: string, search: string): { text: string; at: nu
 }
 
 /**
- * A field that names a chat. Enter or a click elsewhere in the window names it; Escape, or an empty or unchanged
- * name, leaves it as it was. While the window is in the background it stays open.
+ * The field that renames the chat being renamed, which keeps the name typed in the window's store. Enter or a click
+ * elsewhere in the window names the chat; Escape, or an empty or unchanged name, leaves it as it was. While the window
+ * is in the background it stays open.
  */
-export function NameField({
-  initial,
-  label,
-  onDone,
-}: {
-  initial: string;
-  label: string;
-  /** The name typed, or null when the person left it as it was. */
-  onDone: (text: string | null) => void;
-}) {
-  const [text, setText] = useState(initial);
+export function NameField({ store, name, label }: { store: WorkspaceStore; name: string; label: string }) {
+  const text = useSelect(store.renaming, (state) => state.name);
   const field = useRef<HTMLInputElement>(null);
   const finished = useRef(false);
   useLayoutEffect(() => {
@@ -392,15 +373,15 @@ export function NameField({
   const finish = (value: string | null) => {
     if (finished.current) return;
     finished.current = true;
-    const name = value?.trim() ?? "";
-    onDone(name === "" || name === initial.trim() ? null : name);
+    const typed = value?.trim() ?? "";
+    store.endRename(typed === "" || typed === name.slice(0, MAX_CHAT_NAME).trim() ? null : typed);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" || event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      finish(event.key === "Enter" ? text : null);
+      finish(event.key === "Enter" ? event.currentTarget.value : null);
     }
   };
   return (
@@ -409,13 +390,13 @@ export function NameField({
       className="chat-name-field"
       aria-label={label}
       value={text}
-      maxLength={MAX_NAME}
+      maxLength={MAX_CHAT_NAME}
       spellCheck={false}
       autoComplete="off"
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => store.typeRename(event.target.value)}
       onKeyDown={onKeyDown}
       onBlur={(event) => {
-        if (event.currentTarget.ownerDocument.hasFocus()) finish(text);
+        if (event.currentTarget.ownerDocument.hasFocus()) finish(event.currentTarget.value);
       }}
     />
   );

@@ -186,7 +186,7 @@ export const MAX_CHAT_DRAFTS = 50;
 
 /**
  * A window's asset tabs, in order, the index of the active one, the agent chat it shows, and the text typed in its
- * chats that is not sent yet.
+ * chats that is not sent yet, as in a chat's name.
  */
 export const windowTabsSchema = z.object({
   tabs: z.array(savedTabSchema).max(500),
@@ -197,6 +197,11 @@ export const windowTabsSchema = z.object({
   drafts: z
     .record(chatIdSchema, z.string().min(1).max(100_000))
     .refine((drafts) => Object.keys(drafts).length <= MAX_CHAT_DRAFTS)
+    .optional()
+    .catch(undefined),
+  /** A chat's name as the person types it, before they name the chat with it. */
+  renaming: z
+    .object({ chatId: chatIdSchema, name: z.string().max(200) })
     .optional()
     .catch(undefined),
 });

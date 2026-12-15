@@ -8,6 +8,7 @@ const MODELS: ChatModel[] = [
   { name: "StoneStriker.fbx", path: "/work/iza/Assets/Art/Characters/StoneStriker/Models/StoneStriker.fbx" },
   { name: "rock-lods.fbx", path: "/work/iza/Assets/Art/Props/Rocks/rock-lods.fbx" },
   { name: "crate.fbx", path: "/work/iza/Assets/Art/Props/Crate/crate.fbx" },
+  { name: "beetle.fbx", path: "/work/iza/Assets/Art/Characters/Beetle/beetle.fbx" },
   {
     name: "Moss_Golem_Final_v3_backup.fbx",
     path: "/work/iza/Assets/Art/Characters/MossGolem/Moss_Golem_Final_v3_backup.fbx",
