@@ -513,6 +513,8 @@ interface SetupOptions {
   settings?: Settings;
   /** The chats the core starts with. */
   chats?: readonly FakeChatSeed[];
+  /** Whether a path's file is gone. */
+  missing?: (path: string) => boolean;
   /** Whether the person can see the window. */
   visibility?: WindowVisibility;
 }
@@ -526,6 +528,7 @@ export function setup(options: SetupOptions = {}) {
     ...(options.agents ? { agents: options.agents } : {}),
     ...(options.settings ? { settings: options.settings } : {}),
     ...(options.chats ? { chats: options.chats } : {}),
+    ...(options.missing ? { missing: options.missing } : {}),
   });
   const copied: string[] = [];
   const store = createWorkspaceStore({

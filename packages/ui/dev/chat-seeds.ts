@@ -54,6 +54,13 @@ const REPLIES = [
   "Done. The rocks now have LOD0 to LOD2 in one file, named the way Unity expects.",
 ];
 
+/** Whether a model the dev chats worked on is gone, as the models outside the sample set are. */
+export function devChatModelGone(path: string): boolean {
+  return MODELS.some((model) => model.path === path) && !GOOD.has(path);
+}
+
+const GOOD = new Set(MODELS.slice(0, 3).map((model) => model.path));
+
 /** A random number generator that gives the same numbers on every page load. */
 function seeded(start: number): () => number {
   let state = start;

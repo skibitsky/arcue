@@ -68,6 +68,8 @@ export interface FakeCoreOptions {
   agents?: readonly AgentStatus[];
   /** The chats the core starts with. */
   chats?: readonly FakeChatSeed[];
+  /** Whether a path's file is gone, which `asset.open` refuses as not found, as the core does. */
+  missing?: (path: string) => boolean;
   /** How long the agent takes to answer a message; without it, it never answers and works until `simulateChat`. */
   replyDelayMs?: number;
   /** The settings the core starts with. */
@@ -620,6 +622,7 @@ export class FakeCoreClient implements CoreClient {
       await show(existing.summary.assetId);
       return { assetId: existing.summary.assetId };
     }
+    if (this.#options.missing?.(args.path)) throw new ArcueError("not-found", `${args.path} does not exist.`);
     const assetId = `a${this.#nextAsset++}`;
     const seed = this.#options.catalog(args.path);
     const name = args.path.split("/").pop() ?? args.path;

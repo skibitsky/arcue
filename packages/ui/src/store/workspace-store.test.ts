@@ -839,17 +839,16 @@ describe("the window's chat", () => {
     const { store, client } = await openStone({
       agents: [CODEX],
       chats: [chatSeed(1, { models: [{ name: "Gone.fbx", path: "/gone/Gone.fbx" }] })],
+      missing: (path) => path === "/gone/Gone.fbx",
     });
     await flush();
-    const execute = client.execute.bind(client);
-    client.execute = (async (name: string, input: never) => {
-      if (name === "asset.open") throw new ArcueError("not-found", "Model not found: Gone.fbx");
-      return execute(name as never, input);
-    }) as typeof client.execute;
+    const tabs = store.state.get().tabs;
     store.openChat(chatSeed(1).id);
     await flush();
+    expect(calls(client, "asset.open")).toContainEqual({ path: "/gone/Gone.fbx" });
     expect(store.state.get().chat.id).toBe(chatSeed(1).id);
     expect(store.state.get().toast).toBeNull();
+    expect(store.state.get().tabs).toEqual(tabs);
   });
 
   it("tells the core a chat is seen once it shows in a window the person can see", async () => {

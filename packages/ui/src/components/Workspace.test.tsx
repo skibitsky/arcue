@@ -1944,7 +1944,8 @@ describe("the chat list", () => {
   }
 
   async function renderChats(chats: FakeChatSeed[]) {
-    const context = await renderStone({ agents: [CODEX], settings: CONNECTED, chats });
+    const missing = (path: string) => path === GONE_PATH;
+    const context = await renderStone({ agents: [CODEX], settings: CONNECTED, chats, missing });
     const panel = await screen.findByRole("complementary", { name: "Agent chat" });
     await act(() => flush());
     return { ...context, panel, user: userEvent.setup() };
@@ -2018,7 +2019,7 @@ describe("the chat list", () => {
     expect(calls(client, "chat.get").length).toBe(reads + 1);
   });
 
-  it("opens a chat whose model is gone quietly, and opens a model that is not open in a new tab", async () => {
+  it("opens a chat whose model is gone quietly, without a tab for the model", async () => {
     const { panel, user, client, store } = await renderChats([seed(1, { models: [GONE] })]);
     await user.click(within(panel).getByRole("button", { name: "Chats" }));
     await user.click(within(row(panel, "Chat 1")).getByRole("button", { name: /Chat 1/ }));
@@ -2026,6 +2027,9 @@ describe("the chat list", () => {
     expect(calls(client, "asset.open")).toContainEqual({ path: GONE_PATH });
     expect(within(panel).getByRole("button", { name: "Rename Chat 1" })).toBeTruthy();
     expect(store.state.get().toast).toBeNull();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      expect.stringContaining("StoneResonator"),
+    ]);
   });
 
   it("searches chats by name and model once the list is long, marks what it found, and clears with the cross", async () => {
