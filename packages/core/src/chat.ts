@@ -253,8 +253,11 @@ interface Chat {
    * Another on disk means another core wrote the chat.
    */
   revision: string | null;
-  /** The next write replaces whatever the files hold, as clearing the chat does. */
-  replace: boolean;
+  /**
+   * The next write replaces the files, as clearing the chat does: "read" while they are as this chat last read or wrote
+   * them, "any" whatever they hold, for a chat Arcue couldn't read.
+   */
+  replace: "read" | "any" | null;
   /** Why the chat may not write its files, as its notice says, or null. It still shows. */
   unreadable: string | null;
   /** The message that shows as sent while it is on its way to the agent, before its turn starts. */
@@ -443,8 +446,9 @@ export class ChatService {
 
   /**
    * Starts a new conversation. The chat empties at once, so a change that comes while its files go saves nothing of the
-   * old one, and the next write removes them, whatever they hold. Messages whose comments were already saved as sent
-   * stay, waiting, so those comments still reach the agent. A chat a newer Arcue or another Arcue saved stays as it is.
+   * old one, and the next write removes them. Messages whose comments were already saved as sent stay, waiting, so
+   * those comments still reach the agent. Files Arcue couldn't read go whatever they hold; a chat a newer Arcue saved,
+   * or another Arcue saved since this one read it, stays as it is.
    */
   clear(assetId: string): Promise<void> {
     const chat = this.#chat(assetId);
@@ -465,8 +469,8 @@ export class ChatService {
       chat.conversation++;
       chat.log = null;
       chat.logged = new Set();
+      chat.replace = chat.unreadable === null ? "read" : "any";
       chat.unreadable = null;
-      chat.replace = true;
       chat.state = {
         ...chat.state,
         items: [],
@@ -483,6 +487,7 @@ export class ChatService {
       this.#push(chat, { type: "reset", state: chat.state });
       this.#save(chat);
       await chat.saving;
+      if (chat.unreadable !== null) throw new ArcueError("conflict", chat.unreadable);
     });
   }
 
@@ -568,7 +573,7 @@ export class ChatService {
       saveFailures: 0,
       location,
       revision: null,
-      replace: false,
+      replace: null,
       unreadable: null,
       inFlight: null,
       steering: new Map(),
@@ -1534,7 +1539,7 @@ export class ChatService {
       chat.location = location;
       const path = joinPath(location.folder, CHAT_FILE);
       const folder = joinPath(location.folder, LOG_FOLDER);
-      if (!chat.replace && (await this.#revisionOnDisk(path)) !== chat.revision) {
+      if (chat.replace !== "any" && (await this.#revisionOnDisk(path)) !== chat.revision) {
         this.#makeUnreadable(chat, CHANGED_ELSEWHERE);
         return;
       }
@@ -1543,13 +1548,13 @@ export class ChatService {
         if ((await platform.stat(path)) !== null) await removeReviewFile(platform, location, path);
         if ((await platform.stat(folder)) !== null) await removeReviewFile(platform, location, folder);
         chat.revision = null;
-        chat.replace = false;
+        chat.replace = null;
         return;
       }
       const log = chat.log;
       const files = log === null ? [] : [...log.unwritten];
       await prepareArcueFolder(platform, location);
-      if (chat.replace && (await platform.stat(folder)) !== null) {
+      if (chat.replace !== null && (await platform.stat(folder)) !== null) {
         await removeReviewFile(platform, location, folder);
       }
       for (const [start, text] of files) {
@@ -1559,7 +1564,7 @@ export class ChatService {
       const file = { format: CHAT_FORMAT, revision, ...content };
       await writeReviewFile(platform, location, path, `${JSON.stringify(file, null, 2)}\n`);
       chat.revision = revision;
-      chat.replace = false;
+      chat.replace = null;
       for (const [start, text] of files) if (log?.unwritten.get(start) === text) log.unwritten.delete(start);
     } finally {
       await unlock();

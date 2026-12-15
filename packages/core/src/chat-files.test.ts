@@ -331,6 +331,30 @@ describe("chat files", () => {
     );
   });
 
+  it("refuses a new chat over the conversation another core went on with since this one read it", async () => {
+    const test = await setup();
+    const { assetId } = test;
+    await test.window.client.execute("chat.send", { assetId, text: "One" });
+    await untilIdleOf(test, assetId);
+    const second = await startSecondCore(test);
+    const { assetId: other } = await second.window.client.execute("asset.open", { path: HERO });
+    await second.core.idle();
+    await second.window.client.query("chat.get", { assetId: other });
+    await test.settle();
+    await second.core.idle();
+    await test.window.client.execute("chat.send", { assetId, text: "Two" });
+    await untilIdleOf(test, assetId);
+    await expect(second.window.client.execute("chat.clear", { assetId: other })).rejects.toThrow(
+      "changed in another Arcue",
+    );
+    await test.settle();
+    await second.core.idle();
+    expect({
+      kept: await test.platform.exists(`${HERO_REVIEW}/chat.json`),
+      logged: userTexts(await loggedItems(test.platform)),
+    }).toEqual({ kept: true, logged: ["One", "Two"] });
+  });
+
   it("starts no turn on the shared conversation once another core changed the chat", async () => {
     const test = await setup();
     const { assetId } = test;
