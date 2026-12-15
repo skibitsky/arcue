@@ -33,7 +33,7 @@ describe("TabRestore", () => {
   it("reopens the saved tabs in order and activates the saved active tab, which wins while tabs still open", async () => {
     const { restore, store, open, paths, activePath, savedPaths } = restoring();
     restore.pending(saved([STONE, CRATE, GOLEM], 1));
-    expect(restore.tabs()).toEqual(saved([STONE, CRATE, GOLEM], 1));
+    expect(restore.tabs()).toEqual({ ...saved([STONE, CRATE, GOLEM], 1), chat: store.state.get().chat.id });
 
     const generation = restore.detach();
     let whileOpening: WindowTabs | null = null;
@@ -254,9 +254,10 @@ describe("TabRestore", () => {
     };
     restore.pending(tabs);
     await restore.reopen(restore.detach(), { open });
-    expect(restore.tabs()).toEqual(tabs);
+    const chat = store.state.get().chat.id;
+    expect(restore.tabs()).toEqual({ ...tabs, chat });
     await restore.reopen(restore.detach(), { open });
-    expect(restore.tabs()).toEqual(tabs);
+    expect(restore.tabs()).toEqual({ ...tabs, chat });
 
     const [stone] = store.state.get().tabs;
     store.session(stone?.id ?? "")?.attachViewport(new TestViewport());
@@ -292,5 +293,24 @@ describe("TabRestore", () => {
       },
     });
     expect(notify.mock.calls).toEqual([[{ message: "Crate.fbx is open in another session's view.", kind: "alert" }]]);
+  });
+
+  it("brings back the window's chat and the text typed in its chats, once, and keeps them with the tabs", async () => {
+    const { restore, store } = restoring();
+    const chat = "chat_01kc0000000000000000000007";
+    const other = "chat_01kc0000000000000000000003";
+    restore.restoreSession({
+      ...saved([STONE], 0),
+      chat,
+      drafts: { [chat]: "Make the arms longer", [other]: "Later" },
+    });
+    expect(store.state.get().chat).toEqual({ id: chat, list: false });
+    expect(store.draft(chat)).toBe("Make the arms longer");
+    expect(restore.tabs()).toMatchObject({ chat, drafts: { [chat]: "Make the arms longer", [other]: "Later" } });
+
+    store.setDraft(chat, "");
+    restore.restoreSession({ ...saved([STONE], 0), chat: other, drafts: { [chat]: "Again" } });
+    expect(store.state.get().chat.id).toBe(chat);
+    expect(restore.tabs()).toEqual({ ...saved([STONE], 0), chat, drafts: { [other]: "Later" } });
   });
 });

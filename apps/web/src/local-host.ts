@@ -170,9 +170,10 @@ export class LocalHost {
       return;
     }
     const saved = this.#savedTabs();
-    if (saved) this.#restore.pending(saved);
+    if (saved) this.#restore.restoreSession(saved);
     this.#stops.push(
       this.store.state.subscribe(() => this.#scheduleSave()),
+      this.store.drafts.subscribe(() => this.#scheduleSave()),
       this.#saveEvery(),
     );
     this.#connect();

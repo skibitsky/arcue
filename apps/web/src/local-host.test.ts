@@ -34,6 +34,7 @@ const SAVE_DELAY_MS = 300;
 const SAVE_INTERVAL_MS = 5000;
 const OTHER_VIEW = "7b2e5d9c1a0f";
 const TABS_KEY = `arcue.tabs:${VIEW}`;
+const CHAT_ID = expect.stringMatching(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
 
 function emptyScene(): SceneDescription {
   return {
@@ -430,7 +431,9 @@ describe("LocalHost", () => {
       expect(reload).toHaveBeenCalledTimes(1);
     });
     expect(page.storage.getItem("arcue.reloadedFor")).toBe(NEW_BUILD);
-    expect(keptAtReload).toEqual([{ tabs: [HERO, CRATE].map((path) => ({ path, view: null })), active: 1 }]);
+    expect(keptAtReload).toEqual([
+      { tabs: [HERO, CRATE].map((path) => ({ path, view: null })), active: 1, chat: CHAT_ID },
+    ]);
     page.timers.advance(PAST_BACKOFF_MS);
     expect(page.host.client.connectionState).toBe("reconnecting");
     page.host.dispose();
@@ -694,7 +697,7 @@ describe("LocalHost", () => {
     plain.timers.advance(300);
     expect(JSON.parse(plain.storage.getItem("arcue.tabs:") ?? "null")).toEqual({
       version: 1,
-      tabs: { tabs: [{ path: HERO, view: null }], active: 0 },
+      tabs: { tabs: [{ path: HERO, view: null }], active: 0, chat: CHAT_ID },
     });
 
     plain.host.dispose();
@@ -706,6 +709,25 @@ describe("LocalHost", () => {
     expect(await server.paths()).toEqual([HERO, CRATE]);
   });
 
+  it("keeps the window's chat and the text typed in it across a reload", async () => {
+    const server = new FakeServer();
+    await server.start();
+    const first = new Page(server).start();
+    await first.connected();
+    const chat = first.store.state.get().chat.id;
+    first.store.setDraft(chat, "Make the arms longer");
+    first.timers.advance(SAVE_DELAY_MS);
+    expect(first.saved()).toMatchObject({ chat, drafts: { [chat]: "Make the arms longer" } });
+
+    first.host.dispose();
+    const reloaded = new Page(server, { storage: first.storage }).start();
+    expect(reloaded.store.state.get().chat).toEqual({ id: chat, list: false });
+    expect(reloaded.store.draft(chat)).toBe("Make the arms longer");
+    await reloaded.connected();
+    reloaded.host.dispose();
+    await server.stop();
+  });
+
   it("opens the tabs it kept when it reloads while Arcue in the browser is stopped", async () => {
     const server = new FakeServer();
     await server.start();
@@ -714,7 +736,11 @@ describe("LocalHost", () => {
     await first.opened(HERO, CRATE, GOLEM);
     first.store.activate("a2");
     first.timers.advance(300);
-    expect(first.saved()).toEqual({ tabs: [HERO, CRATE, GOLEM].map((path) => ({ path, view: null })), active: 1 });
+    expect(first.saved()).toEqual({
+      tabs: [HERO, CRATE, GOLEM].map((path) => ({ path, view: null })),
+      active: 1,
+      chat: CHAT_ID,
+    });
 
     await server.stop();
     first.host.dispose();
@@ -979,7 +1005,7 @@ describe("LocalHost", () => {
     const document = new FakeDocument();
     const window = new EventTarget();
     cleanups.push(followPage(page.host, { window, document }));
-    const tabs = { tabs: [HERO, CRATE].map((path) => ({ path, view: null })), active: 1 };
+    const tabs = { tabs: [HERO, CRATE].map((path) => ({ path, view: null })), active: 1, chat: CHAT_ID };
     page.timers.advance(SAVE_DELAY_MS);
     let changes = 0;
     cleanups.push(page.store.state.subscribe(() => changes++));
@@ -1167,7 +1193,7 @@ describe("LocalHost", () => {
     expect(asked()).toEqual(all);
     expect(await server.paths()).toEqual(all);
     await vi.waitFor(() =>
-      expect(page.saved()).toEqual({ tabs: all.map((path) => ({ path, view: null })), active: 2 }),
+      expect(page.saved()).toEqual({ tabs: all.map((path) => ({ path, view: null })), active: 2, chat: CHAT_ID }),
     );
   });
 

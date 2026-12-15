@@ -331,6 +331,23 @@ describe("WindowHost", () => {
     await vi.waitFor(() => expect(desktop.reports.at(-1)?.tabs.map((tab) => tab.path)).toEqual([HERO, CRATE]));
   });
 
+  it("brings back its chat and the text typed in it, and reports the text as it changes", async () => {
+    const chat = "chat_01kc0000000000000000000007";
+    const desktop = new FakeDesktop({
+      platform: "darwin",
+      restore: { tabs: [], active: null, chat, drafts: { [chat]: "Make the arms" } },
+      adopt: null,
+    });
+    const window = await startHost(desktop);
+    expect(window.store.state.get().chat).toEqual({ id: chat, list: false });
+    expect(window.store.draft(chat)).toBe("Make the arms");
+    await vi.waitFor(() => expect(desktop.readyCount).toBe(1));
+    window.store.setDraft(chat, "Make the arms longer");
+    await vi.waitFor(() =>
+      expect(desktop.reports.at(-1)).toMatchObject({ chat, drafts: { [chat]: "Make the arms longer" } }),
+    );
+  });
+
   it("closes its assets and hands over its final tabs when the window closes", async () => {
     const desktop = new FakeDesktop({
       platform: "win32",
