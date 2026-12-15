@@ -33,8 +33,8 @@ export class ImportFiles {
   readonly #readRoot: string;
   readonly #search: ReturnType<typeof createFileSearch>;
   readonly #records = new Map<string, { request: FileRequest; result: string | null }>();
-  /** The files the importer read, by absolute path, with the hash of the bytes it got. */
-  readonly #read = new Map<string, string>();
+  /** The files the importer read or located, by absolute path, with the hash of the bytes it got. */
+  readonly #read = new Map<string, string | null>();
 
   constructor(platform: Platform, assetPath: string, readRoot: string) {
     this.#platform = platform;
@@ -73,11 +73,16 @@ export class ImportFiles {
   async locate(path: string): Promise<string | null> {
     const found = await this.#search.locate(path);
     this.#record({ kind: "locate", path }, found);
+    const located = found === null ? null : joinPath(dirname(this.#assetPath), found);
+    if (located !== null && !this.#read.has(located)) this.#read.set(located, null);
     return found;
   }
 
-  /** The files the importer read, by absolute path, with the hash of the bytes it got. */
-  get dependencies(): ReadonlyMap<string, string> {
+  /**
+   * The files the importer read, by absolute path, with the hash of the bytes it got, and the images it only located,
+   * with null: the import depends on where they are, not on their bytes.
+   */
+  get dependencies(): ReadonlyMap<string, string | null> {
     return this.#read;
   }
 

@@ -62,7 +62,7 @@ import {
 import type { AssetFiles, FileStats, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
 import { withCopies } from "./copies-platform";
-import { readableImageExtensions } from "./file-search";
+import { isReadableImage, readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
 import { applySnapshot, editBetween, withDismissedWarnings } from "./history";
@@ -733,15 +733,10 @@ export class ArcueCore {
       copies.set(normalizePath(path), copy);
     }
     const composition = normalizePath(asset.compositionPath);
-    const current = normalizePath(asset.path);
     const platform = withCopies(
       this.#platform,
       copies,
-      (path) =>
-        path === composition ||
-        path === current ||
-        (dirname(path) === folder &&
-          (isConventionAnimation(model, basename(path)) || isConventionAnimation(current, basename(path)))),
+      (path) => path === composition || hasExtension(path, MODEL_EXTENSIONS) || isReadableImage(basename(path)),
     );
     const inexact = new ArcueError(
       "not-found",
@@ -841,12 +836,13 @@ export class ArcueCore {
     const sources = new Map<string, VersionSource>();
     const folder = dirname(asset.path);
     const add = (label: string, path: string, hash: string | null | undefined) => {
-      if (hash && !sources.has(path)) sources.set(path, { label, path, hash });
+      if (hash === undefined) return;
+      const known = sources.get(path);
+      if (!known || (known.hash === null && hash !== null)) sources.set(path, { label, path, hash });
     };
     add(files.model.label, files.model.path, files.model.hash);
     if (files.composition) add(COMPOSITION_FILE_NAME, files.composition.file.path, files.composition.file.id);
-    for (const member of files.members.values())
-      add(member.label, member.path, member.bytes === null ? null : member.hash);
+    for (const member of files.members.values()) add(member.label, member.path, member.hash);
     for (const texture of files.textures) add(texture.label, texture.path, texture.hash);
     for (const file of [files.model, ...files.members.values()]) {
       const parsed = asset.imported.get(file.path);

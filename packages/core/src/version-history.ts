@@ -27,8 +27,11 @@ const COMPOSITION_LABEL = "composition.json";
 export interface VersionSource {
   label: string;
   path: string;
-  /** The `contentHash` of the bytes the load read; for the composition file, of its text. */
-  hash: string;
+  /**
+   * The `contentHash` of the bytes the load read; for the composition file, of its text. Null for an image an importer
+   * only located, whose bytes the version does not depend on, so any bytes there do.
+   */
+  hash: string | null;
 }
 
 /** The files of a version as a change records them, each of which has a copy unless Arcue keeps none there. */
@@ -98,8 +101,8 @@ export class VersionHistory {
     const files: ChangeFile[] = [];
     const where = new Map<string, VersionSource>();
     for (const source of sources) {
-      const key = `${source.path}\n${source.hash}`;
-      let digest = this.#digests.get(key);
+      const key = source.hash === null ? null : `${source.path}\n${source.hash}`;
+      let digest = key === null ? undefined : this.#digests.get(key);
       if (!digest || (objects !== null && !(await this.#has(objects, digest)))) {
         const bytes = await this.#read(source);
         if (bytes === null) return null;
@@ -107,8 +110,10 @@ export class VersionHistory {
         if (objects !== null && !(await this.#has(objects, digest)))
           await this.#storeEarly(objects, digest.sha256, bytes);
       }
-      this.#digests.delete(key);
-      this.#digests.set(key, digest);
+      if (key !== null) {
+        this.#digests.delete(key);
+        this.#digests.set(key, digest);
+      }
       if (this.#digests.size > DIGESTS_KEPT) {
         const oldest = this.#digests.keys().next().value;
         if (oldest !== undefined) this.#digests.delete(oldest);
@@ -387,14 +392,14 @@ export class VersionHistory {
     return bytes !== null && (await sha256Of(bytes)) === sha256 ? bytes : null;
   }
 
-  /** The file's bytes, when they are still the ones the load read. */
+  /** The file's bytes, when they are still the ones the load read, or any bytes it has for a file only located. */
   async #read(source: VersionSource): Promise<Uint8Array<ArrayBuffer> | null> {
     try {
       const bytes =
         source.label === COMPOSITION_LABEL
           ? ownBytes(encoder.encode(await this.#platform.readText(source.path)))
           : ownBytes(await this.#platform.readFile(source.path));
-      return contentHash(bytes) === source.hash ? bytes : null;
+      return source.hash === null || contentHash(bytes) === source.hash ? bytes : null;
     } catch {
       return null;
     }

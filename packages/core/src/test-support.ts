@@ -72,6 +72,8 @@ export interface FakeAssetSpec {
   /** Paths the importer asks the core for; the ones it gets become textures. */
   textures?: string[];
   foundTextures?: string[];
+  /** Paths the importer only locates, as for images a file carries but does not use. */
+  locatedTextures?: string[];
   /** The import warnings the scene reports. */
   warnings?: ImportWarning[];
 }
@@ -83,7 +85,7 @@ export function fakeAsset(spec: FakeAssetSpec): string {
 export const fakeImporter: Importer = {
   format: "fbx",
   extensions: [".fbx"],
-  async import({ bytes, readFile, findFile }) {
+  async import({ bytes, readFile, findFile, locateFile }) {
     const spec = JSON.parse(new TextDecoder().decode(bytes)) as FakeAssetSpec;
     if (spec.fail) throw new Error(spec.fail);
     const scene = fakeScene(spec);
@@ -103,6 +105,7 @@ export const fakeImporter: Importer = {
           foundPath: found.path,
         });
     }
+    for (const path of spec.locatedTextures ?? []) await locateFile(path);
     return scene;
   },
 };
