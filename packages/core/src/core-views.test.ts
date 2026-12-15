@@ -58,6 +58,28 @@ describe("view commands", () => {
     await expect(cli.execute("view.screenshot", { assetId: test.assetId })).rejects.toMatchObject({ code: "internal" });
   });
 
+  it("fails a command its window never answers, and logs slow, failed and unreadable answers", async () => {
+    const logs: string[] = [];
+    const test = await startTestCore(heroFiles(), { core: { log: (line) => logs.push(line) } });
+    const assetId = await openAsset(test);
+    const cli = bridge(test);
+    test.window.respond = ({ name }) => (name === "view.screenshot" ? new Promise(() => undefined) : undefined);
+    const shot = cli.execute("view.screenshot", { assetId });
+    const outcome = expect(shot).rejects.toMatchObject({ code: "unavailable" });
+    await flush();
+    test.clock.advance(30_000);
+    await outcome;
+    expect(logs).toContain(
+      'The window failed "view.screenshot" after 30000 ms: The window did not answer "view.screenshot" within 30000 ms.',
+    );
+
+    const [coreSide, windowSide] = createMemoryChannel();
+    test.core.connect(coreSide, { connection: "window-2", caller: "window" });
+    windowSide.post(null as never, []);
+    await flush();
+    expect(logs).toContain("window-2 sent a message Arcue can't read: null");
+  });
+
   it("passes the window's errors back to the caller", async () => {
     const test = await setup();
     test.window.respond = () => {

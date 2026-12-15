@@ -21,6 +21,8 @@ export interface ServeOptions {
   user?: () => Author | undefined;
   /** Receives errors thrown by the peer's event and close listeners. By default they surface as unhandled rejections. */
   onListenerError?: ListenerErrorHandler;
+  /** Hears of a message the peer drops because it is no envelope. */
+  onUnreadable?: (message: unknown) => void;
 }
 
 /**
@@ -32,12 +34,13 @@ export interface ServeOptions {
 export function serveEndpoint(
   registry: CommandRegistry,
   endpoint: MessageEndpoint,
-  { connection, caller, user, onListenerError }: ServeOptions,
+  { connection, caller, user, onListenerError, onUnreadable }: ServeOptions,
 ): Peer {
   const peer = createPeer(endpoint, {
     handleRequest: ({ kind, name, input }) =>
       registry.dispatch(kind, name, input, { connection, caller, user: user?.() }),
     ...(onListenerError ? { onListenerError } : {}),
+    ...(onUnreadable ? { onUnreadable } : {}),
   });
   const unsubscribe = registry.subscribeAll((name, payload) => peer.emit(name, payload));
   peer.onClose(unsubscribe);

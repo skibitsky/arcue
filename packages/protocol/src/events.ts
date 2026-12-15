@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentStatusSchema, chatChangeSchema } from "./agents";
 import { assetIdSchema, assetSummarySchema } from "./assets";
 import type { EventDefinition } from "./definitions";
 import { event } from "./definitions";
@@ -7,6 +8,19 @@ import { reviewFileSchema } from "./review";
 import { settingsSchema } from "./settings";
 
 export const events = {
+  "agent.changed": event({
+    description: "An agent's state, account, usage or problem changed.",
+    payload: z.object({ status: agentStatusSchema }),
+  }),
+  "chat.changed": event({
+    description:
+      "An asset's agent chat changed. Apply the changes in order to the state chat.get returned, if `version` is past that state's version; the state's version becomes `version`.",
+    payload: z.object({
+      assetId: assetIdSchema,
+      version: z.number().int().positive(),
+      changes: z.array(chatChangeSchema),
+    }),
+  }),
   "asset.opened": event({
     description: "An asset was opened.",
     payload: z.object({ asset: assetSummarySchema }),

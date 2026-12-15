@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentProviderIdSchema, chatAnswerSchema, chatQueuedSchema } from "./agents";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 import { assetIdSchema, bytesSchema, commentIdSchema } from "./assets";
 import { memberRoleSchema, textureSlotSchema } from "./composition";
@@ -25,6 +26,8 @@ import { viewNameSchema } from "./views";
 const assetRef = { assetId: assetIdSchema };
 const commentRef = { assetId: assetIdSchema, commentId: commentIdSchema };
 const commentTextSchema = z.string().trim().min(1);
+/** The id of a message the person wrote in an agent chat, which a window picks so it can show the message at once. */
+const userItemId = z.string().regex(/^arcue:user:[\w-]{1,64}$/);
 /** A clip's name in the file, such as "Armature|Charge". */
 const clipNameSchema = z.string().min(1);
 const versionIdSchema = z.string().min(1);
@@ -196,6 +199,114 @@ export const commands = {
       copiedToClipboard: z.boolean(),
     }),
   }),
+  "agent.check": command({
+    description:
+      "Start an agent's program when it is not running, as when the chat shows, and read where it stands; agent.changed reports it.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
+  "agent.cancelSignIn": command({
+    description: "Stop waiting for a sign-in that agent.connect started.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
+  "agent.connect": command({
+    description:
+      "Set an agent up to chat in Arcue: download its program when needed, then use the account it is signed in to, or when it is signed out, start a sign-in whose address the window opens in the browser. The agent counts as connected once it is signed in to a plan that can use it; agent.changed reports the progress and settings.changed the result. Until the person sets an agent up or signs out, Arcue uses the account the agent's other apps on this computer are signed in to by itself.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.object({ url: z.url().nullable() }),
+  }),
+  "agent.configure": command({
+    description:
+      "Choose the model an agent uses, and how hard it thinks, from those it offers. null goes back to the default, and a field left out stays as it is. An effort applies wherever the model in use offers it.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({
+      provider: agentProviderIdSchema,
+      model: z.string().min(1).max(200).nullable().optional(),
+      effort: z.string().min(1).max(100).nullable().optional(),
+    }),
+    output: z.void(),
+  }),
+  "agent.signOut": command({
+    description: "Sign out of an agent, which then is no longer connected in Arcue.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
+  "agent.install": command({
+    description:
+      "Download the agent's program Arcue supports for this computer, as when it is missing or outdated, then start it; agent.changed reports the progress.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
+  "agent.restart": command({
+    description: "Start an agent's program again, after it failed, stopped or was installed.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
+  "chat.send": command({
+    description:
+      'Send a message to the asset\'s agent chat, with the comments in the asset\'s queue, which become a round. While a turn runs, "now" steers it and "queue" waits for it to end. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
+    runsIn: "core",
+    internal: true,
+    input: z.object({
+      ...assetRef,
+      text: z.string().max(100_000),
+      when: z.enum(["now", "queue"]).default("now"),
+      /** The id the message takes in the chat, so a window can show it before the core does. */
+      itemId: userItemId.optional(),
+    }),
+    output: z.object({ delivered: z.enum(["turn", "steer", "queue"]) }),
+  }),
+  "chat.stop": command({
+    description: "Stop the asset's running turn. Queued messages wait until chat.resume or the next send.",
+    runsIn: "core",
+    internal: true,
+    input: z.object(assetRef),
+    output: z.void(),
+  }),
+  "chat.resume": command({
+    description:
+      "Start the asset's queued messages after a stop. With an item id, send that message, which failed to send, again first.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ ...assetRef, itemId: userItemId.optional() }),
+    output: z.void(),
+  }),
+  "chat.unqueue": command({
+    description: "Take a message out of the asset's queue, to delete it or to edit it in the composer.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ ...assetRef, id: z.string().min(1) }),
+    output: z.object({ queued: chatQueuedSchema.nullable() }),
+  }),
+  "chat.answer": command({
+    description:
+      "Answer a request the agent made in the asset's chat: allow or decline a step, or answer its questions.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ ...assetRef, itemId: z.string().min(1), answer: chatAnswerSchema }),
+    output: z.void(),
+  }),
+  "chat.clear": command({
+    description: "Start a new conversation for the asset. The earlier one stays with the agent.",
+    runsIn: "core",
+    internal: true,
+    input: z.object(assetRef),
+    output: z.void(),
+  }),
   "composition.addFile": command({
     description:
       "Load another file into the asset's view and save it in the asset's composition file, composition.json in the asset's review folder, which is created on the first edit. An animation file's clips bind to the model's bones by name. An attached file, or one node of it, follows a bone of the model. A set file stays in place, and its bones merge into the model's bones of the same name, so a skinned mesh binds to the rig. Without a role the core reads the file: clips make an animation file when the file has no meshes, or when most bones they key are the model's bones by name and its meshes copy the model's, so that each mesh it shows is a copy of one of the model's, or it holds a copy of each mesh the model shows and its other meshes are rigid. Other files with meshes are set files. composition.fileRoles tells the role before adding. Adding a file again with the same node replaces its entry. Undo with review.undo.",
@@ -255,9 +366,10 @@ export const commands = {
     output: compositionOutput,
   }),
   "settings.set": command({
-    description: "Change app settings. Fields left out keep their values. Returns the settings now in effect.",
+    description:
+      "Change app settings. Fields left out keep their values. Returns the settings now in effect. Agents are set up in the window.",
     runsIn: "core",
-    input: settingsSchema.partial(),
+    input: settingsSchema.omit({ agents: true }).partial(),
     output: settingsSchema,
   }),
   "serve.stop": command({
@@ -293,6 +405,31 @@ export const commands = {
     runsIn: "core",
     internal: true,
     input: z.object({ ...assetRef, state: viewStateSchema }),
+    output: z.void(),
+  }),
+  "view.reportSlow": command({
+    description:
+      "A window reports moments the person may have felt as slow: input whose result took long to show, and frames that took long to draw. The core writes them to its log.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({
+      slow: z
+        .array(
+          z.object({
+            kind: z.enum(["input", "frame"]),
+            /** The input, such as "click", or "frame". */
+            name: z.string().max(100),
+            /** What the input reached, such as a button's label, or what ran during the frame. */
+            target: z.string().max(300),
+            ms: z.number().nonnegative(),
+            /** When it began, in milliseconds since the Unix epoch. */
+            at: z.number(),
+            /** How the time split, such as the wait before handling the input. */
+            detail: z.string().max(300),
+          }),
+        )
+        .max(50),
+    }),
     output: z.void(),
   }),
   "view.reportFocus": command({

@@ -1,4 +1,5 @@
-import type { CameraProjection, Vec3 } from "@arcue/scene";
+import type { CameraProjection } from "./anchor";
+import type { Vec3 } from "./math";
 
 const SIDES = ["front", "front left", "left side", "back left", "back", "back right", "right side", "front right"];
 

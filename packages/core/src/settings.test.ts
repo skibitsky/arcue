@@ -49,6 +49,40 @@ describe("SettingsStore", () => {
     expect(platform.heldLocks()).toEqual([]);
   });
 
+  it("keeps each agent's settings apart, and the agents and fields this build does not know", async () => {
+    const { platform, settings } = store({
+      [SETTINGS]: JSON.stringify({
+        coordinates: "y-up",
+        agents: { later: { connected: true }, codex: { model: 7, effort: "high" } },
+      }),
+    });
+    await expect(settings.load()).resolves.toEqual({ coordinates: "y-up", agents: { codex: { effort: "high" } } });
+    await expect(
+      settings.update((current) => ({ agents: { codex: { ...current.agents?.codex, connected: true } } })),
+    ).resolves.toEqual({ coordinates: "y-up", agents: { codex: { connected: true, effort: "high" } } });
+    await settings.update((current) => ({ agents: { codex: { ...current.agents?.codex, model: "gpt-5.5-mini" } } }));
+    await expect(onDisk(platform)).resolves.toEqual({
+      coordinates: "y-up",
+      agents: { later: { connected: true }, codex: { connected: true, model: "gpt-5.5-mini", effort: "high" } },
+    });
+    await platform.writeFile(
+      SETTINGS,
+      JSON.stringify({ coordinates: "y-up", agents: { codex: { connected: true, model: "gpt-5.5", speed: "fast" } } }),
+    );
+    await settings.reload();
+    await settings.update({ authorName: "Ana" });
+    await settings.update({ agents: { codex: { model: undefined } } });
+    await expect(onDisk(platform)).resolves.toEqual({
+      coordinates: "y-up",
+      authorName: "Ana",
+      agents: { codex: { connected: true, speed: "fast" } },
+    });
+    await platform.writeFile(SETTINGS, JSON.stringify({ coordinates: "y-up", agents: "none" }));
+    await expect(settings.reload()).resolves.toEqual({ coordinates: "y-up" });
+    await settings.update({ agents: { codex: { connected: false } } });
+    await expect(onDisk(platform)).resolves.toEqual({ coordinates: "y-up", agents: { codex: { connected: false } } });
+  });
+
   it.each([
     ["broken JSON", "{ half written"],
     ["an array", "[1, 2]"],

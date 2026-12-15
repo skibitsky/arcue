@@ -1,7 +1,12 @@
 import type {
+  AgentProviderId,
+  AgentSettings,
+  AgentStatus,
   AssetInspection,
   AssetSummary,
   AssetWarning,
+  ChatChange,
+  ChatState,
   CommandArgs,
   CommandInput,
   CommandName,
@@ -53,6 +58,10 @@ export interface FakeCoreOptions {
   inspect?: (path: string) => AssetInspection | null;
   /** What `composition.fileRoles` reports for a file, or null when it cannot. */
   roles?: (file: string) => QueryOutput<"composition.fileRoles"> | null;
+  /** The agents the core reports. Their chats start empty and change only with `simulateChat`. */
+  agents?: readonly AgentStatus[];
+  /** The settings the core starts with. */
+  settings?: Settings;
   now?: () => Date;
 }
 
@@ -103,6 +112,7 @@ export class FakeCoreClient implements CoreClient {
   readonly #assets = new Map<string, FakeAsset>();
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
+  readonly #chats = new Map<string, ChatState>();
   readonly #calls: { name: string; input: unknown }[] = [];
   #window: WindowHandler | null = null;
   #nextAsset = 1;
@@ -110,9 +120,24 @@ export class FakeCoreClient implements CoreClient {
   #lastPrompt: string | null = null;
   #eventsMuted = false;
   #settings: Settings = { coordinates: "y-up" };
+  #agents: AgentStatus[];
 
   constructor(options: FakeCoreOptions) {
     this.#options = options;
+    this.#settings = structuredClone(options.settings ?? this.#settings);
+    this.#agents = [...(options.agents ?? [])];
+  }
+
+  /** Reports an agent's new state to the windows, as the core does when it changes. */
+  simulateAgent(status: AgentStatus): void {
+    this.#agents = this.#agents.map((entry) => (entry.provider === status.provider ? status : entry));
+    this.#emit("agent.changed", { status });
+  }
+
+  #agentSettings(provider: AgentProviderId, change: AgentSettings): void {
+    const agents = { ...this.#settings.agents, [provider]: { ...this.#settings.agents?.[provider], ...change } };
+    this.#settings = { ...this.#settings, agents };
+    this.#emit("settings.changed", { settings: structuredClone(this.#settings) });
   }
 
   get connectionState(): ConnectionState {
@@ -226,6 +251,41 @@ export class FakeCoreClient implements CoreClient {
   }
 
   /** Simulates the core finding an earlier review that only the meshes match, and offering it. */
+  /** Changes an asset's chat as a running agent would. */
+  simulateChat(assetId: string, changes: ChatChange[]): void {
+    let chat = this.#chat(assetId);
+    for (const change of changes) {
+      if (change.type === "state") {
+        const { type: _type, ...state } = change;
+        chat = { ...chat, ...state };
+      } else if (change.type === "item") chat = { ...chat, items: [...chat.items, change.item] };
+    }
+    chat = { ...chat, version: chat.version + 1 };
+    this.#chats.set(assetId, chat);
+    this.#emit("chat.changed", { assetId, version: chat.version, changes });
+  }
+
+  #chat(assetId: string): ChatState {
+    const provider = this.#agents[0]?.provider;
+    if (!provider) noAgents();
+    const chat = this.#chats.get(assetId) ?? {
+      version: 0,
+      provider,
+      status: "idle",
+      startedAt: null,
+      items: [],
+      queue: [],
+      paused: false,
+      loading: false,
+      retrying: null,
+      title: null,
+      earlier: null,
+      frozen: null,
+    };
+    this.#chats.set(assetId, chat);
+    return chat;
+  }
+
   simulateOffer(assetId: string, candidate: ReviewCandidate): void {
     this.#asset(assetId).candidates = [candidate];
     this.#emit("review.offered", { assetId, candidate });
@@ -763,6 +823,7 @@ export class FakeCoreClient implements CoreClient {
       this.#asset(assetId).viewState = state;
     },
     "view.reportFocus": () => {},
+    "view.reportSlow": () => {},
     "view.showAsset": async (args) => {
       await this.#window?.({ kind: "command", name: "view.showAsset", input: args });
     },
@@ -793,9 +854,61 @@ export class FakeCoreClient implements CoreClient {
     "view.highlightSubject": () => {},
     "view.selectComment": () => {},
     "view.screenshot": () => ({ png: new Uint8Array() }),
+    "agent.check": () => {
+      if (!this.#agents.length) noAgents();
+    },
+    "agent.cancelSignIn": () => noAgents(),
+    "agent.signOut": (args) => {
+      if (!this.#agents.length) noAgents();
+      this.#agentSettings(args.provider, { connected: false });
+    },
+    "agent.connect": (args) => {
+      if (!this.#agents.length) noAgents();
+      this.#agentSettings(args.provider, { connected: true });
+      return { url: null };
+    },
+    "agent.configure": (args) => {
+      if (!this.#agents.length) noAgents();
+      this.#agentSettings(args.provider, {
+        ...(args.model === undefined ? {} : { model: args.model ?? undefined }),
+        ...(args.effort === undefined ? {} : { effort: args.effort ?? undefined }),
+      });
+    },
+    "agent.install": () => noAgents(),
+    "agent.restart": () => noAgents(),
+    "chat.send": () => noAgents(),
+    "chat.stop": () => noAgents(),
+    "chat.resume": () => noAgents(),
+    "chat.unqueue": () => noAgents(),
+    "chat.answer": () => noAgents(),
+    "chat.clear": ({ assetId }) => {
+      if (!this.#agents.length) noAgents();
+      const before = this.#chat(assetId);
+      const state = {
+        ...before,
+        items: [],
+        queue: [],
+        paused: false,
+        status: "idle" as const,
+        startedAt: null,
+        retrying: null,
+        title: null,
+        earlier: null,
+        frozen: null,
+        version: before.version + 1,
+      };
+      this.#chats.set(assetId, state);
+      this.#emit("chat.changed", { assetId, version: state.version, changes: [{ type: "reset", state }] });
+    },
   };
 
   readonly #queries: QueryHandlers = {
+    "agent.status": () => ({ providers: [...this.#agents] }),
+    "chat.get": ({ assetId }) => this.#chat(assetId),
+    "chat.earlier": ({ assetId }) => {
+      this.#chat(assetId);
+      return { items: [], earlier: null };
+    },
     "settings.get": () => this.#settings,
     "asset.list": () => ({ assets: [...this.#assets.values()].map((asset) => asset.summary) }),
     "review.get": ({ assetId }) => this.#asset(assetId).review,
@@ -871,4 +984,8 @@ export class FakeCoreClient implements CoreClient {
       return { prompt: lines.join("\n") };
     },
   };
+}
+
+function noAgents(): never {
+  throw new ArcueError("unavailable", "Agents don't run here.");
 }

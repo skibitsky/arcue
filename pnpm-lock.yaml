@@ -258,6 +258,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@arcue/agents':
+        specifier: workspace:*
+        version: link:../agents
       '@arcue/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -315,6 +318,9 @@ importers:
 
   packages/platform-node:
     dependencies:
+      '@arcue/agents':
+        specifier: workspace:*
+        version: link:../agents
       '@arcue/core':
         specifier: workspace:*
         version: link:../core

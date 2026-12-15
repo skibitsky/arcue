@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["src", "../../types/runtime.d.ts"]
+  "include": ["src", "dev", "../../types/runtime.d.ts"]
 }

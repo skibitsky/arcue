@@ -1,4 +1,8 @@
+import { AgentProblemError, type AgentProvider } from "@arcue/agents";
 import type {
+  AgentProviderId,
+  AgentSettings,
+  AgentStatus,
   AssetInspection,
   AssetVersion,
   AssetWarning,
@@ -23,6 +27,7 @@ import type {
 } from "@arcue/protocol";
 import {
   ArcueError,
+  agentChoice,
   animatesModel,
   COMPOSITION_VERSION,
   commands,
@@ -35,6 +40,8 @@ import {
 } from "@arcue/protocol";
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
+import { blockedBy, ChatService, type SentRound } from "./chat";
+import { describeModel, describeView } from "./chat-context";
 import { CommentIds } from "./comment-ids";
 import {
   hasExtension,
@@ -139,11 +146,19 @@ export interface ArcueCoreOptions {
    * programs. By default they surface as unhandled rejections; the desktop host logs them instead.
    */
   onError?: ListenerErrorHandler;
+  /** Receives what agents report that helps explain a failure later, such as their program's last words. */
+  log?: (message: string) => void;
 }
 
 const VIEW_SHOW_ASSET = "view.showAsset";
 /** How long a page that reopens a saved tab may take its asset back from a page of its view that adopted it. */
 const TAKE_BACK_MS = 30_000;
+/** How long a window has to answer a command the core passes on, such as a screenshot, before the caller hears it failed. */
+const WINDOW_ANSWER_MS = 30_000;
+/** The prefix of the log lines that say what a window found slow. */
+const UI_TRACE_PREFIX = "ui-trace ";
+/** A window's answer this slow goes to the log. */
+const SLOW_WINDOW_MS = 1000;
 const VIEW_RELEASE_ASSET = "view.releaseAsset";
 
 /** Where an asset shows: a window and its view, or with a null window the view whose page the core holds it for. */
@@ -187,6 +202,7 @@ export class ArcueCore {
   readonly #platform: Platform;
   readonly #settings: SettingsStore;
   readonly #windows = new WindowRegistry();
+  readonly #log: (message: string) => void;
   readonly #connections = new Set<string>();
   /** Opens run one at a time, so two opens of one file share a tab. */
   readonly #opening = new Serial();
@@ -199,6 +215,14 @@ export class ArcueCore {
   readonly #formatClockTime: (epochMs: number) => string;
   readonly #onError: ListenerErrorHandler;
   readonly #commentIds = new CommentIds();
+  readonly #providers = new Map<AgentProviderId, AgentProvider>();
+  /** Agents whose sign-in `agent.connect` started, which become connected once it ends. */
+  readonly #connecting = new Set<AgentProviderId>();
+  /** Agents that `agent.connect` or `agent.signOut` is setting up, whose sign-in the settings don't choose meanwhile. */
+  readonly #settingUp = new Set<AgentProviderId>();
+  /** Agents whose sign-in `agent.connect` is starting. */
+  readonly #startingSignIn = new Set<AgentProviderId>();
+  readonly #chats: ChatService;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
   #holds = 0;
@@ -208,20 +232,68 @@ export class ArcueCore {
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
     await core.#settings.start(core.#onError);
+    await core.#applySignIns();
     return core;
   }
 
   private constructor(options: ArcueCoreOptions) {
     this.#platform = options.platform;
     this.registry = options.registry ?? new CommandRegistry();
-    this.#settings = new SettingsStore(options.platform, (settings) =>
-      this.registry.emit("settings.changed", { settings }),
-    );
+    this.#settings = new SettingsStore(options.platform, (settings) => {
+      this.registry.emit("settings.changed", { settings });
+      this.#applySignIns().catch(this.#onError);
+    });
     this.#stabilityIntervalMs = options.stabilityIntervalMs ?? 300;
     this.#importTimeoutMs = options.importTimeoutMs ?? 120_000;
     this.#showAssetTimeoutMs = options.showAssetTimeoutMs ?? 10_000;
     this.#formatClockTime = options.formatClockTime ?? localClockTime;
     this.#onError = options.onError ?? reportListenerError;
+    const log = options.log ?? (() => undefined);
+    this.#log = log;
+    for (const provider of options.platform.agents?.createProviders({ clock: options.platform.clock, log }) ?? []) {
+      this.#providers.set(provider.id, provider);
+      provider.onStatus((status) => {
+        this.registry.emit("agent.changed", { status });
+        this.#settleConnect(status);
+        this.#adoptSignIn(status);
+      });
+    }
+    this.#chats = new ChatService({
+      platform: options.platform,
+      providers: [...this.#providers.values()],
+      log,
+      connected: (provider) => this.#settings.current.agents?.[provider.id]?.connected === true,
+      tools: options.platform.agents?.tools ?? null,
+      choice: (provider) => {
+        const { model, effort } = agentChoice(provider.status, this.#settings.current.agents?.[provider.id]);
+        return { ...(model ? { model: model.id } : {}), ...(effort ? { effort: effort.id } : {}) };
+      },
+      asset: (assetId) => {
+        const asset = this.#asset(assetId);
+        const review = asset.session.review;
+        return {
+          path: asset.path,
+          name: asset.name,
+          location: asset.session.location,
+          queued: review.queue,
+          commentText: (commentId) => review.comments.find((comment) => comment.id === commentId)?.text ?? null,
+          holdVersion: () => asset.holdVersion(),
+          rounds: new Map(review.rounds.map((round) => [round.number, round.comments])),
+          summary: asset.scene ? describeModel(asset.scene) : null,
+          view: describeView(asset.scene, asset.viewState),
+        };
+      },
+      sendRound: (assetId) => {
+        const asset = this.#asset(assetId);
+        return this.#inCompositionLine(asset, async () => {
+          const sent = await this.#saveRound(asset, this.#localUser());
+          this.registry.emit("round.copied", { assetId: asset.id, round: sent.round });
+          return sent;
+        });
+      },
+      emit: (assetId, version, changes) => this.registry.emit("chat.changed", { assetId, version, changes }),
+      onError: (error) => this.#onError(error),
+    });
     this.#registerHandlers();
   }
 
@@ -240,7 +312,12 @@ export class ArcueCore {
       throw new ArcueError("conflict", `A connection named "${options.connection}" is already open.`);
     }
     const user = options.user ?? (options.caller === "window" ? () => this.#localUser() : undefined);
-    const peer = serveEndpoint(this.registry, endpoint, { ...options, user });
+    const peer = serveEndpoint(this.registry, endpoint, {
+      ...options,
+      user,
+      onUnreadable: (message) =>
+        this.#log(`${options.connection} sent a message Arcue can't read: ${describeUnreadable(message)}`),
+    });
     this.#connections.add(options.connection);
     peer.onClose(() => this.#connections.delete(options.connection));
     if (options.caller === "window") {
@@ -264,16 +341,18 @@ export class ArcueCore {
       }
       await Promise.allSettled([...this.#pending]);
     }
+    await this.#chats.idle();
   }
 
   /**
-   * Refuses new opens and settings changes, waits for opens in flight, closes every asset and waits for pending
-   * settings saves, then disposes. Parses in flight are not waited for: they save nothing once their asset is closed.
+   * Refuses new opens and settings changes, waits for opens in flight, closes every asset and waits for pending chat
+   * and settings saves, then disposes. Parses in flight are not waited for: they save nothing once their asset is closed.
    */
   async shutdown(): Promise<void> {
     this.#stopping = true;
     await this.#opening.run(async () => undefined);
     await Promise.all([...this.#assets.keys()].map((id) => this.#close(id).catch(() => undefined)));
+    await this.#chats.idle();
     await this.#settings.idle();
     this.dispose();
   }
@@ -283,6 +362,8 @@ export class ArcueCore {
    * nothing from now on, not even a change already in flight.
    */
   dispose(): void {
+    this.#chats.dispose();
+    for (const provider of this.#providers.values()) provider.dispose();
     for (const asset of this.#assets.values()) {
       asset.session.dispose();
       this.#stop(asset);
@@ -350,6 +431,10 @@ export class ArcueCore {
       registry.handleCommand("view.moveAsset", (args, context) =>
         this.#opening.run(() => this.#move(args.assetId, context, args)),
       ),
+      registry.handleCommand("view.reportSlow", (args, context) => {
+        for (const entry of args.slow)
+          this.#log(`${UI_TRACE_PREFIX}${JSON.stringify({ window: context.connection, ...entry })}`);
+      }),
       registry.handleCommand("view.reportFocus", (_args, context) => {
         if (context.caller === "window" && context.connection !== null) this.#windows.focus(context.connection);
       }),
@@ -364,6 +449,68 @@ export class ArcueCore {
           }
         }),
       ),
+      registry.handleQuery("agent.status", () => ({
+        providers: [...this.#providers.values()].map((provider) => provider.status),
+      })),
+      registry.handleCommand("agent.check", async (args) => {
+        await this.#agent(args.provider, (provider) => provider.check());
+      }),
+      registry.handleCommand("agent.cancelSignIn", (args) => {
+        this.#connecting.delete(args.provider);
+        return this.#agent(args.provider, async (provider) => {
+          await provider.cancelSignIn();
+          await provider.useOwnSignIn(this.#ownSignIn(args.provider));
+        });
+      }),
+      registry.handleCommand("agent.connect", (args) => this.#connect(args.provider)),
+      registry.handleCommand("agent.configure", async (args) => {
+        const provider = this.#providers.get(args.provider);
+        if (!provider) throw new ArcueError("unavailable", "Agents don't run here. Use the Arcue desktop app to chat.");
+        const { model, effort } = args;
+        if (typeof model === "string" && !provider.status.models.some((offered) => offered.id === model)) {
+          throw new ArcueError("invalid-input", `${provider.name} doesn't offer ${model}.`);
+        }
+        if (typeof effort === "string") {
+          const chosen = this.#settings.current.agents?.[args.provider];
+          const inUse = agentChoice(
+            provider.status,
+            model === undefined ? chosen : { model: model ?? undefined },
+          ).model;
+          if (!inUse?.efforts.some((offered) => offered.id === effort)) {
+            throw new ArcueError(
+              "invalid-input",
+              `${inUse?.name ?? provider.name} doesn't offer the effort ${effort}.`,
+            );
+          }
+        }
+        await this.#agentSettings(args.provider, {
+          ...(model === undefined ? {} : { model: model ?? undefined }),
+          ...(effort === undefined ? {} : { effort: effort ?? undefined }),
+        });
+      }),
+      registry.handleCommand("agent.signOut", (args) =>
+        this.#settingUpAgent(args.provider, async (provider) => {
+          this.#connecting.delete(args.provider);
+          const own = provider.status.ownSignIn;
+          await this.#agentSettings(args.provider, { connected: false, ownSignIn: undefined });
+          if (own) await provider.signOut();
+          await provider.useOwnSignIn(true);
+        }),
+      ),
+      registry.handleCommand("agent.install", async (args) => {
+        await this.#agent(args.provider, (provider) => provider.install());
+      }),
+      registry.handleCommand("agent.restart", async (args) => {
+        await this.#agent(args.provider, (provider) => provider.restart());
+      }),
+      registry.handleQuery("chat.get", (args) => this.#chats.get(args.assetId)),
+      registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.assetId, args.before)),
+      registry.handleCommand("chat.send", (args) => this.#chats.send(args.assetId, args.text, args.when, args.itemId)),
+      registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.assetId)),
+      registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.assetId, args.itemId)),
+      registry.handleCommand("chat.unqueue", (args) => ({ queued: this.#chats.unqueue(args.assetId, args.id) })),
+      registry.handleCommand("chat.answer", (args) => this.#chats.answer(args.assetId, args.itemId, args.answer)),
+      registry.handleCommand("chat.clear", (args) => this.#chats.clear(args.assetId)),
       registry.handleQuery("asset.list", () => ({ assets: [...this.#assets.values()].map((asset) => asset.summary) })),
       registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review),
       registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })),
@@ -419,7 +566,16 @@ export class ArcueCore {
       this.registry.handleCommand(name, async (args) => {
         const asset = this.#asset(assetIdOf(args));
         if (!this.#windows.has(asset.window)) throw new ArcueError("unavailable", `No window shows ${asset.name}.`);
-        const output = await this.#windows.request(asset.window, name, args);
+        const clock = this.#platform.clock;
+        const started = clock.now();
+        const took = () => clock.now() - started;
+        const output = await this.#windows
+          .request(asset.window, name, args, { ms: WINDOW_ANSWER_MS, clock })
+          .catch((error: unknown) => {
+            this.#log(`The window failed "${name}" after ${took()} ms: ${errorText(error)}`);
+            throw error;
+          });
+        if (took() >= SLOW_WINDOW_MS) this.#log(`The window answered "${name}" in ${took()} ms`);
         if (output === undefined) return output as CommandOutput<Name>;
         const checked = commands[name].output.safeParse(output);
         if (!checked.success) throw new ArcueError("internal", `The window answered "${name}" with an invalid result.`);
@@ -449,6 +605,121 @@ export class ArcueCore {
 
   #newCommentId(): string {
     return this.#commentIds.next(this.#platform.clock.now());
+  }
+
+  /**
+   * Gets the agent ready to chat: downloads its program when it can and needs to, then takes the account it is signed
+   * in to, or starts a sign-in that `#settleConnect` finishes.
+   */
+  #connect(id: AgentProviderId): Promise<{ url: string | null }> {
+    return this.#settingUpAgent(id, async (provider) => {
+      let status = await readied(provider);
+      if (status.state === "signed-out" && !status.ownSignIn) {
+        await provider.useOwnSignIn(true);
+        status = await readied(provider);
+      }
+      if (status.state === "ready") {
+        this.#connecting.delete(id);
+        await this.#agentSettings(id, { connected: true, ownSignIn: status.ownSignIn || undefined });
+        return { url: null };
+      }
+      if (status.state !== "signed-out" && status.state !== "signing-in") {
+        const reason = status.problem?.message ?? blockedBy(status, provider.name);
+        throw new ArcueError("unavailable", reason ?? `${provider.name} isn't ready yet. Try again.`);
+      }
+      this.#connecting.add(id);
+      this.#startingSignIn.add(id);
+      let url: string;
+      try {
+        url = await provider.signIn();
+      } catch (error) {
+        this.#connecting.delete(id);
+        throw error;
+      } finally {
+        this.#startingSignIn.delete(id);
+      }
+      this.#settleConnect(provider.status);
+      return { url };
+    });
+  }
+
+  /**
+   * Marks an agent connected once the sign-in `#connect` started ends signed in. What the agent reports while the
+   * sign-in starts, such as the end of an earlier sign-in it replaces, doesn't count.
+   */
+  #settleConnect(status: AgentStatus): void {
+    if (!this.#connecting.has(status.provider) || this.#startingSignIn.has(status.provider)) return;
+    if (status.state === "signing-in" || status.state === "starting" || status.state === "installing") return;
+    const id = status.provider;
+    this.#connecting.delete(id);
+    if (status.state !== "ready") return;
+    this.#settingUp.add(id);
+    this.#agentSettings(id, { connected: true, ownSignIn: status.ownSignIn || undefined })
+      .catch(this.#onError)
+      .finally(() => this.#settingUp.delete(id));
+  }
+
+  /**
+   * Takes the account the agent's other apps on this computer are signed in to, until the person sets the agent up or
+   * signs out in Arcue.
+   */
+  #adoptSignIn(status: AgentStatus): void {
+    const id = status.provider;
+    if (status.state !== "ready" || status.ownSignIn || this.#stopping) return;
+    if (this.#connecting.has(id) || this.#settingUp.has(id)) return;
+    if (this.#settings.current.agents?.[id]?.connected !== undefined) return;
+    this.#settingUp.add(id);
+    this.#agentSettings(id, { connected: true })
+      .catch(this.#onError)
+      .finally(() => this.#settingUp.delete(id));
+  }
+
+  /**
+   * Whether the settings choose Arcue's own sign-in for the agent: once it is set up with one, and after the person
+   * signed out in Arcue, so that the next sign-in can be another account.
+   */
+  #ownSignIn(id: AgentProviderId): boolean {
+    const entry = this.#settings.current.agents?.[id];
+    return entry?.connected === false || (entry?.connected === true && entry.ownSignIn === true);
+  }
+
+  /** Puts each agent on the sign-in its settings choose, unless it is being set up or signing in. */
+  async #applySignIns(): Promise<void> {
+    for (const provider of this.#providers.values()) {
+      if (this.#settingUp.has(provider.id) || this.#connecting.has(provider.id)) continue;
+      await provider.useOwnSignIn(this.#ownSignIn(provider.id));
+    }
+  }
+
+  async #settingUpAgent<Result>(
+    id: AgentProviderId,
+    task: (provider: AgentProvider) => Promise<Result>,
+  ): Promise<Result> {
+    this.#settingUp.add(id);
+    try {
+      return await this.#agent(id, task);
+    } finally {
+      this.#settingUp.delete(id);
+    }
+  }
+
+  /** Changes one agent's settings, keeping what `change` leaves out. */
+  async #agentSettings(id: AgentProviderId, change: AgentSettings): Promise<void> {
+    if (this.#stopping) throw new ArcueError("unavailable", "Arcue is stopping.");
+    await this.#settings.update({ agents: { [id]: change } });
+  }
+
+  async #agent<Result>(id: AgentProviderId, task: (provider: AgentProvider) => Promise<Result>): Promise<Result> {
+    const provider = this.#providers.get(id);
+    if (!provider) throw new ArcueError("unavailable", "Agents don't run here. Use the Arcue desktop app to chat.");
+    try {
+      return await task(provider);
+    } catch (error) {
+      if (error instanceof AgentProblemError) {
+        throw new ArcueError("unavailable", error.problem.message, { cause: error });
+      }
+      throw error;
+    }
   }
 
   /** The person the `authorName` setting names, who acts through the windows. */
@@ -888,6 +1159,7 @@ export class ArcueCore {
 
   #stop(asset: OpenAsset): void {
     asset.closed = true;
+    this.#chats.close(asset.id);
     for (const stop of asset.stopWatching.splice(0)) stop();
     for (const stop of asset.compositionWatchers.values()) stop();
     asset.compositionWatchers.clear();
@@ -1987,9 +2259,25 @@ export class ArcueCore {
     author: Author | undefined,
   ): Promise<CommandOutput<"round.copy">> {
     const asset = this.#asset(assetId);
+    const { round, prompt } = await this.#saveRound(asset, author);
+    let copiedToClipboard = false;
+    if (clipboard) {
+      try {
+        await this.#platform.writeClipboard(prompt);
+        copiedToClipboard = true;
+      } catch {
+        copiedToClipboard = false;
+      }
+    }
+    this.registry.emit("round.copied", { assetId: asset.id, round });
+    return { round, prompt, copiedToClipboard };
+  }
+
+  /** Saves the queued comments as the next round, with its screenshots, `round.json` and `prompt.md`. */
+  async #saveRound(asset: OpenAsset, author: Author | undefined): Promise<SentRound> {
     const reviewFolder = asset.location.folder;
     await this.#settings.reload();
-    const { round, prompt } = await asset.session.run(async (review) => {
+    return asset.session.run(async (review) => {
       const { scene, version } = asset.loaded();
       if (review.queue.length === 0) throw new ArcueError("conflict", "The queue has no comments to copy.");
       const folderOf = (number: number) => joinPath(reviewFolder, "rounds", `round-${number}`);
@@ -2036,9 +2324,10 @@ export class ArcueCore {
       const summary: RoundSummary = { number: round, createdAt: now, version, comments: [...review.queue] };
       if (author) summary.author = author;
       const next: ReviewFile = { ...review, comments, queue: [], rounds: [...review.rounds, summary] };
+      const images = [...screenshots.keys()].map((id) => joinPath(folder, `${id}.png`));
       return {
         next,
-        result: { round, prompt },
+        result: { round, prompt, comments: [...review.queue], images },
         clearHistory: true,
         prepare: async () => {
           for (const [id, bytes] of screenshots)
@@ -2055,17 +2344,6 @@ export class ArcueCore {
         afterSave: () => this.#removeUnusedScreenshots(asset, next).catch((error: unknown) => this.#onError(error)),
       };
     });
-    let copiedToClipboard = false;
-    if (clipboard) {
-      try {
-        await this.#platform.writeClipboard(prompt);
-        copiedToClipboard = true;
-      } catch {
-        copiedToClipboard = false;
-      }
-    }
-    this.registry.emit("round.copied", { assetId: asset.id, round });
-    return { round, prompt, copiedToClipboard };
   }
 
   /**
@@ -2242,4 +2520,24 @@ function buffersIn(value: unknown): ArrayBuffer[] {
 function localClockTime(epochMs: number): string {
   const date = new Date(epochMs);
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Where the agent stands once it runs: started again after it gave up, and downloaded when missing or outdated. */
+async function readied(provider: AgentProvider): Promise<AgentStatus> {
+  let status = await provider.check();
+  if (status.state === "failed") status = await provider.restart();
+  if ((status.state === "missing" || status.state === "outdated") && status.installable) {
+    status = await provider.install();
+  }
+  return status;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** What a dropped message was, in a few words, without its content. */
+function describeUnreadable(message: unknown): string {
+  if (message === null || typeof message !== "object") return String(message);
+  return `an object with ${Object.keys(message).slice(0, 8).join(", ") || "no keys"}`;
 }

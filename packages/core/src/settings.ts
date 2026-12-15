@@ -1,13 +1,37 @@
-import type { ListenerErrorHandler, Settings } from "@arcue/protocol";
-import { settingsSchema } from "@arcue/protocol";
+import type { AgentProviderId, AgentSettings, ListenerErrorHandler, Settings } from "@arcue/protocol";
+import { agentProviderIdSchema, agentSettingsSchema, settingsSchema } from "@arcue/protocol";
+import { z } from "zod";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import { SETTINGS_LOCK } from "./review-store";
 import { Serial } from "./serial";
 
+const storedAgentSettingsSchema = z
+  .object({
+    connected: agentSettingsSchema.shape.connected.catch(undefined),
+    model: agentSettingsSchema.shape.model.catch(undefined),
+    effort: agentSettingsSchema.shape.effort.catch(undefined),
+    ownSignIn: agentSettingsSchema.shape.ownSignIn.catch(undefined),
+  })
+  .catch({});
+
+/** Keeps the settings of agents this build does not know, so that a newer build's survive a write. */
+const storedAgentsSchema = z
+  .record(z.string(), z.unknown())
+  .transform((entries) => {
+    const known: Partial<Record<AgentProviderId, AgentSettings>> = {};
+    for (const id of agentProviderIdSchema.options) {
+      if (entries[id] !== undefined) known[id] = storedAgentSettingsSchema.parse(entries[id]);
+    }
+    return known;
+  })
+  .optional()
+  .catch(undefined);
+
 const storedSettingsSchema = settingsSchema.extend({
   coordinates: settingsSchema.shape.coordinates.catch("y-up"),
   authorName: settingsSchema.shape.authorName.catch(undefined),
+  agents: storedAgentsSchema,
 });
 
 export const defaultSettings: Settings = { coordinates: "y-up" };
@@ -74,16 +98,34 @@ export class SettingsStore {
 
   /**
    * Holds the settings lock, reads the file again, and writes it with `change` applied, every key it does not know
-   * kept and the keys it knows made valid. A file that is not a JSON object is first renamed to settings.broken.json.
-   * Calls `changed` when the settings differ. A read that fails for another reason rejects and writes nothing.
+   * kept and the keys it knows made valid. `change` can be a function of the settings in the file. An agent's settings
+   * change only the fields they name, and a field set to undefined is removed. A file that is not a JSON object is first renamed to settings.broken.json. Calls
+   * `changed` when the settings differ. A read that fails for another reason rejects and writes nothing.
    */
-  update(change: Partial<Settings>): Promise<Settings> {
+  update(change: Partial<Settings> | ((current: Settings) => Partial<Settings>)): Promise<Settings> {
     return this.#serial.run(async () => {
       const unlock = await this.#platform.lock(this.#platform.appDataDir, SETTINGS_LOCK);
       try {
-        const merged: Record<string, unknown> = { ...(await this.#readRaw()), ...change };
+        const raw = await this.#readRaw();
+        const patch = typeof change === "function" ? change(storedSettingsSchema.parse(raw)) : change;
+        const merged: Record<string, unknown> = { ...raw, ...patch };
+        if (patch.agents !== undefined) {
+          const agents = { ...objectOf(raw.agents) };
+          for (const [id, entry] of Object.entries(patch.agents)) agents[id] = { ...objectOf(agents[id]), ...entry };
+          merged.agents = agents;
+        }
         const known = storedSettingsSchema.parse(merged);
-        for (const key of Object.keys(storedSettingsSchema.shape)) merged[key] = known[key as keyof Settings];
+        for (const key of Object.keys(storedSettingsSchema.shape)) {
+          if (key !== "agents") merged[key] = known[key as keyof Settings];
+        }
+        if (known.agents === undefined) merged.agents = undefined;
+        else {
+          const agents = { ...objectOf(merged.agents) };
+          for (const [id, entry] of Object.entries(known.agents)) {
+            agents[id] = withoutUndefined({ ...objectOf(agents[id]), ...entry });
+          }
+          merged.agents = agents;
+        }
         const written = Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== undefined));
         await this.#platform.writeFileAtomic(this.path, `${JSON.stringify(written, null, 2)}\n`);
         this.#set(known);
@@ -142,4 +184,12 @@ function parseObject(text: string): Record<string, unknown> | null {
 
 function sortedJson(settings: Settings): string {
   return JSON.stringify(Object.fromEntries(Object.entries(settings).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+}
+
+function objectOf(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function withoutUndefined(entry: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined));
 }

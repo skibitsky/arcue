@@ -5,6 +5,7 @@ export type { MemoryPlatformOptions } from "./memory-platform";
 export { MemoryPlatform } from "./memory-platform";
 export { basename, dirname, findGitRoot, joinPath, normalizePath, pathInside } from "./paths";
 export type {
+  AgentHost,
   Clock,
   DirectoryEntry,
   EntryKind,

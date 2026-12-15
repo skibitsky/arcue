@@ -33,6 +33,11 @@ export const assetSummarySchema = z.object({
    */
   earlierVersions: z.array(z.string().min(1)).optional(),
   /**
+   * One of `earlierVersions` that a comparison starts from: the version on screen when the agent started on the
+   * person's latest message in Arcue's chat. Absent when Arcue no longer holds it.
+   */
+  baseline: z.string().min(1).optional(),
+  /**
    * With `earlierVersions`: when the model file was last written for the version on screen and each earlier version, as
    * the core read it while loading that version in this run, by version id.
    */

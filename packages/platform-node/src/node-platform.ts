@@ -3,6 +3,7 @@ import type { Stats } from "node:fs";
 import { unwatchFile, watchFile } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import type {
+  AgentHost,
   Clock,
   DirectoryEntry,
   EntryKind,
@@ -30,6 +31,8 @@ export interface NodePlatformOptions {
   pathStyle?: PathStyle;
   /** How long one other holder may keep a lock before `lock` rejects as "timeout". Defaults to 15 seconds. */
   lockTimeoutMs?: number;
+  /** Runs agents, such as a `NodeAgentHost`. Without it the person cannot chat with an agent. */
+  agents?: AgentHost;
 }
 
 export const systemClock: Clock = {
@@ -41,6 +44,12 @@ export const systemClock: Clock = {
 };
 
 const RENAME_ATTEMPTS = 5;
+/**
+ * How often removing a folder tries again, and how far apart, when another program holds a file in it for a moment, as
+ * antivirus and indexing do on Windows.
+ */
+const REMOVE_RETRIES = 5;
+const REMOVE_RETRY_MS = 50;
 const POLL_INTERVAL_MS = 1000;
 const LOCK_TIMEOUT_MS = 15_000;
 
@@ -53,6 +62,7 @@ export class NodePlatform implements Platform {
   readonly #style: PathStyle;
   readonly #folders = new FolderWatchers();
   readonly #lockTimeoutMs: number;
+  readonly agents: AgentHost | undefined;
 
   constructor(options: NodePlatformOptions) {
     this.#style = options.pathStyle ?? hostPathStyle;
@@ -61,6 +71,7 @@ export class NodePlatform implements Platform {
     this.#startImportWorker = options.startImportWorker;
     this.#writeClipboard = options.writeClipboard ?? null;
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+    this.agents = options.agents;
   }
 
   async readFile(path: string): Promise<Uint8Array> {
@@ -114,7 +125,9 @@ export class NodePlatform implements Platform {
   async remove(path: string): Promise<void> {
     const target = normalizePath(path);
     if (dirname(target) === target) throw new ArcueError("invalid-input", "The root folder cannot be removed.");
-    await this.#call(target, (native) => rm(native, { recursive: true, force: true }));
+    await this.#call(target, (native) =>
+      rm(native, { recursive: true, force: true, maxRetries: REMOVE_RETRIES, retryDelay: REMOVE_RETRY_MS }),
+    );
   }
 
   async removeEmptyFolder(path: string): Promise<void> {
