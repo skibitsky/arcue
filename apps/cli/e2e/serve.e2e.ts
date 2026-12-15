@@ -33,7 +33,7 @@ interface PageProbe {
   };
 }
 
-const BUILT = fileURLToPath(new URL("../dist/plugins/arcue/skills/arcue/scripts", import.meta.url));
+const BUILT = fileURLToPath(new URL("../dist-local", import.meta.url));
 const SAMPLE = fileURLToPath(new URL("../../../samples/stone-striker.fbx", import.meta.url));
 const PORT = 4536;
 const OTHER_PORT = 4540;
@@ -179,8 +179,8 @@ function saveLogs(info: TestInfo): void {
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
-  temp = realpathSync(mkdtempSync(join(tmpdir(), "arcue-plugin-e2e-")));
-  scripts = join(temp, "plugin", "scripts");
+  temp = realpathSync(mkdtempSync(join(tmpdir(), "arcue-serve-e2e-")));
+  scripts = join(temp, "cli");
   cpSync(BUILT, scripts, { recursive: true });
   project = join(temp, "project");
   mkdirSync(join(project, ".git"), { recursive: true });

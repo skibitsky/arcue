@@ -47,9 +47,10 @@ describe("releaseNotes", () => {
     );
   });
 
-  it("says how to add Arcue to the Claude desktop app, from the app or with the release's extension, after the installers", () => {
-    expect(releaseNotes(input)).toContain(
-      "choose More info > Run anyway.\n\nTo use Arcue in the Claude desktop app, choose Add to Claude in Arcue's menu: Arcue on macOS, Help elsewhere. Without the Arcue app, open [Arcue.mcpb](https://github.com/skibitsky/arcue/releases/download/v1.2.0/Arcue.mcpb) in Claude.\n\n## Verify a download",
+  it("leaves a blank line before Verify a download, after the first-launch steps or without them", () => {
+    expect(releaseNotes(input)).toContain("choose More info > Run anyway.\n\n## Verify a download");
+    expect(releaseNotes({ ...input, macNotarized: true, windowsSigned: true })).toContain(
+      "INSTALL.md shows how to link it.\n\n## Verify a download",
     );
   });
 

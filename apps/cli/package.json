@@ -9,11 +9,14 @@
   },
   "scripts": {
     "build": "vite build",
-    "typecheck": "tsc -p tsconfig.json && tsc -p cards/tsconfig.json"
+    "build:local": "pnpm build && pnpm --filter @arcue/web build:local && node scripts/build-local.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p cards/tsconfig.json && tsc -p e2e/tsconfig.json",
+    "test:e2e": "pnpm build:local && playwright test"
   },
   "devDependencies": {
     "@arcue/ui": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",
+    "@playwright/test": "1.63.0",
     "@types/node": "catalog:",
     "@types/ws": "^8.18.2",
     "jsdom": "^30.1.2",

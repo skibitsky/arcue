@@ -13,11 +13,9 @@ import { buildOf, detachServe, OTHER_BUILD, otherBuild } from "./detach";
 import { bundledImportWorker, formatInspection, inspectFile } from "./inspect";
 import { connectForOpen, doesNotAnswer, inBrowser } from "./routing";
 import { bundledWebUi, startServer } from "./serve";
-import { ServeHere, startsItself } from "./serve-here";
 import { sessionView } from "./session-view";
 import { stopServe } from "./stop";
 
-const NODE_MAJOR = 24;
 const ANOTHER_VERSION = "It runs another version of Arcue, which can't share reviews with this arcue command.";
 
 export interface Output {
@@ -32,8 +30,6 @@ export interface RunOptions {
   webUi?: string;
   /** Resolves when `arcue serve` should stop. Defaults to the process receiving SIGINT, SIGTERM or SIGHUP. */
   stop?: Promise<void>;
-  /** The Node that runs `arcue.js`. Defaults to this process's. */
-  node?: { version: string; execPath: string };
   /** The Node and the arcue.js that `serve --detach` runs. Defaults to this process's Node and the bundled `arcue.js`. */
   self?: { execPath: string; script: string };
   /** Which arcue.js this is, for `serve.json` and `status`. Defaults to the build id of `self.script`. */
@@ -52,7 +48,7 @@ export interface RunOptions {
 
 /**
  * Runs the command line in an environment, which names the data folder and the agent session, and returns its exit
- * code: 0 on success, 1 on failure, 2 for a usage error, and 3 when `setup` runs on a Node older than 24.
+ * code: 0 on success, 1 on failure and 2 for a usage error.
  */
 export async function run(
   args: readonly string[],
@@ -86,24 +82,11 @@ export async function run(
         return await mcp(command, env, cwd, options);
       case "stop":
         return await stopServe(env, output, options);
-      case "setup":
-        return setup(output, options.node ?? { version: process.versions.node, execPath: process.execPath });
     }
   } catch (error) {
     output.err(`${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
-}
-
-function setup(output: Output, node: { version: string; execPath: string }): number {
-  if (Number(node.version.split(".")[0]) >= NODE_MAJOR) {
-    output.out(`Arcue runs on Node ${node.version} at ${node.execPath}, so there is nothing to set up.\n`);
-    return 0;
-  }
-  output.err(
-    `Arcue needs Node ${NODE_MAJOR} or later, and runs on Node ${node.version} at ${node.execPath}. Install Node ${NODE_MAJOR} or later and put it on PATH; with the agent plugin, run setup through the launcher in the skill's scripts folder.\n`,
-  );
-  return 3;
 }
 
 async function status(
@@ -343,18 +326,7 @@ async function mcp(
     );
     return code === 0 ? null : lines.join("").trim();
   };
-  const here = startsItself()
-    ? null
-    : new ServeHere({
-        userData: userDataDir(env),
-        importWorkerEntry: options.importWorkerEntry ?? bundledImportWorker,
-        webUi: options.webUi ?? bundledWebUi,
-        build: (await buildOf(options)) ?? undefined,
-        onError: (error) => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`),
-        onStopped: (message) => process.stderr.write(`${message}\n`),
-      });
   const startServe = async () => {
-    if (here) return here.start();
     let failure = await detach();
     if (failure?.includes(" is in use.")) failure = await detach(await anyFreePort());
     if (failure !== null) throw new Error(failure);
@@ -365,7 +337,7 @@ async function mcp(
       if (!isMissing(error)) throw error;
       throw new Error(`Arcue's ${name} page is missing from ${path}. Reinstall Arcue.`);
     });
-  const served = serveMcp({
+  await serveMcp({
     userData: userDataDir(env),
     view: sessionView(env, command.view),
     cwd,
@@ -375,18 +347,6 @@ async function mcp(
     cardHtml: () => page(bundledCardPage, "card"),
     viewHtml: () => page(bundledViewPage, "view"),
   });
-  if (!here) {
-    await served;
-    return 0;
-  }
-  const signals = stopSignal(options.stop);
-  try {
-    await Promise.race([served, signals.stopped]);
-  } finally {
-    signals.dispose();
-    options.onStopping?.();
-    await here.close();
-  }
   return 0;
 }
 

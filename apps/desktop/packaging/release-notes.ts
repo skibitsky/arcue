@@ -4,7 +4,6 @@ import { installers } from "./layout.ts";
 /** Which computer each release file is for, in the order the install table lists them. */
 const DOWNLOADS: { computer: string; platform: Platform; arch: Arch; kind: Installer["kind"] }[] = [
   { computer: "Mac with Apple silicon", platform: "darwin", arch: "arm64", kind: "dmg" },
-  { computer: "Mac with an Intel processor", platform: "darwin", arch: "x64", kind: "dmg" },
   { computer: "Windows on x64", platform: "win32", arch: "x64", kind: "setup" },
   { computer: "Windows on Arm", platform: "win32", arch: "arm64", kind: "setup" },
   { computer: "Debian or Ubuntu on x64", platform: "linux", arch: "x64", kind: "deb" },
@@ -12,9 +11,6 @@ const DOWNLOADS: { computer: string; platform: Platform; arch: Arch; kind: Insta
   { computer: "Other Linux on x64", platform: "linux", arch: "x64", kind: "tar" },
   { computer: "Other Linux on Arm", platform: "linux", arch: "arm64", kind: "tar" },
 ];
-
-/** The extension that adds `arcue mcp` to the Claude desktop app, which the Release workflow builds with the plugin's tools. */
-export const CLAUDE_EXTENSION = "Arcue.mcpb";
 
 export interface ReleaseNotesInput {
   /** The repository, as owner/name. */
@@ -68,8 +64,6 @@ export function releaseNotes({
       : `[INSTALL.md](${site}/blob/${tag}/INSTALL.md#desktop-app) has the steps for each computer, but its commands download the latest release: use the files above for this one.`,
     "The macOS, Windows and Debian installers put the `arcue` command on PATH; on macOS, choose Arcue > Install arcue Command. For a tarball, INSTALL.md shows how to link it.",
     ...(firstLaunch.length > 0 ? ["", "The first time you open it:", "", ...firstLaunch] : []),
-    "",
-    `To use Arcue in the Claude desktop app, choose Add to Claude in Arcue's menu: Arcue on macOS, Help elsewhere. Without the Arcue app, open [${CLAUDE_EXTENSION}](${site}/releases/download/${tag}/${CLAUDE_EXTENSION}) in Claude.`,
     "",
     "## Verify a download",
     "",

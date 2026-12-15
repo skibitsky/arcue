@@ -76,6 +76,7 @@ describe("the packaged app", () => {
 
   it("names each platform's installers without the version", () => {
     expect(installers("darwin", "arm64")).toEqual([{ kind: "dmg", file: "Arcue-mac-arm64.dmg" }]);
+    expect(installers("darwin", "x64")).toEqual([]);
     expect(installers("win32", "x64")).toEqual([{ kind: "setup", file: "Arcue-win-x64-setup.exe" }]);
     expect(installers("linux", "x64")).toEqual([
       { kind: "deb", file: "Arcue-linux-amd64.deb" },

@@ -5,13 +5,14 @@ import { fileURLToPath } from "node:url";
 import type { Options } from "@electron/packager";
 import { packager } from "@electron/packager";
 import { flipElectronFuses } from "../packaging/fuses.ts";
-import { appLayout, PRODUCT, parseArch, parsePlatform, parseVersion } from "../packaging/layout.ts";
+import { appLayout, isSupported, PRODUCT, parseArch, parsePlatform, parseVersion } from "../packaging/layout.ts";
 import { ENTITLEMENTS, macSigning } from "../packaging/signing.ts";
 import { compileCommand } from "../packaging/windows.ts";
 import { appRoot, buildProcesses, buildRenderer, dist } from "./bundles.ts";
 
 const platform = parsePlatform(process.argv[2] ?? process.platform);
 const arch = parseArch(process.argv[3] ?? process.arch);
+if (!isSupported(platform, arch)) throw new Error("Arcue for macOS is built for Apple silicon only.");
 
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const launcher = fileURLToPath(new URL("../packaging/arcue", import.meta.url));

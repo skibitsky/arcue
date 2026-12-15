@@ -113,9 +113,8 @@ async function runningWithin(env: NodeJS.ProcessEnv, ms: number): Promise<void> 
 }
 
 /**
- * Runs an `arcue open` until the app answers it, for up to 3 minutes. Under Rosetta, the app and its window's helpers
- * are translated as they first start, and without a GPU a window busy with its first models can outlast what the
- * command line waits for.
+ * Runs an `arcue open` until the app answers it, for up to 3 minutes. Without a GPU, a window busy with its first
+ * models can outlast what the command line waits for.
  */
 async function openOnceAnswered(args: readonly string[], env: NodeJS.ProcessEnv): Promise<Result> {
   const deadline = Date.now() + 180_000;
@@ -154,19 +153,14 @@ try {
   const help = await arcue(["help"], env);
   check(help.code === 0 && help.stdout.includes("Usage:"), "arcue help", help);
 
-  const setup = await arcue(["setup"], env);
-  const runtime = /Arcue runs on Node (\d+)\.\d+\.\d+ at (.+), so there is nothing to set up/.exec(setup.stdout);
-  check(runtime && Number(runtime[1]) >= 24, "arcue setup, on Node 24 or later", setup);
-  const node = runtime[2] ?? "";
-  check(/^arcue(\.exe)?$/i.test(basename(node)), `arcue runs on the app's own program, not on ${node},`, setup);
   if (expectedApp) {
-    check((await realpath(node)) === (await realpath(expectedApp)), `arcue runs on ${expectedApp}, not ${node},`);
-    const options = await execute(expectedApp, ["-e", "process.exit(0)"], {
+    const options = await execute(expectedApp, ["-p", "process.versions.node"], {
       ...env,
       ELECTRON_RUN_AS_NODE: "1",
       NODE_OPTIONS: "--require arcue-smoke-missing-module",
     });
     check(options.code === 0, `${expectedApp} as Node, ignoring NODE_OPTIONS,`, options);
+    check(Number(options.stdout.split(".")[0]) >= 24, `${expectedApp} as Node 24 or later`, options);
     const unset = await unsetFuses(expectedApp);
     check(unset.length === 0, `Setting the fuses ${unset.join(", ")} of ${expectedApp}`);
   }
@@ -201,7 +195,13 @@ try {
   const status = await statusOnceReady(env, [striker, beetle]);
   check(status.code === 0 && status.stdout.startsWith("The Arcue app is running (process "), "arcue status", status);
   check(allReady(status, [striker, beetle]), "arcue status lists both models as ready", status);
-  console.log(`${command} runs on ${node}, starts the app and opens models in it.`);
+  // The data folder had no launch.json, so arcue could start only the app whose Electron it runs on.
+  const launch = JSON.parse(await readFile(join(userData, "launch.json"), "utf8")) as { command: string };
+  const app = launch.command;
+  check(/^arcue(\.exe)?$/i.test(basename(app)), `arcue starts the app it runs on, not ${app},`);
+  if (expectedApp)
+    check((await realpath(app)) === (await realpath(expectedApp)), `arcue starts ${expectedApp}, not ${app},`);
+  console.log(`${command} runs on ${app}, starts it and opens models in it.`);
 } catch (error) {
   console.error(await appLogs(userData));
   throw error;

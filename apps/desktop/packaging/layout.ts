@@ -21,6 +21,11 @@ export function parseArch(value: string): Arch {
   throw new Error(`Unsupported desktop architecture: ${value}`);
 }
 
+/** Whether Arcue is built for a computer: Windows and Linux on x64 and Arm, and macOS on Apple silicon only. */
+export function isSupported(platform: Platform, arch: Arch): boolean {
+  return platform !== "darwin" || arch === "arm64";
+}
+
 export interface Version {
   /** As in package.json, such as "1.2.0" or "1.3.0-beta.2". */
   full: string;
@@ -140,6 +145,7 @@ export interface Installer {
  * `releases/latest/download/<file>` always finds the latest one.
  */
 export function installers(platform: Platform, arch: Arch): Installer[] {
+  if (!isSupported(platform, arch)) return [];
   switch (platform) {
     case "darwin":
       return [{ kind: "dmg", file: `${PRODUCT.name}-mac-${arch}.dmg` }];
