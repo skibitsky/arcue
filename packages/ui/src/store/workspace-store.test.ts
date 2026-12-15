@@ -16,7 +16,7 @@ import {
   withPoseClips,
 } from "../test-helpers";
 import { NEW_COMMENT_OVERLAY, RoundNotPosted } from "./asset-session";
-import type { OpenModel } from "./chat";
+import { type OpenModel, pendingModelLine } from "./chat";
 import { UNDO_MS } from "./chat-list";
 import { currentMessage } from "./history";
 import { createWorkspaceStore, VIEW_COMMANDS, type WorkspaceStore } from "./workspace-store";
@@ -1224,6 +1224,21 @@ describe("a chat across models", () => {
     });
     await store.closeTab(session.assetId);
     expect(store.models.get()).toEqual({});
+  });
+
+  it("keeps the tab on screen for a chat the window restores, and marks its model as the one the chat moves on to", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [BEETLE_MODEL] })],
+    });
+    store.restoreChat({ chat: chatSeed(1).id, drafts: { [chatSeed(1).id]: "Same here" } });
+    const chat = store.currentChat();
+    await chat.load();
+    await flush();
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(calls(client, "asset.open")).toHaveLength(1);
+    expect(store.draft(chatSeed(1).id)).toBe("Same here");
+    expect(pendingModelLine(chat.state.get(), modelOf(store, session.assetId))).toBe("StoneResonator.fbx");
   });
 
   it("names a renamed model anew in the list and in the chats the window keeps, by its key", async () => {
