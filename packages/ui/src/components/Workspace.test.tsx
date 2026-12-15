@@ -960,6 +960,23 @@ describe("Workspace", () => {
     expect(session.state.get().compare).toBeNull();
   });
 
+  it("puts a comment without a pin that a tab kept from the comments panel in the chat's box", async () => {
+    const { client, store, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    await act(async () => {
+      const released = store.releaseAsset(session.assetId);
+      if (!released) throw new Error("The tab had no view state.");
+      const state = { ...released, note: "The whole walk feels slow", chat: "Make it taller" };
+      await client.execute("view.reportState", { assetId: session.assetId, state });
+      store.showAsset({ assetId: session.assetId });
+      await flush(10);
+    });
+    const chat = await screen.findByRole("complementary", { name: "Agent chat" });
+    const box = within(chat).getByRole("textbox", { name: "Message to Codex" }) as HTMLTextAreaElement;
+    expect(box.value).toBe("Make it taller\n\nThe whole walk feels slow");
+    expect(store.activeSession()?.viewState()).toMatchObject({ chat: "Make it taller\n\nThe whole walk feels slow" });
+    expect(store.activeSession()?.viewState()).not.toHaveProperty("note");
+  });
+
   it("moves keyboard focus with the chat's button when it is pressed with the keyboard", async () => {
     await renderStone({ agents: [CODEX] });
     const user = userEvent.setup();

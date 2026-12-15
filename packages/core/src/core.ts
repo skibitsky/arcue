@@ -105,6 +105,7 @@ import {
   removeReviewFile,
   reviewFilePath,
   reviewLocationIn,
+  roundFolder,
   writeReviewFile,
 } from "./review-store";
 import { buildRoundData } from "./round-data";
@@ -2547,7 +2548,7 @@ export class ArcueCore {
     return asset.session.run(async (review) => {
       const { scene, version } = asset.loaded();
       if (review.queue.length === 0) throw new ArcueError("conflict", "The queue has no comments to copy.");
-      const folderOf = (number: number) => joinPath(reviewFolder, "rounds", `round-${number}`);
+      const folderOf = (number: number) => roundFolder(reviewFolder, number);
       let round = Math.max(0, ...review.rounds.map((entry) => entry.number)) + 1;
       while (await this.#platform.exists(folderOf(round))) round++;
       const folder = folderOf(round);

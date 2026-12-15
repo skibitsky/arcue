@@ -301,6 +301,8 @@ export class ChatSession {
   readonly #client: CoreClient;
   /** When a page that failed to read may be asked for again. */
   #earlierAfter = 0;
+  /** Whether something showed the chat, so that it is read again after a reconnect, also when its first read failed. */
+  #shown = false;
   #loading: Promise<void> | null = null;
   #pending: ChatBatch[] = [];
   #reading = 0;
@@ -314,13 +316,14 @@ export class ChatSession {
 
   /** Reads the chat once; changes that arrive meanwhile apply after it, if the state it read does not hold them yet. */
   load(): Promise<void> {
+    this.#shown = true;
     this.#loading ??= this.#read();
     return this.#loading;
   }
 
   /** Reads the chat again, as after the window reconnects to the core. The chat it shows stays until then. */
   reload(): Promise<void> {
-    if (this.#loading === null) return Promise.resolve();
+    if (!this.#shown) return Promise.resolve();
     this.#loading = this.#read();
     return this.#loading;
   }
