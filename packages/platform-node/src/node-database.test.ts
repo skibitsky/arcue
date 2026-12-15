@@ -58,10 +58,11 @@ function value(db: Database, sql: string): unknown {
 }
 
 describe("openNodeDatabase", () => {
-  it("opens the file in WAL mode with a busy timeout and foreign keys, creating its folder", () => {
+  it("opens the file in WAL mode, syncing at checkpoints, with a busy timeout and foreign keys, creating its folder", () => {
     file = join(folder, "data", "nested", DATABASE_FILE);
     const db = connect();
     expect(value(db, "PRAGMA journal_mode")).toBe("wal");
+    expect(value(db, "PRAGMA synchronous")).toBe(1);
     expect(value(db, "PRAGMA busy_timeout")).toBe(5000);
     expect(value(db, "PRAGMA foreign_keys")).toBe(1);
     db.exec(

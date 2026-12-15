@@ -23,8 +23,9 @@ let sqlite: Sqlite | null = null;
 
 /**
  * Opens Arcue's database file, creating its folder and the file when they are missing: in WAL mode, so reads never wait,
- * with a busy timeout, so a write waits a few seconds for another process's write, with foreign keys on, and with a
- * cache of prepared statements. A file SQLite can't read as a database, as when it is no database or its header or
+ * syncing to disk at checkpoints rather than at every commit, so a commit takes microseconds and only a power loss can
+ * undo the last ones, with a busy timeout, so a write waits a few seconds for another process's write, with foreign keys
+ * on, and with a cache of prepared statements. A file SQLite can't read as a database, as when it is no database or its header or
  * schema is damaged, is moved aside with its `-wal` and `-shm` files to a name that says so, which `log` hears, and a
  * new database starts. Throws when the file can't be opened at all, as when the folder can't be written.
  */
@@ -96,6 +97,7 @@ function connect(file: string, log: (message: string) => void): Database {
   try {
     const mode = db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode;
     if (mode !== "wal") log(`Arcue's database ${file} could not use WAL mode, so it uses ${String(mode)}.`);
+    db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA foreign_keys = ON");
     db.prepare("SELECT count(*) AS tables FROM sqlite_master").get();
   } catch (error) {
