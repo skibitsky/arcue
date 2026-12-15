@@ -352,7 +352,8 @@ export class ChatService {
   /**
    * A message that starts a turn shows at once, and the answer comes then, before it reaches the agent: if it never
    * does, it stays in the conversation with why, and waits for the person to try again. One that steers a turn shows
-   * once the agent took it. A chat id that no chat has starts a new chat.
+   * once the agent took it. One that steers or waits is refused when the chat can't be saved. A chat id that no chat
+   * has starts a new chat.
    */
   send(
     chatId: string,
@@ -388,7 +389,13 @@ export class ChatService {
         const running = chat.thread?.running ?? false;
         if (running && when === "queue") {
           const sentAs = itemId === undefined ? {} : { sentAs: itemId };
-          this.#enqueue(chat, { id: this.#id("queued"), text, input: null, asset: key, comments: [], ...sentAs });
+          const queued: Queued = { id: this.#id("queued"), text, input: null, asset: key, comments: [], ...sentAs };
+          this.#enqueue(chat, queued);
+          if (!this.#confirmed(chat)) {
+            chat.queue = chat.queue.filter((entry) => entry !== queued);
+            this.#setState(chat, {});
+            throw this.#unconfirmed(chat);
+          }
           answer("queue");
           return;
         }
@@ -518,7 +525,14 @@ export class ChatService {
   seen(chatId: string): void {
     const store = this.#available();
     if (store.readOnly !== null) return;
-    if (store.seen(chatId, this.#clock.now())) this.#announce(store, chatId);
+    let changed: boolean;
+    try {
+      changed = store.seen(chatId, this.#clock.now());
+    } catch (error) {
+      if (store.readOnly !== null) return;
+      throw error;
+    }
+    if (changed) this.#announce(store, chatId);
   }
 
   /**
@@ -929,8 +943,8 @@ export class ChatService {
   /**
    * Gives a message to the agent: steers the running turn or starts one. A message that starts a turn shows in the chat
    * at once, and `shown` says so. If it then never reaches the agent, it stays there with why, and waits at the front of
-   * the queue, paused, so trying again carries its comments. A steer the agent can't take before it shows is refused,
-   * so the person keeps their text; one it never takes waits in the queue. A stop while the message is on its way leaves
+   * the queue, paused, so trying again carries its comments. A steer the agent can't take before it shows, or that the
+   * chat can't be saved for, is refused, so the person keeps their text; one it never takes waits in the queue. A stop while the message is on its way leaves
    * it waiting too.
    */
   async #deliver(
@@ -986,6 +1000,8 @@ export class ChatService {
       }
       this.#traceSent(chat, "turn", text, showing.comments.length);
       shown?.("turn");
+    } else if (!this.#confirmed(chat)) {
+      throw this.#unconfirmed(chat);
     }
     let thread: AgentThread;
     try {
@@ -1742,7 +1758,7 @@ export class ChatService {
     if (store === null || chat.following || chat.frozen !== null) return false;
     if (!chat.stored && chat.state.items.length === 0 && chat.queue.length === 0 && chat.inFlight === null) return true;
     if (store.readOnly !== null) {
-      this.#freeze(chat, store.readOnly);
+      this.#readOnly(chat, store.readOnly);
       return false;
     }
     const now = this.#clock.now();
@@ -1765,7 +1781,8 @@ export class ChatService {
         listed,
       });
     } catch (error) {
-      this.#writeFailed(chat, error);
+      if (store.readOnly !== null) this.#readOnly(chat, store.readOnly);
+      else this.#writeFailed(chat, error);
       return false;
     }
     if (revision === null) return null;
@@ -1843,6 +1860,20 @@ export class ChatService {
     if (chat.state.status !== "idle") this.#setState(chat, { status: "idle", startedAt: null });
   }
 
+  /**
+   * The database takes no writes, as once a newer Arcue changed it while this one had it open: the chat stops writing
+   * and taking messages, and a running turn stops, since nothing more of it could be kept and the other Arcue may go on
+   * with the chat. A message on its way to the agent is refused by its send.
+   */
+  #readOnly(chat: Chat, why: string): void {
+    if (chat.closed) return;
+    this.#freeze(chat, why);
+    if (chat.state.status === "idle" || chat.inFlight !== null || chat.following) return;
+    this.#closeThread(chat);
+    this.#settleSteps(chat);
+    this.#setState(chat, { status: "idle", startedAt: null });
+  }
+
   /** Stops the chat taking messages and writing, and says why in a notice that only shows. */
   #freeze(chat: Chat, text: string, tone: "info" | "warning" = "warning"): void {
     if (chat.frozen !== null) return;
@@ -1910,7 +1941,8 @@ export class ChatService {
   /**
    * Looks every `WATCH_MS` for what other cores changed: tells windows how the list shows their chats, opens again the
    * chats this core holds that another wrote, and stops a turn whose chat another deleted. Says meanwhile that this core
-   * still drives its chats, and ends the turns of chats whose core is gone.
+   * still drives its chats, ends the turns of chats whose core is gone, and stops the chats it holds once the database
+   * takes no more writes.
    */
   #watch(): void {
     const store = this.#store;
@@ -1938,9 +1970,15 @@ export class ChatService {
     this.#lookedAt = now;
     try {
       if (store.readOnly === null && now - this.#lastBeat >= BEAT_MS && this.#drives()) {
-        store.beat(now);
-        this.#lastBeat = now;
+        try {
+          store.beat(now);
+          this.#lastBeat = now;
+        } catch (error) {
+          if (store.readOnly === null) throw error;
+        }
       }
+      const readOnly = store.readOnly;
+      if (readOnly !== null) for (const chat of [...this.#chats.values()]) this.#readOnly(chat, readOnly);
       const settled = this.#settleStale(store);
       const version = store.dataVersion();
       if (version === this.#dataVersion && settled.length === 0) return;

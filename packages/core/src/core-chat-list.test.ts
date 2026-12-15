@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ChatTest,
   newChatId,
+  pump,
   restartChat,
   secondChatCore,
   setupChat,
@@ -355,6 +356,108 @@ describe("chats where the database takes no writes", () => {
     test.clock.advance(10_000);
     await test.settle();
     expect(storedChat(test.sql(), test.chatId)?.row).toEqual(row);
+  });
+
+  it("refuses a message once a newer Arcue changed the database this core has open, and keeps the chat as it shows", async () => {
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    const other = newChatId();
+    await test.send("Other", { chatId: other });
+    await test.untilIdle(other);
+    const rows = () =>
+      test
+        .sql()
+        .all("SELECT * FROM chat ORDER BY id")
+        .map((row) => ({ ...row }));
+    test.sql().exec("PRAGMA user_version = 99");
+    const before = rows();
+
+    await expect(test.send("Two")).rejects.toThrow("newer version of Arcue");
+    const state = await test.state();
+    expect(userTexts(state.items)).toEqual(["One"]);
+    expect(state).toMatchObject({ status: "idle", frozen: expect.stringContaining("newer version of Arcue") });
+    expect(state.items.at(-1)).toMatchObject({ kind: "notice", tone: "warning" });
+    await expect(test.send("Again", { chatId: other })).rejects.toThrow("newer version of Arcue");
+    await expect(test.send("New", { chatId: newChatId() })).rejects.toThrow("newer version of Arcue");
+    await expect(test.window.client.execute("chat.rename", { chatId: other, title: "Name" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await expect(test.window.client.execute("chat.delete", { chatId: other })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await test.window.client.execute("chat.seen", { chatId: other });
+    test.clock.advance(10_000);
+    await test.settle();
+    expect(rows()).toEqual(before);
+    expect((await list(test)).chats.map((chat) => chat.id)).toEqual([other, test.chatId]);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("takes a chat as seen and a name without a word once a newer Arcue changed the database, and writes neither", async () => {
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    expect((await list(test)).chats[0]?.unread).toBe(true);
+    test.sql().exec("PRAGMA user_version = 99");
+    const before = storedChat(test.sql(), test.chatId)?.row;
+
+    await test.window.client.execute("chat.seen", { chatId: test.chatId });
+    expect((await list(test)).chats[0]?.unread).toBe(true);
+    await expect(
+      test.window.client.execute("chat.rename", { chatId: test.chatId, title: "Name" }),
+    ).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("newer version of Arcue") });
+    expect(storedChat(test.sql(), test.chatId)?.row).toEqual(before);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("stops a turn whose reply it can no longer keep once a newer Arcue changed the database, and shows it", async () => {
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "" }, "started");
+          turn.delta(`${turn.turnId}-reply`, "Half of it");
+          return new Promise(() => undefined);
+        };
+      },
+    });
+    await test.send("Tell me");
+    await test.settle();
+    const before = storedChat(test.sql(), test.chatId);
+    test.sql().exec("PRAGMA user_version = 99");
+
+    await pump(test, 1_000, 7);
+    const state = await test.state();
+    expect(state).toMatchObject({ status: "idle", frozen: expect.stringContaining("newer version of Arcue") });
+    expect(state.items.find((item) => item.kind === "agent")).toMatchObject({ text: "Half of it" });
+    expect(test.fake().calls("turn/interrupt")).toHaveLength(1);
+    expect(storedChat(test.sql(), test.chatId)).toEqual(before);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("refuses a message for a running turn, now or for later, once a newer Arcue changed the database", async () => {
+    for (const when of ["now", "queue"] as const) {
+      const test = await setupChat({
+        prepare: (fake) => {
+          fake.onEphemeralTurn = () => undefined;
+          fake.onTurn = () => new Promise(() => undefined);
+        },
+      });
+      await test.send("Tell me");
+      await test.settle();
+      const before = storedChat(test.sql(), test.chatId);
+      test.sql().exec("PRAGMA user_version = 99");
+
+      await expect(test.send("And this", { when })).rejects.toThrow("newer version of Arcue");
+      const state = await test.state();
+      expect(state, when).toMatchObject({ status: "idle", queue: [], frozen: expect.stringContaining("newer") });
+      expect(userTexts(state.items), when).toEqual(["Tell me"]);
+      expect(test.fake().calls("turn/steer"), when).toEqual([]);
+      expect(test.fake().calls("turn/interrupt"), when).toHaveLength(1);
+      expect(storedChat(test.sql(), test.chatId), when).toEqual(before);
+      expect(test.errors, when).toEqual([]);
+    }
   });
 
   it("says why where a failed update left the database without chats", async () => {
