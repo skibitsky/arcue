@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import type { PathLike } from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -14,13 +15,28 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Database, ImportWorker } from "@arcue/core";
 import { ArcueCore } from "@arcue/core";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fromNativePath } from "./native-paths";
 import { DATABASE_FILE, openNodeDatabase } from "./node-database";
 import { NodePlatform } from "./node-platform";
 import type { Fixture } from "./test-children";
 import { buildFixture } from "./test-children";
 import { outsideSessions } from "./test-cores";
+
+/** Codes the next renames fail with, one each, as Windows refuses a rename while another program holds the file. */
+const renames = vi.hoisted(() => ({ refusals: [] as string[] }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    renameSync: (from: PathLike, to: PathLike) => {
+      const code = renames.refusals.shift();
+      if (code !== undefined) throw Object.assign(new Error(`${code}: the rename was refused`), { code });
+      fs.renameSync(from, to);
+    },
+  };
+});
 
 const noWorker = (): ImportWorker => {
   throw new Error("No import worker in this test.");
@@ -43,6 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  renames.refusals.splice(0);
   for (const db of open.splice(0)) db.close();
   await fixture.stopAll();
   rmSync(folder, { recursive: true, force: true });
@@ -184,6 +201,40 @@ describe("openNodeDatabase", () => {
     ]);
     file = join(folder, "arcue-schema-2-backup.db");
     expect(connect().all("SELECT text FROM note")).toEqual([{ text: "kept" }, { text: "later" }]);
+  });
+  it("keeps a backup it made when an old one can't be removed, which stays and is logged", () => {
+    const logged: string[] = [];
+    const db = connect((message) => logged.push(message));
+    db.exec("CREATE TABLE note (text TEXT)");
+    mkdirSync(join(folder, "arcue-schema-0-backup.db", "inside"), { recursive: true });
+    expect(db.backUp?.(1, 2)).toBe("arcue-schema-1-backup.db");
+    expect(logged).toEqual([]);
+    expect(db.backUp?.(2, 2)).toBe("arcue-schema-2-backup.db");
+    expect(readdirSync(folder).filter((name) => name.includes("backup"))).toEqual([
+      "arcue-schema-0-backup.db",
+      "arcue-schema-1-backup.db",
+      "arcue-schema-2-backup.db",
+    ]);
+    expect(logged).toEqual([
+      expect.stringMatching(/^Arcue's database could not remove arcue-schema-0-backup\.db, which stays: /),
+    ]);
+  });
+
+  it("backs up while its rename is refused a moment, and stops when the refusals go on or are of another kind", () => {
+    const db = connect();
+    db.exec("CREATE TABLE note (text TEXT)");
+    renames.refusals.push("EBUSY", "EPERM", "EACCES");
+    expect(db.backUp?.(1, 2)).toBe("arcue-schema-1-backup.db");
+    expect(renames.refusals).toEqual([]);
+
+    renames.refusals.push("EBUSY", "EBUSY", "EBUSY", "EBUSY", "EBUSY", "EBUSY");
+    expect(() => db.backUp?.(2, 2)).toThrow(/EBUSY/);
+    expect(renames.refusals).toEqual(["EBUSY"]);
+    renames.refusals.splice(0);
+    renames.refusals.push("ENOSPC", "EBUSY");
+    expect(() => db.backUp?.(2, 2)).toThrow(/ENOSPC/);
+    expect(renames.refusals).toEqual(["EBUSY"]);
+    expect(readdirSync(folder).filter((name) => name.includes("backup"))).toEqual(["arcue-schema-1-backup.db"]);
   });
 });
 

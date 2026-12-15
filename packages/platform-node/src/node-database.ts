@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, parse } from "node:path";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import type { Database, SqlRow, SqlValue } from "@arcue/core";
+import { renameSyncWithRetry } from "./rename-retry";
 
 /** Arcue's database in its data folder, beside `settings.json` and `bridge.json`. */
 export const DATABASE_FILE = "arcue.db";
@@ -121,10 +122,10 @@ function connect(file: string, log: (message: string) => void): Database {
     db.close();
     throw error;
   }
-  return wrap(db, file);
+  return wrap(db, file, log);
 }
 
-function wrap(db: DatabaseSync, file: string): Database {
+function wrap(db: DatabaseSync, file: string, log: (message: string) => void): Database {
   const statements = new Map<string, StatementSync>();
   const statement = (sql: string): StatementSync => {
     const cached = statements.get(sql);
@@ -151,39 +152,48 @@ function wrap(db: DatabaseSync, file: string): Database {
       statements.clear();
       db.close();
     },
-    backUp: (schema, keep) => backUp(db, file, schema, keep),
+    backUp: (schema, keep) => backUp(db, file, schema, keep, log),
   };
 }
 
 /**
  * Copies the database with `VACUUM INTO` to "<name>-schema-<schema>-backup<ext>" beside it, through a temporary file so
- * that a backup is never half written, and removes the backups of all but the newest `keep` schemas and the temporary
- * files of backups that never finished. The caller holds the database lock, so no other backup runs meanwhile.
+ * that a backup is never half written, then removes the backups of all but the newest `keep` schemas and the temporary
+ * files of backups that never finished. A file it can't remove stays, which `log` hears, since the backup is made. The
+ * caller holds the database lock, so no other backup runs meanwhile.
  */
-function backUp(db: DatabaseSync, file: string, schema: number, keep: number): string {
+function backUp(db: DatabaseSync, file: string, schema: number, keep: number, log: (message: string) => void): string {
   const { dir, name, ext } = parse(file);
   const backup = `${name}-schema-${schema}-backup${ext}`;
   const temporary = join(dir, `.${backup}.${randomUUID()}.tmp`);
   try {
     db.prepare("VACUUM INTO ?").run(temporary);
-    renameSync(temporary, join(dir, backup));
+    renameSyncWithRetry(temporary, join(dir, backup));
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
   }
   const pattern = new RegExp(`^${escaped(name)}-schema-(\\d+)-backup${escaped(ext)}$`);
   const unfinished = new RegExp(`^\\.${escaped(name)}-schema-\\d+-backup${escaped(ext)}\\..+\\.tmp$`);
-  const entries = readdirSync(dir);
-  const older = entries
-    .flatMap((entry) => {
-      const match = pattern.exec(entry);
-      return match ? [{ entry, schema: Number(match[1]) }] : [];
-    })
-    .sort((a, b) => b.schema - a.schema)
-    .slice(keep)
-    .map(({ entry }) => entry);
-  for (const entry of [...older, ...entries.filter((entry) => unfinished.test(entry))]) {
-    rmSync(join(dir, entry), { force: true, maxRetries: 3 });
+  try {
+    const entries = readdirSync(dir);
+    const older = entries
+      .flatMap((entry) => {
+        const match = pattern.exec(entry);
+        return match ? [{ entry, schema: Number(match[1]) }] : [];
+      })
+      .sort((a, b) => b.schema - a.schema)
+      .slice(keep)
+      .map(({ entry }) => entry);
+    for (const entry of [...older, ...entries.filter((entry) => unfinished.test(entry))]) {
+      try {
+        rmSync(join(dir, entry), { force: true, maxRetries: 3 });
+      } catch (error) {
+        log(`Arcue's database could not remove ${entry}, which stays: ${messageOf(error)}`);
+      }
+    }
+  } catch (error) {
+    log(`Arcue's database could not list its old backups, which stay: ${messageOf(error)}`);
   }
   return backup;
 }
@@ -211,12 +221,12 @@ function moveAside(file: string): string {
   }
   for (const suffix of ["-wal", "-shm"]) {
     try {
-      renameSync(`${file}${suffix}`, `${target}${suffix}`);
+      renameSyncWithRetry(`${file}${suffix}`, `${target}${suffix}`);
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
   }
-  renameSync(file, target);
+  renameSyncWithRetry(file, target);
   return target;
 }
 
