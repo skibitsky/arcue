@@ -514,6 +514,32 @@ describe("changes an agent makes", () => {
     expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual(["opened"]);
   });
 
+  it("names a change of only a texture the model reads after the message whose turn wrote it", async () => {
+    const texture = "/work/game/Assets/Art/Hero.png";
+    let finish: () => void = () => undefined;
+    const test = await chatSetup(
+      (turn) => {
+        finish = () => turn.complete();
+      },
+      { [HERO]: fakeAsset({ ...heroSpec, textures: ["Hero.png"] }), [texture]: "dull" },
+    );
+    const { assetId } = test;
+    await test.core.idle();
+    const original = (await changes(test, assetId)).changes[0]?.to;
+    test.clock.advance(1000);
+    await test.window.client.execute("chat.send", { assetId, text: "Brighten it", itemId: "arcue:user:brighten" });
+    await untilTurn(test);
+    await test.platform.writeFile(texture, "bright");
+    const { version } = await test.core.client.execute("asset.reload", { assetId });
+    await test.core.idle();
+    finish();
+    await idle(test);
+    const list = (await changes(test, assetId)).changes;
+    expect(version).not.toBe(original);
+    expect(list.map((change) => change.to)).toEqual([version, original]);
+    expect(list[0]?.cause).toMatchObject({ kind: "chat", message: "arcue:user:brighten" });
+  });
+
   it("keeps a change Arcue makes to the composition during a turn apart from the turn's change", async () => {
     let finish: () => void = () => undefined;
     const test = await chatSetup(

@@ -232,12 +232,22 @@ function ownEdit(asset: OpenAsset, files: AssetFiles): KnownCause | null {
   return { kind: "arcue" };
 }
 
-/** When the newest of the files a version was read from was written, or null when none was there to tell. */
-function lastWritten(files: AssetFiles): number | null {
-  let newest: number | null = null;
-  for (const stat of files.stats.values())
-    if (stat && (newest === null || stat.modifiedMs > newest)) newest = stat.modifiedMs;
-  return newest;
+/**
+ * When the newest of the files a version was built from was written, its textures and the files its importers read
+ * included, or null when none was there to tell.
+ */
+async function lastWritten(
+  platform: Platform,
+  files: AssetFiles,
+  sources: readonly VersionSource[],
+): Promise<number | null> {
+  const times = [...files.stats.values()].flatMap((stat) => (stat ? [stat.modifiedMs] : []));
+  for (const source of sources) {
+    if (files.stats.has(source.path)) continue;
+    const stat = await platform.stat(source.path).catch(() => null);
+    if (stat?.kind === "file") times.push(stat.modifiedMs);
+  }
+  return times.length === 0 ? null : Math.max(...times);
 }
 
 function keepLimits(settings: Settings): { versions: number; bytes: number } {
@@ -1825,7 +1835,7 @@ export class ArcueCore {
       throw error;
     }
     asset.missing = false;
-    const cause = ownEdit(asset, files) ?? asset.turnAt(lastWritten(files) ?? loadStarted);
+    const own = ownEdit(asset, files);
     const named = files.siblings.filter((name) => hasExtension(name, [extensionOf(asset.name)]));
     asset.siblings = named.length <= MAX_RENAME_CANDIDATES ? new Set(named) : null;
     this.#watchComposition(asset, [...files.watch, ...asset.compositionWatchers.keys()]);
@@ -1856,6 +1866,7 @@ export class ArcueCore {
       meshes = meshesOf(scene).map((entry) => ({ mesh: entry.path, topology: entry.mesh.topology }));
       recording = true;
       const sources = this.#versionSources(asset, files);
+      const cause = own ?? asset.turnAt((await lastWritten(this.#platform, files, sources)) ?? loadStarted);
       const outcome = await asset.session.run(async (review) => {
         if (!(await sameStats(this.#platform, files.stats))) return { next: null, result: "superseded" as const };
         const record: AssetVersion = {
