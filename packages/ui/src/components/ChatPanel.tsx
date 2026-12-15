@@ -572,9 +572,11 @@ function Conversation({
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
     );
     const sent = outgoing && !items.some((item) => item.id === outgoing.item.id) ? outgoing : null;
+    const before = items.at(-1);
+    const lined = before?.kind === "model" && (before.asset === sent?.item.asset || before.name === sent?.line);
     if (sent) items.push(sent.item);
     const shownEntries: ShownEntry[] = foldTurns(items, running);
-    if (sent?.line) shownEntries.splice(-1, 0, { kind: "line", id: PENDING_LINE, name: sent.line });
+    if (sent?.line && !lined) shownEntries.splice(-1, 0, { kind: "line", id: PENDING_LINE, name: sent.line });
     if (pending !== null) {
       shownEntries.push({ kind: "line", id: sent?.line ? `${PENDING_LINE}:next` : PENDING_LINE, name: pending });
     }

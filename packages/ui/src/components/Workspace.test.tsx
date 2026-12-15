@@ -2315,6 +2315,35 @@ describe("a chat across models", () => {
     expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
   });
 
+  it("keeps one line when the core shows the model line before the message", async () => {
+    const context = await renderChat([stoneChat({ models: [STONE, BEETLE] })]);
+    const { panel, user, client, store } = context;
+    await openBeetle(context);
+    const sends = holdCommand(client, "chat.send");
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Same stone here{Enter}");
+    const outgoing = store.currentChat().state.get().outgoing?.item;
+    if (!outgoing) throw new Error("The message isn't on its way.");
+    const seen = watchLines(panel);
+    await act(async () => {
+      client.simulateChat(CHAT_ID, [
+        { type: "item", item: { kind: "model", id: "m2", asset: BEETLE.asset, name: BEETLE.name } },
+      ]);
+      await flush();
+    });
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    await act(async () => {
+      client.simulateChat(CHAT_ID, [{ type: "item", item: outgoing }]);
+      await flush();
+    });
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    await act(async () => {
+      sends[0]?.release();
+      await flush();
+    });
+    expect(seen.length).toBeGreaterThan(0);
+    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+  });
+
   it("shows no line for a renamed model the chat is on, and names it anew in the list", async () => {
     const { panel, user, client, session } = await renderChat();
     const seen = watchLines(panel);
