@@ -69,6 +69,7 @@ export interface ChatRenaming {
 }
 
 const NOT_RENAMING: ChatRenaming = { chatId: null, name: "" };
+const NOT_BRINGING = { chatId: null, path: null } as const;
 
 /** Answers started for the agent's questions in one chat, by the request's item id and the question's id. */
 export type ChatAnswers = Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -231,8 +232,8 @@ export class WorkspaceStore {
   readonly answers = new Store<Readonly<Record<string, ChatAnswers>>>({});
   /** The models the window's tabs show, by asset id, which chats find by key. */
   readonly models = new Store<Readonly<Record<string, OpenModel>>>({});
-  /** The chat whose model comes forward in a tab while its file opens; null when none does. */
-  readonly bringing = new Store<{ chatId: string | null }>({ chatId: null });
+  /** The chat whose model comes forward in a tab while its file opens, and the file; nulls when none does. */
+  readonly bringing = new Store<{ chatId: string | null; path: string | null }>(NOT_BRINGING);
   /** Stops following each tab's model, by asset id. */
   readonly #modelWatches = new Map<string, () => void>();
   /** The answers that hide what is typed, which the saved session leaves out. */
@@ -666,15 +667,16 @@ export class WorkspaceStore {
       return;
     }
     const { path } = model;
-    if (!path || this.#bringing.has(path)) return;
+    if (!path) return;
+    this.bringing.set({ chatId, path });
+    if (this.#bringing.has(path)) return;
     this.#bringing.add(path);
-    this.bringing.set({ chatId });
     void this.client
       .execute("asset.open", { path })
       .catch(() => undefined)
       .finally(() => {
         this.#bringing.delete(path);
-        if (this.bringing.get().chatId === chatId) this.bringing.set({ chatId: null });
+        if (this.bringing.get().path === path) this.bringing.set(NOT_BRINGING);
       });
   }
 

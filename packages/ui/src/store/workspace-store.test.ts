@@ -1288,23 +1288,27 @@ describe("a chat across models", () => {
       chats: [
         chatSeed(1, { models: [BEETLE_MODEL] }),
         chatSeed(2, { models: [{ asset: "asset_gone", name: "Gone.fbx", path: "/gone/Gone.fbx" }] }),
+        chatSeed(3, { models: [BEETLE_MODEL] }),
       ],
       missing: (path) => path === "/gone/Gone.fbx",
     });
     await flush();
     const opens = holdCommand(client, "asset.open");
     store.openChat(chatSeed(1).id);
-    expect(store.bringing.get()).toEqual({ chatId: chatSeed(1).id });
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(1).id, path: BEETLE_PATH });
+    store.openChat(chatSeed(3).id);
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(3).id, path: BEETLE_PATH });
+    expect(opens).toHaveLength(1);
     opens[0]?.release();
     await flush();
-    expect(store.bringing.get()).toEqual({ chatId: null });
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
     expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
 
     store.openChat(chatSeed(2).id);
-    expect(store.bringing.get()).toEqual({ chatId: chatSeed(2).id });
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(2).id, path: "/gone/Gone.fbx" });
     opens[1]?.release();
     await flush();
-    expect(store.bringing.get()).toEqual({ chatId: null });
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
     expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
   });
 
