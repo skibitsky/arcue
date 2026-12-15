@@ -1,4 +1,4 @@
-import { CHANGES_FOLDER, changesNewestFirst, firstChange, logFiles } from "./change-log";
+import { CHANGES_FOLDER, firstChange, logFiles, recordsNewestFirst } from "./change-log";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import type { ReviewLocation } from "./review-store";
@@ -11,6 +11,9 @@ export const OBJECTS_FOLDER = "objects";
 export const OBJECT_GRACE_MS = 60 * 60 * 1000;
 
 const OBJECT_NAME = /^[0-9a-f]{64}$/;
+
+/** A copy that a write left behind when it stopped half way, which no log names. */
+const LEFT_BEHIND = /^\.[0-9a-f]{64}\..+\.tmp$/;
 
 /** The folders inside a review folder that never hold other review folders. */
 const REVIEW_PARTS = new Set(["chat", CHANGES_FOLDER, "rounds", "screenshots"]);
@@ -39,7 +42,7 @@ export interface KeepLimits {
 /**
  * The objects a model's change log keeps: the files of its newest versions, newest first, while they stay within the
  * limits, and of its original. The newest version is kept whatever its size. A version whose files are all kept already
- * counts against neither limit.
+ * counts against neither limit. Every object a line this build can't read mentions is kept too.
  */
 export async function keptObjects(
   platform: Platform,
@@ -50,14 +53,22 @@ export async function keptObjects(
   const kept = new Set<string>();
   const versions = new Set<string>();
   let bytes = 0;
-  for await (const change of changesNewestFirst(platform, changes)) {
-    if (versions.has(change.to)) continue;
-    const added = change.files.filter((file) => !kept.has(file.sha256));
-    const more = added.reduce((total, file) => total + size(file.sha256), 0);
-    if (versions.size > 0 && (versions.size >= limits.versions || bytes + more > limits.bytes)) break;
-    versions.add(change.to);
+  let full = false;
+  for await (const record of recordsNewestFirst(platform, changes)) {
+    if (record.to === null) {
+      for (const sha256 of record.objects) kept.add(sha256);
+      continue;
+    }
+    if (full || versions.has(record.to)) continue;
+    const added = record.objects.filter((sha256) => !kept.has(sha256));
+    const more = added.reduce((total, sha256) => total + size(sha256), 0);
+    if (versions.size > 0 && (versions.size >= limits.versions || bytes + more > limits.bytes)) {
+      full = true;
+      continue;
+    }
+    versions.add(record.to);
     bytes += more;
-    for (const file of added) kept.add(file.sha256);
+    for (const sha256 of added) kept.add(sha256);
   }
   const original = await firstChange(platform, changes);
   if (original) for (const file of original.files) kept.add(file.sha256);
@@ -97,9 +108,11 @@ export async function collectObjects(
   if ((await platform.stat(folder))?.kind !== "directory") return 0;
   const sizes = new Map<string, number>();
   const objects: string[] = [];
+  const leftBehind: string[] = [];
   for (const entry of await platform.list(folder)) {
-    if (entry.kind !== "file" || !OBJECT_NAME.test(entry.name)) continue;
-    objects.push(entry.name);
+    if (entry.kind !== "file") continue;
+    if (OBJECT_NAME.test(entry.name)) objects.push(entry.name);
+    else if (LEFT_BEHIND.test(entry.name)) leftBehind.push(entry.name);
   }
   const size = (sha256: string) => sizes.get(sha256) ?? 0;
   for (const name of objects) sizes.set(name, (await platform.stat(joinPath(folder, name)))?.size ?? 0);
@@ -109,7 +122,7 @@ export async function collectObjects(
   }
   const now = platform.clock.now();
   let removed = 0;
-  for (const name of objects) {
+  for (const name of [...objects, ...leftBehind]) {
     if (kept.has(name)) continue;
     const path = joinPath(folder, name);
     const stat = await platform.stat(path);

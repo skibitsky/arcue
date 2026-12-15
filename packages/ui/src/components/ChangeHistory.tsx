@@ -42,7 +42,7 @@ export function ChangeHistory({
     if (failed !== null) {
       return (
         <ol className="changes" aria-label="Changes">
-          <MoreRow session={session} failed={failed} />
+          <MoreRow session={session} failed={failed} first />
         </ol>
       );
     }
@@ -78,6 +78,11 @@ export function ChangeHistory({
       {earlier !== null ? <MoreRow session={session} failed={loading ? null : failed} /> : null}
     </ol>
   );
+}
+
+/** A change's name, cut short enough to say in a button's name. */
+function shortTitle(title: string): string {
+  return title.length > 40 ? `${title.slice(0, 39).trimEnd()}…` : title;
 }
 
 function rowKey(row: ChangeHistoryEntry): string {
@@ -133,7 +138,10 @@ function ChangeRow({
   agentName: (provider: AgentProviderId) => string;
 }) {
   const shown = useSelect(session.state, (state) => state.version);
-  const compared = useSelect(session.state, (state) => state.compare?.version === change.to);
+  const compared = useSelect(
+    session.state,
+    (state) => state.compare?.version === change.to || state.comparing === change.to,
+  );
   const held = useSelect(session.state, (state) => state.summary.earlierVersions ?? NO_VERSIONS);
   const ready = useSelect(session.state, (state) => state.viewportReady);
   const title = changeTitle(change.cause);
@@ -150,12 +158,12 @@ function ChangeRow({
           </span>
           {current ? (
             <span className="ch-now">Now</span>
-          ) : change.to === shown ? null : kept ? (
+          ) : change.to === shown ? null : kept || compared ? (
             <button
               type="button"
               className="ch-compare"
               aria-pressed={compared}
-              aria-label={compared ? "Stop comparing" : `Compare with “${title}”`}
+              aria-label={`Compare with ${shortTitle(title)}`}
               disabled={!ready}
               onClick={() => session.chooseCompare(compared ? null : change.to)}
             >
@@ -256,7 +264,15 @@ function CommentList({
 }
 
 /** Stands for the older changes below: reads them once it scrolls into view, or offers to try again. */
-function MoreRow({ session, failed }: { session: AssetSession; failed: string | null }) {
+function MoreRow({
+  session,
+  failed,
+  first = false,
+}: {
+  session: AssetSession;
+  failed: string | null;
+  first?: boolean;
+}) {
   const ref = useRef<HTMLLIElement>(null);
   const cursor = useSelect(session.changes.state, (state) => state.earlier);
   useEffect(() => {
@@ -275,7 +291,7 @@ function MoreRow({ session, failed }: { session: AssetSession; failed: string | 
     <li ref={ref} className="ch-more">
       {failed !== null ? (
         <span className="ch-failed">
-          Couldn’t load older changes.{" "}
+          {first ? "Couldn’t load the changes." : "Couldn’t load older changes."}{" "}
           <button type="button" className="ch-retry" onClick={() => void session.changes.retry()}>
             Try again
           </button>

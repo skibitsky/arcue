@@ -28,6 +28,17 @@ export interface VersionSource {
   hash: string;
 }
 
+/** The files of a version as a change records them, and the bytes of those that had no copy when they were read. */
+export interface PreparedVersion {
+  files: ChangeFile[];
+  bytes: Map<string, Uint8Array<ArrayBuffer>>;
+  /** Where each file is, by its SHA-256, to read it again when its copy went missing since. */
+  sources: Map<string, VersionSource>;
+}
+
+/** How many files' SHA-256 a history remembers, so the files of the latest versions don't read again. */
+const DIGESTS_KEPT = 512;
+
 /** A change to record with a version: its entry, the writes that record it, and what undoes them. */
 export interface PlannedChange {
   /** The change as `changes.updated` tells it, or null when the change was dropped. */
@@ -73,14 +84,22 @@ export class VersionHistory {
   }
 
   /**
+   * Reads the version's files and works out their SHA-256, without the reviews lock, so recording holds the lock only
+   * to write the copies that are missing and the change. Null when a file changed since the load read it.
+   */
+  async prepare(location: ReviewLocation, sources: readonly VersionSource[]): Promise<PreparedVersion | null> {
+    return this.#files(objectsFolder(this.#platform, location), sources);
+  }
+
+  /**
    * Plans the change that puts `version` on screen, with the reviews lock held: none when the log's newest change ends
    * at it already. A version that comes during the turn of the newest change moves that change on, or drops it when
-   * the turn brought the model back to where it started. Null when a file changed since the load read it.
+   * the turn brought the model back to where it started.
    */
   async plan(
     location: ReviewLocation,
     version: string,
-    sources: readonly VersionSource[],
+    read: PreparedVersion,
     cause: ChatCause | null,
     holds: (version: string) => boolean,
   ): Promise<PlannedChange | null> {
@@ -88,8 +107,6 @@ export class VersionHistory {
     const { change: latest, newest } = await latestChange(this.#platform, folder);
     if (latest?.to === version) return null;
     const objects = objectsFolder(this.#platform, location);
-    const read = await this.#files(objects, sources);
-    if (read === null) return null;
     const at = new Date(this.#platform.clock.now()).toISOString();
     const last = newest?.lines.at(-1);
     const sameTurn =
@@ -101,9 +118,13 @@ export class VersionHistory {
       parseChange(last)?.id === latest.id;
     const store = async () => {
       await prepareArcueFolder(this.#platform, location);
-      for (const [sha256, bytes] of read.missing) {
-        await this.#platform.writeFileAtomic(joinPath(objects, sha256), bytes);
-        this.#known(objects).add(sha256);
+      for (const file of read.files) {
+        const path = joinPath(objects, file.sha256);
+        if ((await this.#platform.stat(path))?.kind === "file") continue;
+        const bytes = read.bytes.get(file.sha256) ?? (await this.#reread(read, file.sha256));
+        if (bytes === null) throw new ArcueError("conflict", `${file.file} changed while Arcue kept a copy of it.`);
+        await this.#platform.writeFileAtomic(path, bytes);
+        this.#known(objects).add(file.sha256);
       }
     };
     if (sameTurn && latest.from === version) {
@@ -183,8 +204,9 @@ export class VersionHistory {
 
   /** Where the copy of a file is, once Arcue checked it is there; null when it is gone. */
   async objectPath(location: ReviewLocation, sha256: string): Promise<string | null> {
-    const objects = objectsFolder(this.#platform, location);
-    return (await this.#has(objects, sha256)) ? joinPath(objects, sha256) : null;
+    const path = joinPath(objectsFolder(this.#platform, location), sha256);
+    const stat = await this.#platform.stat(path).catch(() => null);
+    return stat?.kind === "file" ? path : null;
   }
 
   /**
@@ -263,27 +285,36 @@ export class VersionHistory {
    * The version's files by their SHA-256, and the bytes of those the objects folder lacks. A file reads again only when
    * Arcue does not know its SHA-256 or lacks its copy. Null when a file no longer has the bytes the load read.
    */
-  async #files(
-    objects: string,
-    sources: readonly VersionSource[],
-  ): Promise<{ files: ChangeFile[]; missing: Map<string, Uint8Array<ArrayBuffer>> } | null> {
+  async #files(objects: string, sources: readonly VersionSource[]): Promise<PreparedVersion | null> {
     const files: ChangeFile[] = [];
-    const missing = new Map<string, Uint8Array<ArrayBuffer>>();
+    const bytesOf = new Map<string, Uint8Array<ArrayBuffer>>();
+    const where = new Map<string, VersionSource>();
     for (const source of sources) {
       const key = `${source.path}\n${source.hash}`;
       let digest = this.#digests.get(key);
-      if (digest && (await this.#has(objects, digest.sha256))) {
-        files.push({ file: source.label, ...digest });
-        continue;
+      if (!digest || !(await this.#has(objects, digest.sha256))) {
+        const bytes = await this.#read(source);
+        if (bytes === null) return null;
+        digest = { sha256: await sha256Of(bytes), size: bytes.byteLength };
+        if (!(await this.#has(objects, digest.sha256))) bytesOf.set(digest.sha256, bytes);
       }
-      const bytes = await this.#read(source);
-      if (bytes === null) return null;
-      digest = { sha256: await sha256Of(bytes), size: bytes.byteLength };
+      this.#digests.delete(key);
       this.#digests.set(key, digest);
+      if (this.#digests.size > DIGESTS_KEPT) {
+        const oldest = this.#digests.keys().next().value;
+        if (oldest !== undefined) this.#digests.delete(oldest);
+      }
       files.push({ file: source.label, ...digest });
-      if (!(await this.#has(objects, digest.sha256))) missing.set(digest.sha256, bytes);
+      where.set(digest.sha256, source);
     }
-    return { files, missing };
+    return { files, bytes: bytesOf, sources: where };
+  }
+
+  /** The bytes of a file whose copy went missing after its SHA-256 was worked out, when they still match it. */
+  async #reread(read: PreparedVersion, sha256: string): Promise<Uint8Array<ArrayBuffer> | null> {
+    const source = read.sources.get(sha256);
+    const bytes = source ? await this.#read(source) : null;
+    return bytes !== null && (await sha256Of(bytes)) === sha256 ? bytes : null;
   }
 
   /** The file's bytes, when they are still the ones the load read. */

@@ -99,7 +99,7 @@ export class SettingsStore {
   /**
    * Holds the settings lock, reads the file again, and writes it with `change` applied, every key it does not know
    * kept and the keys it knows made valid. `change` can be a function of the settings in the file. An agent's settings
-   * change only the fields they name, and a field set to undefined is removed. A file that is not a JSON object is first renamed to settings.broken.json. Calls
+   * and the version limits change only the fields they name, and a field set to undefined is removed. A file that is not a JSON object is first renamed to settings.broken.json. Calls
    * `changed` when the settings differ. A read that fails for another reason rejects and writes nothing.
    */
   update(change: Partial<Settings> | ((current: Settings) => Partial<Settings>)): Promise<Settings> {
@@ -114,6 +114,7 @@ export class SettingsStore {
           for (const [id, entry] of Object.entries(patch.agents)) agents[id] = { ...objectOf(agents[id]), ...entry };
           merged.agents = agents;
         }
+        if (patch.versions !== undefined) merged.versions = { ...objectOf(raw.versions), ...patch.versions };
         const known = storedSettingsSchema.parse(merged);
         for (const key of Object.keys(storedSettingsSchema.shape)) {
           if (key !== "agents") merged[key] = known[key as keyof Settings];

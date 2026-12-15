@@ -820,7 +820,8 @@ export class FakeCoreClient implements CoreClient {
     "composition.attachFile": ({ assetId }) => ({ path: this.#compositionPath(assetId) }),
     "material.setTexture": ({ assetId }) => ({ path: this.#compositionPath(assetId) }),
     "settings.set": (args) => {
-      this.#settings = { ...this.#settings, ...args };
+      const versions = args.versions ? { versions: { ...this.#settings.versions, ...args.versions } } : {};
+      this.#settings = { ...this.#settings, ...args, ...versions };
       return structuredClone(this.#settings);
     },
     "serve.stop": () => {

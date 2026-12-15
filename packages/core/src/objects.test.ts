@@ -104,4 +104,25 @@ describe("copies of earlier versions", () => {
       [sha("a"), sha("c"), "notes.txt"].sort(),
     );
   });
+
+  it("keeps every copy a line it can't read mentions, and clears what a stopped write left behind", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 11, 15));
+    const platform = new MemoryPlatform({ clock });
+    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
+    if (!location) throw new Error("Hero.fbx has a review folder.");
+    const changes = `${location.folder}/changes`;
+    await log(platform, changes, [["a"], ["b"], ["c"]]);
+    const newer = { id: "change_x", kind: "merge", parts: [{ sha256: sha("d") }, { sha256: sha("e") }] };
+    const lines = (await platform.readText(`${changes}/000000.jsonl`)).trimEnd();
+    await platform.writeFile(`${changes}/000000.jsonl`, `${lines}\n${JSON.stringify(newer)}\n`);
+    await platform.writeFile(`${location.folder}/review.json`, "{}");
+    for (const letter of ["a", "b", "c", "d", "e"])
+      await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
+    await platform.writeFile(`${ROOT}/.arcue/objects/.${sha("f")}.0f3a.tmp`, "half");
+    clock.advance(OBJECT_GRACE_MS);
+    expect(await collectObjects(platform, location, { versions: 1, bytes: 1000 })).toBe(2);
+    expect((await platform.list(`${ROOT}/.arcue/objects`)).map((entry) => entry.name).sort()).toEqual(
+      [sha("a"), sha("c"), sha("d"), sha("e")].sort(),
+    );
+  });
 });

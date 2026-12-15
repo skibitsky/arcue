@@ -1,7 +1,8 @@
 import type { ChangeCause, ChangeEntry, ReviewFile } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { fakeScene, STONE_RESONATOR } from "../../dev/sample-data";
-import { flush, openStone, TestViewport } from "../test-helpers";
+import { flush, ManualTimers, openStone, TestViewport } from "../test-helpers";
+import { ChangeList } from "./changes";
 import { changeTitle, previousVersion, versionChoices, versionExportedAt, versionNames, versionTitle } from "./compare";
 
 async function twoVersions() {
@@ -103,9 +104,12 @@ describe("comparing versions", () => {
     const { client, session, assetId, first, shown } = await twoVersions();
     await client.simulateExport(assetId, { cause: chatCause("Make the horns longer") });
     await flush();
+    session.changes.apply(null);
     session.toggleCompare();
+    expect(session.state.get().comparing).toBe("");
     await flush();
     expect(session.state.get().compare?.version).toBe(shown);
+    expect(session.state.get().comparing).toBeNull();
     session.toggleCompare();
     await flush();
     expect(session.state.get().compare).toBeNull();
@@ -118,20 +122,17 @@ describe("comparing versions", () => {
     for (let index = 0; index < 20; index++) await client.simulateExport(assetId);
     await flush();
     expect(session.changes.state.get().entries).toHaveLength(22);
-    session.changes.apply(null);
-    await flush();
-    const changes = session.changes.state.get();
-    expect(changes.entries).toHaveLength(16);
-    expect(changes.earlier).not.toBeNull();
+    const changes = new ChangeList(assetId, () => client, new ManualTimers().setTimer);
+    await changes.load();
+    expect(changes.state.get().entries).toHaveLength(16);
+    expect(changes.state.get().earlier).not.toBeNull();
     const now = session.state.get().version;
     const listed = () =>
-      versionChoices(session.changes.state.get().entries, now, [], null, undefined, null).map(
-        (choice) => choice.version,
-      );
+      versionChoices(changes.state.get().entries, now, [], null, undefined, null).map((choice) => choice.version);
     expect(listed()).toHaveLength(15);
     expect(listed()).not.toContain(now);
-    await session.changes.more();
-    expect(session.changes.state.get().earlier).toBeNull();
+    await changes.more();
+    expect(changes.state.get().earlier).toBeNull();
     expect(listed().slice(-2)).toEqual([shown, first]);
   });
   it("saves the comparison with the tab instead of the split, and shows it again while the core holds the version", async () => {
@@ -236,6 +237,13 @@ describe("versions from changes", () => {
     expect(previousVersion([chat, outside, original], "v9", [])).toBe("v3");
     expect(previousVersion([], "v3", ["v2", "v3"])).toBe("v2");
     expect(previousVersion([original], "v1", [])).toBeNull();
+    expect(previousVersion([chat, outside, original], null, ["v2"])).toBeNull();
+    const copyGone = [
+      { ...chat, shows: { from: false, to: true } },
+      { ...outside, shows: { from: true, to: false } },
+    ];
+    expect(previousVersion([...copyGone, original], "v3", ["v2"])).toBe("v2");
+    expect(previousVersion([...copyGone, original], "v3", [])).toBe("v1");
   });
 
   it("offers each version once, named after its newest change, then held versions by export time", () => {

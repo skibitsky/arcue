@@ -37,6 +37,8 @@ import {
 import { Serial } from "./serial";
 import type { ChatCause } from "./version-history";
 
+type ChatUserItem = Extract<ChatItem, { kind: "user" }>;
+
 /** What the chat needs to know about an open asset. */
 export interface ChatAsset {
   path: string;
@@ -791,16 +793,9 @@ export class ChatService {
         return "queue";
       }
     }
-    this.#add(chat, { kind: "user", id: itemId, text, ...carried, delivery: "turn" });
-    this.#options.asset(chat.assetId).startTurn({
-      kind: "chat",
-      chat: chat.id,
-      message: itemId,
-      text,
-      comments: carried.comments,
-      ...(carried.round === undefined ? {} : { round: carried.round }),
-      provider: chat.provider.id,
-    });
+    const user: ChatUserItem = { kind: "user", id: itemId, text, ...carried, delivery: "turn" };
+    this.#add(chat, user);
+    this.#startTurn(chat, user);
     if (!turn) {
       this.#traceSent(chat, "turn", text, carried.comments.length, input.images.length);
       this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
@@ -812,6 +807,7 @@ export class ChatService {
       if (error instanceof AgentProblemError && (thread.closed || error.problem.code === "stopped")) {
         this.#closeThread(chat);
       }
+      this.#endTurn(chat);
       return this.#unsentMessage(chat, { ...message, input, itemId }, error);
     }
     if (chat.inFlight?.itemId === itemId) chat.inFlight = null;
@@ -820,6 +816,24 @@ export class ChatService {
     this.#save(chat);
     if (chat.state.title === null && chat.naming !== chat.conversation) void this.#title(chat);
     return "turn";
+  }
+
+  /** Tells the model that the agent works on it for the message, so the versions it writes are the message's change. */
+  #startTurn(chat: Chat, message: ChatUserItem): void {
+    if (chat.closed) return;
+    try {
+      this.#options.asset(chat.assetId).startTurn({
+        kind: "chat",
+        chat: chat.id,
+        message: message.id,
+        text: message.text,
+        comments: message.comments,
+        ...(message.round === undefined ? {} : { round: message.round }),
+        provider: chat.provider.id,
+      });
+    } catch (error) {
+      if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+    }
   }
 
   /** Tells the model that the agent's turn is over, while the model is open. */
@@ -1084,6 +1098,7 @@ export class ChatService {
     if (item?.kind === "user") {
       const { failed: _failed, ...sent } = item;
       this.#add(chat, { ...sent, turn });
+      this.#startTurn(chat, sent);
     }
     if (!chat.queue.some((waiting) => waiting.failed !== undefined)) chat.state = { ...chat.state, paused: false };
     this.#setState(chat, {});

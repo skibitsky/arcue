@@ -948,11 +948,14 @@ describe("Workspace", () => {
     expect(rows[0]?.querySelector(".ch-meta")?.textContent).toMatch(/^Codex · /);
     expect(within(rows[0] as HTMLElement).getAllByRole("button", { name: "Mark resolved" })).toHaveLength(1);
 
-    await user.click(list.getByRole("button", { name: "Compare with “Original”" }));
+    const compare = list.getByRole("button", { name: "Compare with Original" });
+    expect(compare.getAttribute("aria-pressed")).toBe("false");
+    await user.click(compare);
     await act(() => flush(10));
     expect(session.state.get().compare?.version).toBe(original);
-    expect(list.getByRole("button", { name: "Stop comparing" }).getAttribute("aria-pressed")).toBe("true");
-    await user.click(list.getByRole("button", { name: "Stop comparing" }));
+    expect(compare.getAttribute("aria-pressed")).toBe("true");
+    expect(compare.textContent).toBe("Comparing");
+    await user.click(compare);
     await act(() => flush(10));
     expect(session.state.get().compare).toBeNull();
   });
@@ -1193,7 +1196,7 @@ describe("Workspace", () => {
     expect(within(dialog).getByRole("button", { name: "Effort: Medium" })).toBeTruthy();
   });
 
-  it("sets how many versions to keep and the space they take in General settings, sending both", async () => {
+  it("sets how many versions to keep and the space they take in General settings, one at a time", async () => {
     const { client, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const user = userEvent.setup();
     act(() => store.openSettings("general"));
@@ -1202,14 +1205,15 @@ describe("Workspace", () => {
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "100" }));
     await act(() => flush());
     expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
-      versions: { keep: 100, limitMB: 2048 },
+      versions: { keep: 100 },
     });
     await user.click(within(dialog).getByRole("button", { name: "Space for versions: 2 GB" }));
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "500 MB" }));
     await act(() => flush());
     expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
-      versions: { keep: 100, limitMB: 500 },
+      versions: { limitMB: 500 },
     });
+    expect(store.state.get().settings?.versions).toEqual({ keep: 100, limitMB: 500 });
     expect(within(dialog).getByText(/the original is always kept/)).toBeTruthy();
   });
 

@@ -117,6 +117,31 @@ describe("the change history", () => {
     await core.shutdown();
   });
 
+  it("reads an earlier version back without the composition file it did not have yet", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    await test.platform.writeFile(`${HERO_REVIEW}/composition.json`, JSON.stringify({ version: 1, hidden: ["Body"] }));
+    await test.core.client.execute("asset.reload", { assetId });
+    await test.core.idle();
+    for (let step = 1; step <= HELD_VERSIONS + 1; step++) await exportVersion(test, assetId, raised(step / 10));
+    const { changes: listed } = await changes(test, assetId);
+    expect(listed.at(-2)?.files.map((file) => file.file)).toEqual(["Hero.fbx", "composition.json"]);
+    const read = await test.core.client.query("scene.get", { assetId, version: first });
+    expect(read.version).toBe(first);
+  });
+
+  it("copies a file again when its copy went missing since Arcue last saw it", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    await exportVersion(test, assetId, raised(0.1));
+    await test.platform.remove(OBJECTS);
+    await exportVersion(test, assetId, heroSpec);
+    const { changes: listed } = await changes(test, assetId);
+    expect(listed[0]?.shows.to).toBe(true);
+    expect(await objects(test)).toEqual([listed[0]?.files[0]?.sha256]);
+  });
+
   it("refuses an earlier version once its copies are gone", async () => {
     const test = await startTestCore(heroFiles());
     const assetId = await openAsset(test);

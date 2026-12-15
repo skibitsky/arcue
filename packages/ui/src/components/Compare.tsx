@@ -32,6 +32,7 @@ function VersionItems({ session }: { session: AssetSession }) {
   const { compare, choices } = useVersionChoices(session);
   const earlier = useSelect(session.changes.state, (state) => state.earlier);
   const loading = useSelect(session.changes.state, (state) => state.loading);
+  const failed = useSelect(session.changes.state, (state) => state.failed !== null);
   const now = useMinute();
   return (
     <>
@@ -66,11 +67,13 @@ function VersionItems({ session }: { session: AssetSession }) {
           disabled={loading}
           onSelect={(event) => {
             event.preventDefault();
-            void session.changes.more();
+            void session.changes.retry();
           }}
         >
           <span className="mi-check" />
-          <span className="mi-label">{loading ? "Loading…" : "Show older"}</span>
+          <span className="mi-label">
+            {loading ? "Loading…" : failed ? "Couldn’t load older versions. Try again" : "Show older"}
+          </span>
         </DropdownMenu.Item>
       ) : null}
     </>
@@ -83,7 +86,8 @@ function VersionItems({ session }: { session: AssetSession }) {
  */
 export function CompareButton({ session }: { session: AssetSession }) {
   const ready = useSelect(session.state, (state) => state.viewportReady);
-  const comparing = useSelect(session.state, (state) => state.compare !== null);
+  const comparing = useSelect(session.state, (state) => state.compare !== null || state.comparing !== null);
+  const busy = useSelect(session.state, (state) => state.comparing !== null);
   const held = useSelect(session.state, (state) => state.summary.earlierVersions ?? NO_VERSIONS);
   const shown = useSelect(session.state, (state) => state.version);
   const entries = useSelect(session.changes.state, (state) => state.entries);
@@ -95,6 +99,7 @@ export function CompareButton({ session }: { session: AssetSession }) {
       label="Compare with previous version"
       tipSide="bottom"
       pressed={comparing}
+      aria-busy={busy || undefined}
       disabled={!ready}
       onClick={() => session.toggleCompare()}
     />

@@ -19,7 +19,7 @@ export const FIRST_RETRY_MS = 1000;
 export const LAST_RETRY_MS = 30_000;
 
 /** Background work that tries again later on its own after it met a reviews lock another Arcue kept busy. */
-export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone";
+export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone" | "change";
 
 /** The pending retry of one kind of background work, and how long the retry after it waits. */
 export interface Retry {
@@ -168,27 +168,36 @@ export class OpenAsset {
    */
   #baseline: string | null = null;
 
-  /** The latest agent turn in the asset's chat, and when it ended, or null while it runs. */
-  #turn: { cause: ChatCause; endedAt: number | null } | null = null;
+  /** The latest agent turns in the asset's chat, oldest first: when each started, and when it ended, or null while it runs. */
+  #turns: { cause: ChatCause; startedAt: number; endedAt: number | null }[] = [];
 
   /**
-   * An agent started a turn: until it ends, and a little while after, a new version is the turn's change. Holds the
-   * version on screen as the one a comparison starts from, until the next turn.
+   * An agent started a turn: a version whose files were written from now until it ends, and a little while after, is the
+   * turn's change. Holds the version on screen as the one a comparison starts from, until the next turn.
    */
-  startTurn(cause: ChatCause): void {
-    this.#turn = { cause, endedAt: null };
+  startTurn(cause: ChatCause, nowMs: number): void {
+    const previous = this.#turns.at(-1);
+    if (previous && previous.endedAt === null) previous.endedAt = nowMs;
+    this.#turns = [...this.#turns.slice(-1), { cause, startedAt: nowMs, endedAt: null }];
     this.#baseline = this.version;
   }
 
   endTurn(nowMs: number): void {
-    if (this.#turn !== null && this.#turn.endedAt === null) this.#turn = { ...this.#turn, endedAt: nowMs };
+    const turn = this.#turns.at(-1);
+    if (turn && turn.endedAt === null) turn.endedAt = nowMs;
   }
 
-  /** The turn a version that loads now comes from, or null when no agent works on the model. */
-  turnAt(nowMs: number): ChatCause | null {
-    const turn = this.#turn;
-    if (turn === null || (turn.endedAt !== null && nowMs - turn.endedAt > TURN_GRACE_MS)) return null;
-    return turn.cause;
+  /**
+   * The turn a version comes from, by when its files were last written: the latest turn that had started by then and
+   * had not ended long before. Null for a version written while no agent worked on the model.
+   */
+  turnAt(writtenMs: number): ChatCause | null {
+    for (let index = this.#turns.length - 1; index >= 0; index--) {
+      const turn = this.#turns[index];
+      if (!turn || writtenMs < turn.startedAt) continue;
+      return turn.endedAt === null || writtenMs - turn.endedAt <= TURN_GRACE_MS ? turn.cause : null;
+    }
+    return null;
   }
 
   get summary(): AssetSummary {

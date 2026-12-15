@@ -1,6 +1,7 @@
-import type { ChangeCause, ChangeEntry, Comment, ReviewFile } from "@arcue/protocol";
+import type { ChangeCause, ChangeEntry, Comment, CoreClient, ReviewFile } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { flush, openStone } from "../test-helpers";
+import { flush, ManualTimers, openStone } from "../test-helpers";
+import { ChangeList } from "./changes";
 import { changeHistory } from "./history";
 
 function entry(minute: number, to: string, cause: ChangeCause): ChangeEntry {
@@ -104,5 +105,125 @@ describe("the change list", () => {
     await flush();
     expect(reads()).toBe(before + 1);
     expect(session.changes.state.get().entries).toHaveLength(2);
+  });
+});
+
+/** A core that pages `changes` (oldest first) 16 at a time, and can hold each read until the test lets it go. */
+function pagedCore(changes: ChangeEntry[]) {
+  let release: () => void = () => undefined;
+  let gate: Promise<void> | null = null;
+  let failures = 0;
+  const reads: (string | undefined)[] = [];
+  const client = {
+    query: async (_name: "changes.list", args: { assetId: string; before?: string }) => {
+      reads.push(args.before);
+      if (gate) await gate;
+      if (failures > 0) {
+        failures--;
+        throw new Error("The disk is busy.");
+      }
+      const end = args.before === undefined ? changes.length : Number(args.before);
+      const start = Math.max(0, end - 16);
+      return { changes: changes.slice(start, end).reverse(), earlier: start > 0 ? String(start) : null };
+    },
+  } as unknown as CoreClient;
+  const timers = new ManualTimers();
+  return {
+    list: new ChangeList("a1", () => client, timers.setTimer),
+    timers,
+    reads,
+    hold() {
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    },
+    letGo() {
+      gate = null;
+      release();
+    },
+    fail(times: number) {
+      failures = times;
+    },
+  };
+}
+
+const outside = (minute: number) => entry(minute, `v${minute}`, { kind: "outside" });
+const many = (count: number) => Array.from({ length: count }, (_, minute) => outside(minute));
+
+describe("reading the change list", () => {
+  it("reads the newest page first, older ones on request, and as deep again without emptying the list", async () => {
+    const core = pagedCore(many(22));
+    await core.list.load();
+    expect(core.list.state.get()).toMatchObject({ loaded: true, earlier: "6" });
+    expect(core.list.state.get().entries).toHaveLength(16);
+    await core.list.more();
+    expect(core.list.state.get()).toMatchObject({ earlier: null });
+    expect(core.list.state.get().entries).toHaveLength(22);
+
+    core.hold();
+    core.list.apply(null);
+    await flush();
+    expect(core.list.state.get()).toMatchObject({ loading: true });
+    expect(core.list.state.get().entries).toHaveLength(22);
+    core.letGo();
+    await flush();
+    expect(core.list.state.get()).toMatchObject({ loading: false, earlier: null });
+    expect(core.list.state.get().entries.map((change) => change.to)).toEqual(
+      many(22)
+        .reverse()
+        .map((change) => change.to),
+    );
+  });
+
+  it("keeps a change the core told of while the first page was on its way, and shows it once", async () => {
+    const changes = many(3);
+    const core = pagedCore(changes);
+    core.hold();
+    const loading = core.list.load();
+    const told = outside(3);
+    core.list.apply(told);
+    expect(core.list.load()).toBe(loading);
+    core.letGo();
+    await loading;
+    expect(core.list.state.get().entries.map((change) => change.to)).toEqual(["v3", "v2", "v1", "v0"]);
+
+    core.hold();
+    const again = core.list.reload();
+    const later = outside(4);
+    changes.push(told, later);
+    core.list.apply(later);
+    core.letGo();
+    await again;
+    expect(core.list.state.get().entries.map((change) => change.to)).toEqual(["v4", "v3", "v2", "v1", "v0"]);
+  });
+
+  it("says why a page could not be read, waits before reading it again, and reads it at once on retry", async () => {
+    const core = pagedCore(many(22));
+    core.fail(1);
+    await core.list.load();
+    expect(core.list.state.get()).toMatchObject({ loaded: false, failed: "The disk is busy." });
+    core.list.apply(outside(22));
+    await flush();
+    expect(core.list.state.get()).toMatchObject({ loaded: true, failed: null });
+    expect(core.list.state.get().entries[0]?.to).toBe("v22");
+
+    core.fail(1);
+    await core.list.more();
+    expect(core.list.state.get()).toMatchObject({ failed: "The disk is busy.", earlier: "6" });
+    const reads = core.reads.length;
+    await core.list.more();
+    expect(core.reads).toHaveLength(reads);
+    core.timers.advance(2000);
+    await core.list.more();
+    expect(core.reads).toHaveLength(reads + 1);
+    expect(core.list.state.get()).toMatchObject({ failed: null, earlier: null });
+
+    const failed = pagedCore(many(22));
+    await failed.list.load();
+    failed.fail(1);
+    await failed.list.more();
+    await failed.list.retry();
+    expect(failed.list.state.get()).toMatchObject({ failed: null, earlier: null });
+    expect(failed.list.state.get().entries).toHaveLength(22);
   });
 });

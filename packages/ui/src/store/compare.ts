@@ -68,9 +68,11 @@ export function previousVersion(
   shown: string | null,
   held: readonly string[],
 ): string | null {
+  if (shown === null) return null;
   const latest = entries.find((entry) => entry.to === shown);
-  if (latest && latest.from !== null && latest.from !== shown && latest.shows.from) return latest.from;
-  for (const entry of entries) if (entry.to !== shown && entry.shows.to) return entry.to;
+  const from = latest?.from ?? null;
+  if (from !== null && from !== shown && (latest?.shows.from || held.includes(from))) return from;
+  for (const entry of entries) if (entry.to !== shown && (entry.shows.to || held.includes(entry.to))) return entry.to;
   return held.find((version) => version !== shown) ?? null;
 }
 

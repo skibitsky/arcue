@@ -13,15 +13,7 @@ import type {
   ViewLayout,
   ViewState,
 } from "@arcue/protocol";
-import {
-  ArcueError,
-  commands,
-  DEFAULT_VERSIONS_KEPT,
-  DEFAULT_VERSIONS_LIMIT_MB,
-  isCommandName,
-  MAX_PANES,
-  withTransfer,
-} from "@arcue/protocol";
+import { ArcueError, commands, isCommandName, MAX_PANES, withTransfer } from "@arcue/protocol";
 import type { TextureSlot } from "@arcue/scene";
 import { fileNameOf, materialSlots, missingSlots } from "@arcue/scene";
 import type { ImageUrls } from "../image-urls";
@@ -690,19 +682,16 @@ export class WorkspaceStore {
     }
   }
 
-  /** Sets how many versions of each model Arcue keeps copies of, and how much space they may take. */
+  /** Sets how many versions of each model Arcue keeps copies of, or how much space they may take. */
   async setVersions(change: VersionSettings): Promise<void> {
     const previous = this.state.get().settings;
     if (!previous) return;
-    const versions: VersionSettings = {
-      keep: change.keep ?? previous.versions?.keep ?? DEFAULT_VERSIONS_KEPT,
-      limitMB: change.limitMB ?? previous.versions?.limitMB ?? DEFAULT_VERSIONS_LIMIT_MB,
-    };
+    const versions: VersionSettings = { ...previous.versions, ...change };
     if (previous.versions?.keep === versions.keep && previous.versions?.limitMB === versions.limitMB) return;
     const optimistic = { ...previous, versions };
     this.state.patch({ settings: optimistic });
     try {
-      this.state.patch({ settings: await this.client.execute("settings.set", { versions }) });
+      this.state.patch({ settings: await this.client.execute("settings.set", { versions: change }) });
     } catch (error) {
       if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
       this.notify({ message: messageOf(error), kind: "alert" });

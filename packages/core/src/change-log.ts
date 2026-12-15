@@ -163,6 +163,37 @@ export async function changesPage(
   return { changes: changes.reverse(), earlier: earlierStart ?? null, previous };
 }
 
+/**
+ * What a collection of copies needs of a line: the version it ends at and the objects it names. A line this build
+ * can't read, as one a newer Arcue wrote, ends at no version it knows and keeps every object it mentions.
+ */
+export interface LogRecord {
+  to: string | null;
+  objects: string[];
+}
+
+const OBJECT_MENTION = /[0-9a-f]{64}/g;
+
+export function recordOf(line: string): LogRecord {
+  const change = parseChange(line);
+  if (change) return { to: change.to, objects: change.files.map((file) => file.sha256) };
+  return { to: null, objects: line.match(OBJECT_MENTION) ?? [] };
+}
+
+/** Every line of the log as a collection reads it, newest first. */
+export async function* recordsNewestFirst(platform: Platform, folder: string): AsyncGenerator<LogRecord> {
+  const starts = await logFiles(platform, folder);
+  for (let index = starts.length - 1; index >= 0; index--) {
+    const start = starts[index];
+    if (start === undefined) continue;
+    const { lines } = await readLogFile(platform, folder, start);
+    for (let at = lines.length - 1; at >= 0; at--) {
+      const line = lines[at];
+      if (line !== undefined) yield recordOf(line);
+    }
+  }
+}
+
 /** Every change of the log, newest first, a file at a time, for as long as the caller goes on. */
 export async function* changesNewestFirst(platform: Platform, folder: string): AsyncGenerator<Change> {
   const starts = await logFiles(platform, folder);

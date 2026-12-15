@@ -92,10 +92,13 @@ export type ChangeHistoryEntry =
   | { kind: "round"; round: HistoryRound };
 
 function carriedItem(comment: Comment, round: number | undefined): HistoryItem {
+  if (round !== undefined) {
+    const status = statusInRound(comment, round);
+    return { comment, status, text: messageForRound(comment, round), actions: actionsByStatus[status] };
+  }
   const status: HistoryStatus =
-    round === undefined ? (comment.status === "resolved" ? "resolved" : "sent") : statusInRound(comment, round);
-  const text = round === undefined ? comment.text : messageForRound(comment, round);
-  return { comment, status, text, actions: actionsByStatus[status] };
+    comment.status === "resolved" ? "resolved" : comment.status === "draft" ? "reopened" : "sent";
+  return { comment, status, text: comment.text, actions: actionsByStatus[status] };
 }
 
 /**
