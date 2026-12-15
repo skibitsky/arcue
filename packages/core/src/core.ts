@@ -23,14 +23,18 @@ import type {
   ReviewCandidate,
   ReviewFile,
   RoundSummary,
+  Settings,
   Unsubscribe,
 } from "@arcue/protocol";
 import {
   ArcueError,
   agentChoice,
   animatesModel,
+  COMPOSITION_FILE_NAME,
   COMPOSITION_VERSION,
   commands,
+  DEFAULT_VERSIONS_KEPT,
+  DEFAULT_VERSIONS_LIMIT_MB,
   isCommandName,
   keysModelBones,
   memberRoles,
@@ -43,6 +47,7 @@ import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { blockedBy, ChatService, type SentRound } from "./chat";
 import { describeModel, describeView } from "./chat-context";
 import { CommentIds } from "./comment-ids";
+import { withCopies } from "./copies-platform";
 import {
   hasExtension,
   isConventionAnimation,
@@ -127,6 +132,7 @@ import {
   warningClip,
   warningPrompt,
 } from "./warnings";
+import { type ChatCause, type VersionSource, VersionHistory } from "./version-history";
 import { WindowRegistry } from "./windows";
 
 export interface ArcueCoreOptions {
@@ -193,6 +199,16 @@ const VERSION_PASSES = 3;
 /** How many rounds of waiting for its work `idle` takes before it gives up, far past what any finite work needs. */
 const IDLE_ROUNDS = 1000;
 
+const BYTES_PER_MB = 1024 * 1024;
+
+/** How many versions of each model the settings keep, and how much space they may take. */
+function keepLimits(settings: Settings): { versions: number; bytes: number } {
+  return {
+    versions: settings.versions?.keep ?? DEFAULT_VERSIONS_KEPT,
+    bytes: (settings.versions?.limitMB ?? DEFAULT_VERSIONS_LIMIT_MB) * BYTES_PER_MB,
+  };
+}
+
 /**
  * All review state, behind the command registry. Hosts start it with a platform and connect each window and bridge
  * with `connect`; calls inside the host's own process go through `client`.
@@ -223,6 +239,7 @@ export class ArcueCore {
   /** Agents whose sign-in `agent.connect` is starting. */
   readonly #startingSignIn = new Set<AgentProviderId>();
   readonly #chats: ChatService;
+  readonly #history: VersionHistory;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
   #holds = 0;
@@ -239,9 +256,15 @@ export class ArcueCore {
   private constructor(options: ArcueCoreOptions) {
     this.#platform = options.platform;
     this.registry = options.registry ?? new CommandRegistry();
+    let versions = "";
     this.#settings = new SettingsStore(options.platform, (settings) => {
       this.registry.emit("settings.changed", { settings });
       this.#applySignIns().catch(this.#onError);
+      const kept = JSON.stringify(keepLimits(settings));
+      if (versions !== "" && kept !== versions) {
+        for (const asset of this.#assets.values()) void this.#track(this.#history.collect(asset.session.location, true));
+      }
+      versions = kept;
     });
     this.#stabilityIntervalMs = options.stabilityIntervalMs ?? 300;
     this.#importTimeoutMs = options.importTimeoutMs ?? 120_000;
@@ -250,6 +273,11 @@ export class ArcueCore {
     this.#onError = options.onError ?? reportListenerError;
     const log = options.log ?? (() => undefined);
     this.#log = log;
+    this.#history = new VersionHistory(options.platform, {
+      limits: () => keepLimits(this.#settings.current),
+      collected: (location) => this.#copiesCollected(location),
+      onError: (error) => this.#onError(error),
+    });
     for (const provider of options.platform.agents?.createProviders({ clock: options.platform.clock, log }) ?? []) {
       this.#providers.set(provider.id, provider);
       provider.onStatus((status) => {
@@ -277,7 +305,8 @@ export class ArcueCore {
           location: asset.session.location,
           queued: review.queue,
           commentText: (commentId) => review.comments.find((comment) => comment.id === commentId)?.text ?? null,
-          holdVersion: () => asset.holdVersion(),
+          startTurn: (cause) => asset.startTurn(cause),
+          endTurn: () => asset.endTurn(this.#platform.clock.now()),
           rounds: new Map(review.rounds.map((round) => [round.number, round.comments])),
           summary: asset.scene ? describeModel(asset.scene) : null,
           view: describeView(asset.scene, asset.viewState),
@@ -363,6 +392,7 @@ export class ArcueCore {
    */
   dispose(): void {
     this.#chats.dispose();
+    this.#history.dispose();
     for (const provider of this.#providers.values()) provider.dispose();
     for (const asset of this.#assets.values()) {
       asset.session.dispose();
@@ -515,9 +545,20 @@ export class ArcueCore {
       registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review),
       registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })),
       registry.handleQuery("viewState.get", (args) => this.#asset(args.assetId).viewState),
-      registry.handleQuery("scene.get", (args) => this.#asset(args.assetId).sceneOf(args.version)),
-      registry.handleQuery("scene.diff", (args) => {
-        const { from, to, diff } = this.#asset(args.assetId).diffOf(args.from, args.to);
+      registry.handleQuery("changes.list", (args) => {
+        const asset = this.#asset(args.assetId);
+        return this.#history.page(asset.session.location, args.before, (version) => asset.holds(version));
+      }),
+      registry.handleQuery("scene.get", async (args) => {
+        const asset = this.#asset(args.assetId);
+        await this.#earlier(asset, args.version);
+        return asset.sceneOf(args.version);
+      }),
+      registry.handleQuery("scene.diff", async (args) => {
+        const asset = this.#asset(args.assetId);
+        await this.#earlier(asset, args.from);
+        await this.#earlier(asset, args.to);
+        const { from, to, diff } = asset.diffOf(args.from, args.to);
         return {
           from,
           to,
@@ -588,6 +629,125 @@ export class ArcueCore {
     const asset = this.#assets.get(assetId);
     if (!asset) throw new ArcueError("not-found", `No asset with id "${assetId}" is open.`);
     return asset;
+  }
+
+  /** Tells the windows of the assets under the location's reviews root that some copies of earlier versions are gone. */
+  #copiesCollected(location: ReviewLocation): void {
+    for (const asset of this.#assets.values()) {
+      if (asset.session.location.workspaceRoot === location.workspaceRoot && !asset.ending) {
+        this.registry.emit("changes.updated", { assetId: asset.id, change: null });
+      }
+    }
+  }
+
+  /**
+   * Makes sure the asset holds a version, reading it back from the copies Arcue kept of its files when it does not.
+   * Each version is read once however many ask for it at a time.
+   */
+  async #earlier(asset: OpenAsset, version: string | undefined): Promise<void> {
+    if (version === undefined || asset.holds(version)) return;
+    let reading = asset.reading.get(version);
+    if (!reading) {
+      reading = this.#track(this.#readEarlier(asset, version)).finally(() => asset.reading.delete(version));
+      asset.reading.set(version, reading);
+    }
+    await reading;
+  }
+
+  async #readEarlier(asset: OpenAsset, version: string): Promise<void> {
+    const location = asset.session.location;
+    const gone = () =>
+      new ArcueError("not-found", `Arcue no longer keeps version ${version} of ${asset.name} to compare with.`);
+    const change = await this.#history.find(location, version);
+    if (!change) throw gone();
+    const copies = new Map<string, string>();
+    const folder = dirname(asset.path);
+    for (const [index, file] of change.files.entries()) {
+      const copy = await this.#history.objectPath(location, file.sha256);
+      if (copy === null) throw gone();
+      const path =
+        index === 0 ? asset.path : file.file === COMPOSITION_FILE_NAME ? asset.compositionPath : joinPath(folder, file.file);
+      copies.set(path, copy);
+    }
+    const platform = withCopies(this.#platform, copies);
+    const files = await readAssetFiles(platform, asset.path, asset.compositionPath, asset.readRoot, {
+      brokenComposition: "warn",
+    });
+    const scene = await buildAssetScene(files, (file) =>
+      importAsset(platform, file.path, file.bytes, {
+        files: new ImportFiles(platform, file.path, asset.readRoot),
+        readRoot: asset.readRoot,
+        timeoutMs: this.#importTimeoutMs,
+      }),
+    );
+    if (asset.ending) throw new ArcueError("not-found", `${asset.name} is closed.`);
+    const exportedAt = asset.session.review.versions.find((entry) => entry.id === version)?.fileModifiedAt ?? null;
+    asset.hold(version, scene, exportedAt);
+    this.registry.emit("asset.updated", { asset: asset.summary });
+  }
+
+  /**
+   * Records the change that put a version on screen in the model's change log, with copies of its files, after it
+   * shows, so that reading and copying its files never holds it back. One at a time per asset, in the order they
+   * loaded. A change whose files changed meanwhile is left to the load that follows.
+   */
+  #recordChange(
+    asset: OpenAsset,
+    version: string,
+    sources: readonly VersionSource[],
+    turn: ChatCause | null,
+    retried = false,
+  ): void {
+    void this.#track(
+      asset.recording.run(async () => {
+        if (asset.ending) return;
+        let unlock: Unlock | null = null;
+        try {
+          unlock = await lockReviews(this.#platform, asset.session.location);
+          const location = asset.session.location;
+          if (asset.ending || !(await this.#platform.exists(reviewFilePath(location)))) return;
+          const change = await this.#history.plan(location, version, sources, turn, (held) => asset.holds(held));
+          if (change === null) return;
+          try {
+            await change.write();
+          } catch (error) {
+            await change.rollback().catch(() => undefined);
+            throw error;
+          }
+          this.registry.emit("changes.updated", { assetId: asset.id, change: change.entry });
+          void this.#track(this.#history.collect(location));
+        } catch (error) {
+          if (hasCode(error, "timeout") && !retried) {
+            this.#platform.clock.setTimer(FIRST_RETRY_MS, () =>
+              this.#recordChange(asset, version, sources, turn, true),
+            );
+          } else if (!asset.ending) {
+            this.#onError(error);
+          }
+        } finally {
+          await unlock?.();
+        }
+      }),
+    );
+  }
+
+  /** Every file the version on screen was built from, as the load read it, for the change that records it. */
+  #versionSources(asset: OpenAsset, files: AssetFiles): VersionSource[] {
+    const sources = new Map<string, VersionSource>();
+    const folder = dirname(asset.path);
+    const add = (label: string, path: string, hash: string | null | undefined) => {
+      if (hash && !sources.has(path)) sources.set(path, { label, path, hash });
+    };
+    add(files.model.label, files.model.path, files.model.hash);
+    if (files.composition) add(COMPOSITION_FILE_NAME, files.composition.file.path, files.composition.file.id);
+    for (const member of files.members.values()) add(member.label, member.path, member.bytes === null ? null : member.hash);
+    for (const texture of files.textures) add(texture.label, texture.path, texture.hash);
+    for (const file of [files.model, ...files.members.values()]) {
+      const parsed = asset.imported.get(file.path);
+      if (parsed === undefined || parsed.id !== file.id) continue;
+      for (const [path, hash] of parsed.files.dependencies) add(relativePath(folder, path) ?? path, path, hash);
+    }
+    return [...sources.values()];
   }
 
   #track<Value>(promise: Promise<Value>): Promise<Value> {
@@ -1555,6 +1715,7 @@ export class ArcueCore {
   /** One read of the asset's files: the version on screen, or null when the files changed before it was recorded. */
   async #loadPass(asset: OpenAsset, force: boolean): Promise<string | null> {
     if (asset.ending) throw new ArcueError("not-found", `${asset.name} is closed.`);
+    const turn: ChatCause | null = asset.turnAt(this.#platform.clock.now());
     let files: AssetFiles;
     try {
       files = await readAssetFiles(this.#platform, asset.path, asset.compositionPath, asset.readRoot, {
@@ -1595,6 +1756,7 @@ export class ArcueCore {
       this.#watchImportedFiles(asset, files);
       meshes = meshesOf(scene).map((entry) => ({ mesh: entry.path, topology: entry.mesh.topology }));
       recording = true;
+      const sources = this.#versionSources(asset, files);
       const outcome = await asset.session.run(async (review) => {
         if (!(await sameStats(this.#platform, files.stats))) return { next: null, result: "superseded" as const };
         const record: AssetVersion = {
@@ -1635,6 +1797,7 @@ export class ArcueCore {
         };
       });
       if (outcome === "superseded") return null;
+      this.#recordChange(asset, versionId, sources, turn);
     } catch (error) {
       if (recording && hasCode(error, "timeout")) {
         this.#retryLater(asset, "version", () => this.#load(asset, force));

@@ -1,0 +1,94 @@
+import type { Change } from "@arcue/protocol";
+import { describe, expect, it } from "vitest";
+import { writeChange } from "./change-log";
+import { ManualClock } from "./manual-clock";
+import { MemoryPlatform } from "./memory-platform";
+import { changeLogsUnder, collectObjects, keptObjects, OBJECT_GRACE_MS, sha256Of } from "./objects";
+import { reviewLocationIn } from "./review-store";
+
+const ROOT = "/work/game";
+const sha = (letter: string) => letter.repeat(64);
+
+function change(number: number, files: string[]): Change {
+  return {
+    id: `change_${String(number).padStart(26, "0")}`,
+    at: new Date(Date.UTC(2026, 11, 15, 12, number)).toISOString(),
+    from: number === 0 ? null : `v${number - 1}`,
+    to: `v${number}`,
+    files: files.map((letter, index) => ({ file: index === 0 ? "Hero.fbx" : `T${letter}.png`, sha256: sha(letter), size: 1 })),
+    cause: number === 0 ? { kind: "opened" } : { kind: "outside" },
+  };
+}
+
+async function log(platform: MemoryPlatform, folder: string, versions: string[][]): Promise<void> {
+  for (const [number, files] of versions.entries()) await writeChange(platform, folder, change(number, files), "append");
+}
+
+describe("copies of earlier versions", () => {
+  it("names a copy by the SHA-256 of its bytes", async () => {
+    expect(await sha256Of(new TextEncoder().encode("abc") as Uint8Array<ArrayBuffer>)).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+  });
+
+  it("keeps the newest versions within the limits, and the original whatever they say", async () => {
+    const platform = new MemoryPlatform();
+    const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
+    await log(platform, folder, [["a", "1"], ["b", "1"], ["c", "1"], ["d", "2"], ["e", "2"]]);
+    const sizes: Record<string, number> = { [sha("a")]: 5, [sha("b")]: 5, [sha("c")]: 5, [sha("d")]: 5, [sha("e")]: 5 };
+    const size = (value: string) => sizes[value] ?? 1;
+    const many = { versions: 100, bytes: 1000 };
+    expect([...(await keptObjects(platform, folder, many, size))].sort()).toEqual(
+      ["a", "b", "c", "d", "e", "1", "2"].map(sha).sort(),
+    );
+    expect([...(await keptObjects(platform, folder, { versions: 2, bytes: 1000 }, size))].sort()).toEqual(
+      ["a", "d", "e", "1", "2"].map(sha).sort(),
+    );
+    expect([...(await keptObjects(platform, folder, { versions: 100, bytes: 11 }, size))].sort()).toEqual(
+      ["a", "d", "e", "1", "2"].map(sha).sort(),
+    );
+    expect([...(await keptObjects(platform, folder, { versions: 1, bytes: 1 }, size))].sort()).toEqual(
+      ["a", "e", "1", "2"].map(sha).sort(),
+    );
+  });
+
+  it("counts a version that comes back once", async () => {
+    const platform = new MemoryPlatform();
+    const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
+    await log(platform, folder, [["a"], ["b"], ["c"]]);
+    await writeChange(platform, folder, { ...change(3, ["b"]), to: "v1" }, "append");
+    expect([...(await keptObjects(platform, folder, { versions: 2, bytes: 1000 }, () => 1))].sort()).toEqual(
+      ["a", "b", "c"].map(sha).sort(),
+    );
+  });
+
+  it("finds the logs of every review folder under a root, also in a folder named like a review's own", async () => {
+    const platform = new MemoryPlatform();
+    const reviews = `${ROOT}/.arcue/reviews`;
+    await log(platform, `${reviews}/Hero.fbx/changes`, [["a"]]);
+    await platform.writeFile(`${reviews}/Hero.fbx/review.json`, "{}");
+    await log(platform, `${reviews}/chat/Bug.fbx/changes`, [["b"]]);
+    await platform.writeFile(`${reviews}/chat/Bug.fbx/review.json`, "{}");
+    await platform.writeFile(`${reviews}/Hero.fbx/chat/000000.jsonl`, "{}");
+    expect((await changeLogsUnder(platform, reviews)).sort()).toEqual(
+      [`${reviews}/Hero.fbx/changes`, `${reviews}/chat/Bug.fbx/changes`].sort(),
+    );
+  });
+
+  it("removes the copies no log keeps once they are an hour old", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 11, 15));
+    const platform = new MemoryPlatform({ clock });
+    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
+    await log(platform, `${location.folder}/changes`, [["a"], ["b"], ["c"]]);
+    await platform.writeFile(`${location.folder}/review.json`, "{}");
+    for (const letter of ["a", "b", "c", "f"]) await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
+    await platform.writeFile(`${ROOT}/.arcue/objects/notes.txt`, "kept");
+    const limits = { versions: 1, bytes: 1000 };
+    expect(await collectObjects(platform, location, limits)).toBe(0);
+    clock.advance(OBJECT_GRACE_MS);
+    expect(await collectObjects(platform, location, limits)).toBe(2);
+    expect((await platform.list(`${ROOT}/.arcue/objects`)).map((entry) => entry.name).sort()).toEqual(
+      [sha("a"), sha("c"), "notes.txt"].sort(),
+    );
+  });
+});

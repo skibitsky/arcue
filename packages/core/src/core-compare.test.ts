@@ -32,17 +32,18 @@ describe("earlier versions", () => {
     await expect(test.core.client.query("scene.get", { assetId })).resolves.toMatchObject({ version: third });
   });
 
-  it(`keeps the last ${HELD_VERSIONS} and forgets older ones`, async () => {
+  it(`holds the last ${HELD_VERSIONS} and reads an older one back from its copies`, async () => {
     const test = await startTestCore(heroFiles());
     const assetId = await openAsset(test);
-    const { version: first } = await test.core.client.query("scene.get", { assetId });
+    const { version: first, scene: original } = await test.core.client.query("scene.get", { assetId });
     const versions = [first];
     for (let step = 1; step <= HELD_VERSIONS + 1; step++)
       versions.push(await exportVersion(test, assetId, raised(step / 10)));
     expect(await earlierVersions(test)).toEqual(versions.slice(1, -1).reverse());
-    await expect(test.core.client.query("scene.get", { assetId, version: first })).rejects.toMatchObject({
-      code: "not-found",
-    });
+    const read = await test.core.client.query("scene.get", { assetId, version: first });
+    expect(read.version).toBe(first);
+    expect(read.scene.meshes[0]?.positions).toEqual(original.meshes[0]?.positions);
+    expect(await earlierVersions(test)).toContain(first);
   });
 
   it("takes a version back off the list when its file comes back", async () => {

@@ -110,7 +110,7 @@ const itemIdSchema = z.string().min(1);
  * The version of the chat files in a review folder. A build that adds a chat item kind or a field raises it, so that an
  * older build leaves a newer chat as it is instead of dropping what it can't read.
  */
-export const CHAT_FORMAT = 1;
+export const CHAT_FORMAT = 2;
 
 /** What a step did, which picks its icon. */
 export const chatStepToolSchema = z.enum(["command", "edit", "search", "tool", "image", "think", "other"]);

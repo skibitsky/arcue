@@ -10,6 +10,7 @@ import type { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { compositionFilePath } from "./review-store";
 import { Serial } from "./serial";
+import { type ChatCause, TURN_GRACE_MS } from "./version-history";
 
 /** How long background work that met a held reviews lock waits before its first retry. */
 export const FIRST_RETRY_MS = 1000;
@@ -71,6 +72,8 @@ export class OpenAsset {
   scene: SceneDescription | null = null;
   /** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
   readonly held = new Map<string, SceneDescription>();
+  /** The earlier versions being read back from their copies, by version id. */
+  readonly reading = new Map<string, Promise<void>>();
   readonly #diffs = new Map<string, { from: string; to: string; diff: SceneDiff }>();
   readonly #exportedAt = new Map<string, string>();
   error: string | null = null;
@@ -96,6 +99,8 @@ export class OpenAsset {
   closing: Promise<void> | null = null;
   /** Serializes parses of the file. */
   readonly loads = new Serial();
+  /** Serializes the records of the asset's changes. */
+  readonly recording = new Serial();
   readonly stopWatching: (() => void)[] = [];
   /** Watchers of the composition file and the files it names, by path. */
   readonly compositionWatchers = new Map<string, () => void>();
@@ -163,9 +168,27 @@ export class OpenAsset {
    */
   #baseline: string | null = null;
 
-  /** Holds the version on screen as the one a comparison starts from, until the next call. */
-  holdVersion(): void {
+  /** The latest agent turn in the asset's chat, and when it ended, or null while it runs. */
+  #turn: { cause: ChatCause; endedAt: number | null } | null = null;
+
+  /**
+   * An agent started a turn: until it ends, and a little while after, a new version is the turn's change. Holds the
+   * version on screen as the one a comparison starts from, until the next turn.
+   */
+  startTurn(cause: ChatCause): void {
+    this.#turn = { cause, endedAt: null };
     this.#baseline = this.version;
+  }
+
+  endTurn(nowMs: number): void {
+    if (this.#turn !== null && this.#turn.endedAt === null) this.#turn = { ...this.#turn, endedAt: nowMs };
+  }
+
+  /** The turn a version that loads now comes from, or null when no agent works on the model. */
+  turnAt(nowMs: number): ChatCause | null {
+    const turn = this.#turn;
+    if (turn === null || (turn.endedAt !== null && nowMs - turn.endedAt > TURN_GRACE_MS)) return null;
+    return turn.cause;
   }
 
   get summary(): AssetSummary {
@@ -209,6 +232,33 @@ export class OpenAsset {
     for (const [key, entry] of this.#diffs) {
       if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
     }
+  }
+
+  /**
+   * Holds an earlier version read back from its copies, for comparisons, letting go of the least recent one when it
+   * holds more than `HELD_VERSIONS`, though never of the baseline.
+   */
+  hold(version: string, scene: SceneDescription, exportedAt: string | null): void {
+    if (version === this.version) return;
+    if (this.scene) shareTextures(scene, [this.scene, ...this.held.values()]);
+    this.held.delete(version);
+    this.held.set(version, scene);
+    if (exportedAt !== null) this.#exportedAt.set(version, exportedAt);
+    for (const id of this.held.keys()) {
+      if (this.held.size <= HELD_VERSIONS) break;
+      if (id !== this.#baseline && id !== version) {
+        this.held.delete(id);
+        this.#exportedAt.delete(id);
+      }
+    }
+    for (const [key, entry] of this.#diffs) {
+      if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
+    }
+  }
+
+  /** Whether the version is on screen or held. */
+  holds(version: string): boolean {
+    return this.#holds(version);
   }
 
   /** What changed from one version on screen or held to another, measured once per pair. */

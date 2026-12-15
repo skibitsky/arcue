@@ -1,6 +1,7 @@
 import type { CompositionFile, ReviewFile } from "@arcue/protocol";
 import { ArcueError, COMPOSITION_VERSION, joinsByName } from "@arcue/protocol";
 import { memberPath, splitMemberPath } from "@arcue/scene";
+import { CHANGES_FOLDER } from "./change-log";
 import { readComposition, serializeComposition, withRewrittenPaths, writtenPaths } from "./composition-file";
 import { insideWithoutLinks } from "./links";
 import { basename, dirname, joinPath, pathInside, relativePath, stemOf } from "./paths";
@@ -99,9 +100,10 @@ async function clearTarget(platform: Platform, move: ReviewMove): Promise<void> 
   const name = basename(move.toModel);
   if (stat.kind !== "directory") throw new ArcueError("conflict", `${folder} is in the way of ${name}'s review.`);
   const entries = await platform.list(folder);
+  const log = entries.some((entry) => entry.name === CHANGES_FOLDER);
   if (entries.length > 0) {
     const hasReview = entries.some((entry) => entry.name === "review.json");
-    const onlyReview = hasReview && entries.length === 1;
+    const onlyReview = hasReview && entries.every((entry) => entry.name === "review.json" || entry.name === CHANGES_FOLDER);
     const untouched = hasReview && (await untouchedReview(platform, move.to));
     if (!(move.replaceUntouched === true && onlyReview && untouched)) {
       throw new ArcueError(
@@ -112,6 +114,7 @@ async function clearTarget(platform: Platform, move: ReviewMove): Promise<void> 
       );
     }
   }
+  if (log) await platform.remove(joinPath(folder, CHANGES_FOLDER));
   await removeReviewFile(platform, move.to, folder);
 }
 

@@ -1,0 +1,121 @@
+import { ARCUE_FOLDER } from "./review-store";
+import { changesNewestFirst, CHANGES_FOLDER, firstChange, logFiles } from "./change-log";
+import { joinPath } from "./paths";
+import type { Platform } from "./platform";
+import type { ReviewLocation } from "./review-store";
+
+/** The name of the folder that keeps copies of the files of earlier versions, beside the reviews root. */
+export const OBJECTS_FOLDER = "objects";
+
+/** How old an object must be before a collection may remove it, so one written for a change not yet recorded stays. */
+export const OBJECT_GRACE_MS = 60 * 60 * 1000;
+
+const OBJECT_NAME = /^[0-9a-f]{64}$/;
+
+/** The folders inside a review folder that never hold other review folders. */
+const REVIEW_PARTS = new Set(["chat", CHANGES_FOLDER, "rounds", "screenshots"]);
+
+/**
+ * Where copies of the files of earlier versions go, named by their SHA-256: `.arcue/objects` in the repository, or
+ * `objects` in app data for models outside any repository. One folder serves every model under the same reviews root.
+ */
+export function objectsFolder(platform: Platform, location: ReviewLocation): string {
+  return location.workspaceRoot === null
+    ? joinPath(platform.appDataDir, OBJECTS_FOLDER)
+    : joinPath(location.workspaceRoot, ARCUE_FOLDER, OBJECTS_FOLDER);
+}
+
+export async function sha256Of(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** How many versions of each model to keep besides the original, and how much space they may take, in bytes. */
+export interface KeepLimits {
+  versions: number;
+  bytes: number;
+}
+
+/**
+ * The objects a model's change log keeps: the files of its newest versions, newest first, while they stay within the
+ * limits, and of its original. The newest version is kept whatever its size. A version whose files are all kept already
+ * counts against neither limit.
+ */
+export async function keptObjects(
+  platform: Platform,
+  changes: string,
+  limits: KeepLimits,
+  size: (sha256: string) => number,
+): Promise<Set<string>> {
+  const kept = new Set<string>();
+  const versions = new Set<string>();
+  let bytes = 0;
+  for await (const change of changesNewestFirst(platform, changes)) {
+    if (versions.has(change.to)) continue;
+    const added = change.files.filter((file) => !kept.has(file.sha256));
+    const more = added.reduce((total, file) => total + size(file.sha256), 0);
+    if (versions.size > 0 && (versions.size >= limits.versions || bytes + more > limits.bytes)) break;
+    versions.add(change.to);
+    bytes += more;
+    for (const file of added) kept.add(file.sha256);
+  }
+  const original = await firstChange(platform, changes);
+  if (original) for (const file of original.files) kept.add(file.sha256);
+  return kept;
+}
+
+/** The change logs under a reviews root: each review folder's `changes` folder that holds a log. */
+export async function changeLogsUnder(platform: Platform, root: string): Promise<string[]> {
+  const logs: string[] = [];
+  const visit = async (folder: string): Promise<void> => {
+    const entries = await platform.list(folder).catch(() => []);
+    const review = entries.some((entry) => entry.kind === "file" && entry.name === "review.json");
+    for (const entry of entries) {
+      if (entry.kind !== "directory") continue;
+      const path = joinPath(folder, entry.name);
+      if (review && entry.name === CHANGES_FOLDER) {
+        if ((await logFiles(platform, path)).length > 0) logs.push(path);
+      } else if (!review || !REVIEW_PARTS.has(entry.name)) {
+        await visit(path);
+      }
+    }
+  };
+  await visit(root);
+  return logs;
+}
+
+/**
+ * Removes the objects no change log under the reviews root keeps, once they are older than `OBJECT_GRACE_MS`. The
+ * caller holds the root's reviews lock. Returns how many it removed.
+ */
+export async function collectObjects(
+  platform: Platform,
+  location: ReviewLocation,
+  limits: KeepLimits,
+): Promise<number> {
+  const folder = objectsFolder(platform, location);
+  if ((await platform.stat(folder))?.kind !== "directory") return 0;
+  const sizes = new Map<string, number>();
+  const objects: string[] = [];
+  for (const entry of await platform.list(folder)) {
+    if (entry.kind !== "file" || !OBJECT_NAME.test(entry.name)) continue;
+    objects.push(entry.name);
+  }
+  const size = (sha256: string) => sizes.get(sha256) ?? 0;
+  for (const name of objects) sizes.set(name, (await platform.stat(joinPath(folder, name)))?.size ?? 0);
+  const kept = new Set<string>();
+  for (const log of await changeLogsUnder(platform, location.root)) {
+    for (const sha256 of await keptObjects(platform, log, limits, size)) kept.add(sha256);
+  }
+  const now = platform.clock.now();
+  let removed = 0;
+  for (const name of objects) {
+    if (kept.has(name)) continue;
+    const path = joinPath(folder, name);
+    const stat = await platform.stat(path);
+    if (stat?.kind !== "file" || now - stat.modifiedMs < OBJECT_GRACE_MS) continue;
+    await platform.remove(path);
+    removed++;
+  }
+  return removed;
+}

@@ -2,6 +2,7 @@ import type { SceneDescription } from "@arcue/scene";
 import { z } from "zod";
 import { agentStatusSchema, chatItemSchema, chatStateSchema } from "./agents";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
+import { changeEntrySchema } from "./changes";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
 import type { QueryDefinition } from "./definitions";
 import { query } from "./definitions";
@@ -79,6 +80,12 @@ export const queries = {
     input: z.object({ ...assetRef, before: z.string() }),
     output: z.object({ items: z.array(chatItemSchema), earlier: z.string().nullable() }),
   }),
+  "changes.list": query({
+    description:
+      "The asset's changes, newest first: each time the version on screen changed, with what caused it, a page at a time. Without before it gives the newest page; before takes the cursor a page gave as `earlier`, which is null once the page reaches the original.",
+    input: z.object({ ...assetRef, before: z.string().optional() }),
+    output: z.object({ changes: z.array(changeEntrySchema), earlier: z.string().nullable() }),
+  }),
   "asset.list": query({
     description: "List the open assets.",
     input: z.object({}),
@@ -112,13 +119,13 @@ export const queries = {
   }),
   "scene.get": query({
     description:
-      "Get the parsed scene of the asset version on screen, with that version's id, or of an earlier version asset.list names in earlierVersions.",
+      "Get the parsed scene of the asset version on screen, with that version's id, or of an earlier version: one asset.list names in earlierVersions, or one changes.list shows.",
     input: z.object({ ...assetRef, version: versionIdSchema.optional() }),
     output: z.object({ version: z.string().min(1), scene: sceneDescriptionSchema }),
   }),
   "scene.diff": query({
     description:
-      "Tell what changed at rest between an earlier version of the asset, one asset.list names in earlierVersions, and the version on screen or another held version: each mesh by node path, whether it is the same, moved, remeshed, added or removed, how many of its vertices moved and how far the farthest moved, in meters. A remeshed mesh is measured to the other version's surface. distances adds each vertex's distance, for drawing.",
+      "Tell what changed at rest between an earlier version of the asset, one asset.list names in earlierVersions or changes.list shows, and the version on screen or another such version: each mesh by node path, whether it is the same, moved, remeshed, added or removed, how many of its vertices moved and how far the farthest moved, in meters. A remeshed mesh is measured to the other version's surface. distances adds each vertex's distance, for drawing.",
     input: z.object({
       ...assetRef,
       from: versionIdSchema,

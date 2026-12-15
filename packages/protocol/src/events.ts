@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agentStatusSchema, chatChangeSchema } from "./agents";
 import { assetIdSchema, assetSummarySchema } from "./assets";
+import { changeEntrySchema } from "./changes";
 import type { EventDefinition } from "./definitions";
 import { event } from "./definitions";
 import { reviewCandidateSchema } from "./relink";
@@ -32,6 +33,11 @@ export const events = {
   "asset.closed": event({
     description: "An asset was closed.",
     payload: z.object({ assetId: assetIdSchema }),
+  }),
+  "changes.updated": event({
+    description:
+      "An asset's changes changed: with change, its newest change was recorded or moved on, and replaces a change with its id or goes first; with null, Arcue let go of copies of earlier versions, so changes.list may show less.",
+    payload: z.object({ assetId: assetIdSchema, change: changeEntrySchema.nullable() }),
   }),
   "review.changed": event({
     description: "An asset's review data changed and is saved on disk.",

@@ -1,6 +1,7 @@
 import { AgentStartError, CodexProvider, type ToolServer } from "@arcue/agents";
 import { FakeCodex, FakeRpcError } from "@arcue/agents/testing";
 import type { ChatChange, ChatItem, ChatState, EventPayload } from "@arcue/protocol";
+import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import type { MemoryPlatform } from "./memory-platform";
 import { HELD_VERSIONS } from "./open-asset";
@@ -353,7 +354,8 @@ describe("chat", () => {
     ]);
     const chatFile = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
     expect(chatFile).toEqual({
-      format: 1,
+      format: CHAT_FORMAT,
+      id: expect.stringMatching(/^chat_[0-9a-z]{26}$/),
       revision: expect.any(String),
       provider: "codex",
       threadId: "thread-1",
@@ -1098,13 +1100,13 @@ describe("chat", () => {
       delivered: "turn",
     });
     await untilIdleOf(test, reopened);
-    expect(JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`))).toMatchObject({ format: 1 });
+    expect(JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`))).toMatchObject({ format: CHAT_FORMAT });
   });
 
   it("keeps a chat a newer Arcue saved as it is, and asks to update", async () => {
     const test = await setup();
     await test.window.client.execute("asset.close", { assetId: test.assetId });
-    const newer = JSON.stringify({ format: 2, provider: "codex", threadId: "thread-7", queue: [], items: [] });
+    const newer = JSON.stringify({ format: CHAT_FORMAT + 1, provider: "codex", threadId: "thread-7", queue: [], items: [] });
     await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, newer);
     const reopened = await openAsset(test);
     await test.window.client.query("chat.get", { assetId: reopened });
