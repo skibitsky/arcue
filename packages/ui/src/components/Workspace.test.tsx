@@ -1334,7 +1334,9 @@ describe("the tab menu", () => {
     expect(document.activeElement).toBe(field);
     await userEvent.setup().keyboard("{Enter}");
     await act(() => flush());
-    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({ name: "Resonator v2.fbx" });
+    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({
+      name: "Resonator v2.fbx",
+    });
     expect(store.activeSession()?.viewState()).not.toHaveProperty("rename");
   });
 
