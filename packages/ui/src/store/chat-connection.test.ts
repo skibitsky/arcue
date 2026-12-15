@@ -16,6 +16,7 @@ function chat(overrides: Partial<ChatState> = {}): ChatState {
     title: null,
     earlier: null,
     frozen: null,
+    model: null,
     ...overrides,
   };
 }

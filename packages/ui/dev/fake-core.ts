@@ -262,7 +262,7 @@ export class FakeCoreClient implements CoreClient {
       args: CommandArgs<Name>,
     ) => Promise<CommandOutput<Name>> | CommandOutput<Name>;
     const args = parsed.data as CommandArgs<Name>;
-    if (!UNDOABLE.has(name) || !("assetId" in args)) return handler(args);
+    if (!UNDOABLE.has(name) || !("assetId" in args) || args.assetId === null) return handler(args);
     const asset = this.#asset(args.assetId);
     const before = asset.review;
     const result = await handler(args);
@@ -396,7 +396,7 @@ export class FakeCoreClient implements CoreClient {
 
   #send(args: CommandArgs<"chat.send">): CommandOutput<"chat.send"> {
     const chat = this.#chat(args.chatId);
-    const asset = this.#asset(args.assetId);
+    const asset = args.assetId === null ? null : this.#asset(args.assetId);
     const itemId = args.itemId ?? `arcue:user:${chat.state.items.length + 1}`;
     if (chat.state.items.some((item) => item.id === itemId)) return { delivered: "turn" };
     const before = summaryOf(args.chatId, chat);
@@ -421,8 +421,14 @@ export class FakeCoreClient implements CoreClient {
       startedAt: idle ? now : chat.state.startedAt,
     };
     if (chat.preview === "") chat.preview = args.text.slice(0, 200);
-    const model = { name: asset.summary.name, path: asset.summary.path };
-    chat.models = [model, ...chat.models.filter((entry) => entry.path !== model.path)];
+    if (asset !== null) {
+      const model = {
+        asset: asset.summary.key ?? asset.summary.assetId,
+        name: asset.summary.name,
+        path: asset.summary.path,
+      };
+      chat.models = [model, ...chat.models.filter((entry) => entry.path !== model.path)];
+    }
     chat.updatedAt = Math.max(chat.updatedAt + 1, now);
     this.#changeChat(
       args.chatId,
@@ -1275,6 +1281,7 @@ function emptyChat(provider: AgentProviderId): ChatState {
     title: null,
     earlier: null,
     frozen: null,
+    model: null,
   };
 }
 

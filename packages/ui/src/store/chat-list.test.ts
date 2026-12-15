@@ -15,7 +15,7 @@ function chat(n: number, overrides: Partial<ChatSummary> = {}): ChatSummary {
     provider: "codex",
     status: "idle",
     unread: false,
-    models: [{ name: "Hero.fbx", path: "/models/Hero.fbx" }],
+    models: [{ asset: "asset_test", name: "Hero.fbx", path: "/models/Hero.fbx" }],
     updatedAt: 10_000 - n,
     ...overrides,
   };
@@ -197,7 +197,7 @@ describe("ChatList search", () => {
     await core.page([chat(1, { title: "Beetle" })], "s1");
     void core.list.loadMore();
     expect(core.queries[0]?.input).toEqual({ before: "s1", search: "beetle" });
-    await core.page([chat(30, { models: [{ name: "beetle.fbx", path: "/beetle.fbx" }] })]);
+    await core.page([chat(30, { models: [{ asset: "asset_test", name: "beetle.fbx", path: "/beetle.fbx" }] })]);
     expect(core.ids()).toEqual([id(1), id(30)]);
     core.list.setSearch("  ");
     expect(core.ids()).toEqual([id(1), id(2)]);
@@ -220,7 +220,11 @@ describe("ChatList search", () => {
   });
 
   it("matches names, first messages and models' names, whatever their case", () => {
-    const listed = chat(1, { title: null, preview: "Wider shoulders", models: [{ name: "Stone.FBX", path: "/s" }] });
+    const listed = chat(1, {
+      title: null,
+      preview: "Wider shoulders",
+      models: [{ asset: "asset_test", name: "Stone.FBX", path: "/s" }],
+    });
     expect(chatMatches(listed, "SHOULDER")).toBe(true);
     expect(chatMatches(listed, "stone.fbx")).toBe(true);
     expect(chatMatches(listed, "beetle")).toBe(false);

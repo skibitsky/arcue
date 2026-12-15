@@ -3,13 +3,30 @@ import type { FakeChatSeed } from "./fake-core";
 import { STONE_RESONATOR_PATH } from "./sample-data";
 
 const MODELS: ChatModel[] = [
-  { name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
-  { name: "BoulderBug.fbx", path: "/work/iza/Assets/Art/Characters/BoulderBug/Models/BoulderBug.fbx" },
-  { name: "StoneStriker.fbx", path: "/work/iza/Assets/Art/Characters/StoneStriker/Models/StoneStriker.fbx" },
-  { name: "rock-lods.fbx", path: "/work/iza/Assets/Art/Props/Rocks/rock-lods.fbx" },
-  { name: "crate.fbx", path: "/work/iza/Assets/Art/Props/Crate/crate.fbx" },
-  { name: "beetle.fbx", path: "/work/iza/Assets/Art/Characters/Beetle/beetle.fbx" },
+  { asset: "asset_01m4gp93004tff59tdwh9edd10", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
   {
+    asset: "asset_01m4gp93004tff59tdwh9edd11",
+    name: "BoulderBug.fbx",
+    path: "/work/iza/Assets/Art/Characters/BoulderBug/Models/BoulderBug.fbx",
+  },
+  {
+    asset: "asset_01m4gp93004tff59tdwh9edd12",
+    name: "StoneStriker.fbx",
+    path: "/work/iza/Assets/Art/Characters/StoneStriker/Models/StoneStriker.fbx",
+  },
+  {
+    asset: "asset_01m4gp93004tff59tdwh9edd13",
+    name: "rock-lods.fbx",
+    path: "/work/iza/Assets/Art/Props/Rocks/rock-lods.fbx",
+  },
+  { asset: "asset_01m4gp93004tff59tdwh9edd14", name: "crate.fbx", path: "/work/iza/Assets/Art/Props/Crate/crate.fbx" },
+  {
+    asset: "asset_01m4gp93004tff59tdwh9edd15",
+    name: "beetle.fbx",
+    path: "/work/iza/Assets/Art/Characters/Beetle/beetle.fbx",
+  },
+  {
+    asset: "asset_01m4gp93004tff59tdwh9edd16",
     name: "Moss_Golem_Final_v3_backup.fbx",
     path: "/work/iza/Assets/Art/Characters/MossGolem/Moss_Golem_Final_v3_backup.fbx",
   },
