@@ -1,11 +1,10 @@
+import { ArcueError } from "@arcue/protocol";
 import { CHANGES_FOLDER, firstChange, logFiles, recordsNewestFirst } from "./change-log";
+import { insideWithoutLinks } from "./links";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import type { ReviewLocation } from "./review-store";
-import { ARCUE_FOLDER } from "./review-store";
-
-/** The name of the folder that keeps copies of the files of earlier versions, beside the reviews root. */
-export const OBJECTS_FOLDER = "objects";
+import { ARCUE_FOLDER, OBJECTS_FOLDER } from "./review-store";
 
 /** How old an object must be before a collection may remove it, so one written for a change not yet recorded stays. */
 export const OBJECT_GRACE_MS = 60 * 60 * 1000;
@@ -26,6 +25,16 @@ export function objectsFolder(platform: Platform, location: ReviewLocation): str
   return location.workspaceRoot === null
     ? joinPath(platform.appDataDir, OBJECTS_FOLDER)
     : joinPath(location.workspaceRoot, ARCUE_FOLDER, OBJECTS_FOLDER);
+}
+
+/**
+ * The objects folder where Arcue keeps copies, or null where it keeps none: on a platform that forgets its files when
+ * the host stops, and where the folder, or one above it, is a link, which Arcue neither writes through nor collects.
+ */
+export async function copiesFolder(platform: Platform, location: ReviewLocation): Promise<string | null> {
+  if (platform.transient) return null;
+  const folder = objectsFolder(platform, location);
+  return (await insideWithoutLinks(platform, location.workspaceRoot ?? platform.appDataDir, folder)) ? folder : null;
 }
 
 export async function sha256Of(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
@@ -75,11 +84,17 @@ export async function keptObjects(
   return kept;
 }
 
-/** The change logs under a reviews root: each review folder's `changes` folder that holds a log. */
+/**
+ * The change logs under a reviews root: each review folder's `changes` folder that holds a log. A folder that can't be
+ * listed rejects, other than one that is gone, so a collection never misses the logs inside it.
+ */
 export async function changeLogsUnder(platform: Platform, root: string): Promise<string[]> {
   const logs: string[] = [];
   const visit = async (folder: string): Promise<void> => {
-    const entries = await platform.list(folder).catch(() => []);
+    const entries = await platform.list(folder).catch((error: unknown) => {
+      if (error instanceof ArcueError && error.code === "not-found") return [];
+      throw error;
+    });
     const review = entries.some((entry) => entry.kind === "file" && entry.name === "review.json");
     for (const entry of entries) {
       if (entry.kind !== "directory") continue;
@@ -97,15 +112,15 @@ export async function changeLogsUnder(platform: Platform, root: string): Promise
 
 /**
  * Removes the objects no change log under the reviews root keeps, once they are older than `OBJECT_GRACE_MS`. The
- * caller holds the root's reviews lock. Returns how many it removed.
+ * caller holds the root's reviews lock. Returns how many it removed. A log it can't read rejects, and removes nothing.
  */
 export async function collectObjects(
   platform: Platform,
   location: ReviewLocation,
   limits: KeepLimits,
 ): Promise<number> {
-  const folder = objectsFolder(platform, location);
-  if ((await platform.stat(folder))?.kind !== "directory") return 0;
+  const folder = await copiesFolder(platform, location);
+  if (folder === null || (await platform.stat(folder))?.kind !== "directory") return 0;
   const sizes = new Map<string, number>();
   const objects: string[] = [];
   const leftBehind: string[] = [];

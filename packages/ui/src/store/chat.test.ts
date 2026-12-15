@@ -266,21 +266,17 @@ describe("AgentsStore", () => {
 });
 
 describe("ChatSession answers", () => {
-  it("keeps a started answer until it is sent, and keeps it when sending fails", async () => {
+  it("says whether the core took an answer, and why not when it refused it", async () => {
     let fail = true;
     const client = {
       execute: () => (fail ? Promise.reject(new Error("Codex is busy.")) : Promise.resolve()),
     } as unknown as CoreClient;
     const session = new ChatSession("asset", client);
-    session.setAnswer("r1", "q1", "Blue");
-    session.setAnswer("r1", "q2", "Tall");
-    expect(session.answers.get()).toEqual({ r1: { q1: "Blue", q2: "Tall" } });
-    await session.answer("r1", { type: "answers", answers: { q1: "Blue", q2: "Tall" } });
-    expect(session.answers.get().r1).toEqual({ q1: "Blue", q2: "Tall" });
+    const answer = { type: "answers", answers: { q1: "Blue", q2: "Tall" } } as const;
+    expect(await session.answer("r1", answer)).toBe(false);
     expect(session.state.get().error).toBe("Codex is busy.");
     fail = false;
-    await session.answer("r1", { type: "answers", answers: { q1: "Blue", q2: "Tall" } });
-    expect(session.answers.get()).toEqual({});
+    expect(await session.answer("r1", answer)).toBe(true);
   });
 });
 

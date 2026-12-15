@@ -298,8 +298,6 @@ export function hasEarlier(view: Pick<ChatView, "chat" | "earlier">): boolean {
 export class ChatSession {
   readonly assetId: string;
   readonly state = new Store<ChatView>(EMPTY_CHAT_VIEW);
-  /** Answers the person started to give the agent's questions, by request and question, kept while the chat hides. */
-  readonly answers = new Store<Readonly<Record<string, Readonly<Record<string, string>>>>>({});
   readonly #client: CoreClient;
   /** When a page that failed to read may be asked for again. */
   #earlierAfter = 0;
@@ -307,6 +305,7 @@ export class ChatSession {
   #pending: ChatBatch[] = [];
   #reading = 0;
   readonly #running = new Map<string, Promise<void>>();
+  readonly #answering = new Map<string, Promise<boolean>>();
 
   constructor(assetId: string, client: CoreClient) {
     this.assetId = assetId;
@@ -486,23 +485,25 @@ export class ChatSession {
     );
   }
 
-  /** Keeps a started answer to one of the agent's questions until it is sent. */
-  setAnswer(itemId: string, questionId: string, value: string): void {
-    const answers = this.answers.get();
-    this.answers.set({ ...answers, [itemId]: { ...answers[itemId], [questionId]: value } });
-  }
-
-  answer(itemId: string, answer: ChatAnswer): Promise<void> {
-    return this.#once(`answer:${itemId}`, async () => {
-      try {
-        await this.#client.execute("chat.answer", { assetId: this.assetId, itemId, answer });
-      } catch (error) {
-        this.state.patch({ error: error instanceof Error ? error.message : String(error) });
-        return;
-      }
-      const { [itemId]: _sent, ...rest } = this.answers.get();
-      this.answers.set(rest);
-    });
+  /**
+   * Answers one of the agent's requests, once however fast it is asked again meanwhile. Resolves true once the core took
+   * the answer, and false when it refused it, which the error says.
+   */
+  answer(itemId: string, answer: ChatAnswer): Promise<boolean> {
+    const running = this.#answering.get(itemId);
+    if (running) return running;
+    const run = this.#client
+      .execute("chat.answer", { assetId: this.assetId, itemId, answer })
+      .then(
+        () => true,
+        (error: unknown) => {
+          this.state.patch({ error: error instanceof Error ? error.message : String(error) });
+          return false;
+        },
+      )
+      .finally(() => this.#answering.delete(itemId));
+    this.#answering.set(itemId, run);
+    return run;
   }
 
   clear(): Promise<void> {

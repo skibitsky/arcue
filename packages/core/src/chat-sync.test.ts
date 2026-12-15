@@ -140,6 +140,8 @@ describe("chat and agent stay in sync", () => {
     await test.settle();
     await second.window.client.execute("chat.send", { assetId, text: "Two" });
     await test.settle();
+    await second.core.idle();
+    await test.settle();
     await second.window.client.execute("chat.stop", { assetId });
     for (let index = 0; index < 5; index++) {
       await test.settle();

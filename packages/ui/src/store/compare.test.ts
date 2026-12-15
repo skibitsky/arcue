@@ -197,6 +197,7 @@ describe("version names", () => {
   it("names a change by the first line of its message, its comments, or where it came from", () => {
     expect(changeTitle({ kind: "opened" })).toBe("Original");
     expect(changeTitle({ kind: "outside" })).toBe("Edited outside Arcue");
+    expect(changeTitle({ kind: "arcue" })).toBe("Changed in Arcue");
     expect(changeTitle(chatCause("\n  Make the horns longer \nand sharper"))).toBe("Make the horns longer");
     expect(changeTitle({ ...chatCause(""), comments: ["c1", "c2"] })).toBe("2 comments");
   });

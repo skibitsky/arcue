@@ -106,7 +106,10 @@ export class JsonRpcConnection {
     return this.#closed !== null;
   }
 
-  /** Sends a request and resolves with its result. Rejects with `RpcError`, `ChannelClosedError`, or on timeout. */
+  /**
+   * Sends a request and resolves with its result. Rejects with `RpcError`, on timeout, or with `ChannelClosedError` when
+   * the channel closes or the request can't be written to it.
+   */
   request(method: string, params?: unknown, options: { timeoutMs?: number } = {}): Promise<unknown> {
     if (this.#closed) return Promise.reject(new ChannelClosedError(`The agent stopped before "${method}".`));
     const id = this.#nextId++;
@@ -117,7 +120,10 @@ export class JsonRpcConnection {
         reject(new RpcTimeoutError(`The agent did not answer "${method}" within ${Math.round(timeoutMs / 1000)} s.`));
       });
       this.#pending.set(id, { method, resolve, reject, cancelTimer });
-      this.#write(params === undefined ? { id, method } : { id, method, params });
+      const unwritten = this.#write(params === undefined ? { id, method } : { id, method, params });
+      if (unwritten === null || !this.#pending.delete(id)) return;
+      cancelTimer();
+      reject(new ChannelClosedError(`Arcue could not send "${method}" to the agent: ${unwritten}`));
     });
   }
 
@@ -153,11 +159,15 @@ export class JsonRpcConnection {
     this.#channel.close();
   }
 
-  #write(message: Record<string, unknown>): void {
+  /** Writes a message, and returns why it couldn't, or null once it did. */
+  #write(message: Record<string, unknown>): string | null {
     try {
       this.#channel.send(JSON.stringify(message));
+      return null;
     } catch (error) {
-      this.#onMalformed("", `Could not write to the agent: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      this.#onMalformed("", `Could not write to the agent: ${reason}`);
+      return reason;
     }
   }
 
