@@ -1,5 +1,5 @@
 import type { AgentStatus, ChatChange, QueryInput, QueryName, QueryOutput } from "@arcue/protocol";
-import { ArcueError, commands, DEFAULT_GHOSTS } from "@arcue/protocol";
+import { ArcueError, commands, DEFAULT_GHOSTS, MAX_CHAT_DRAFTS, windowTabsSchema } from "@arcue/protocol";
 import { describe, expect, it, vi } from "vitest";
 import type { FakeChatSeed } from "../../dev/fake-core";
 import { FakeCoreClient } from "../../dev/fake-core";
@@ -956,6 +956,50 @@ describe("the window's chat", () => {
     expect(next.list).toBe(true);
     expect(store.draft(next.id)).toBe("Wider shoulders");
     expect(store.draft(chatSeed(1).id)).toBe("");
+  });
+
+  it("keeps the answers started for the agent's questions by chat, and saves all but the secret ones", async () => {
+    const { store, timers } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    store.setAnswer(chatSeed(1).id, "r1", "side", "Left");
+    store.setAnswer(chatSeed(1).id, "r1", "token", "hunter2", true);
+    store.setAnswer(chatSeed(1).id, "r1", "empty", "");
+    store.openChat(chatSeed(2).id);
+    store.setAnswer(chatSeed(2).id, "r1", "side", "Right");
+    expect(store.answersOf(chatSeed(1).id, "r1")).toEqual({ side: "Left", token: "hunter2", empty: "" });
+    expect(store.savedChat().answers).toEqual({
+      [chatSeed(1).id]: { r1: { side: "Left" } },
+      [chatSeed(2).id]: { r1: { side: "Right" } },
+    });
+    store.setAnswer(chatSeed(1).id, "r1", "token", "typed in the open", false);
+    expect(store.savedChat().answers?.[chatSeed(1).id]).toEqual({ r1: { side: "Left", token: "typed in the open" } });
+
+    const restored = setup({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    restored.store.restoreChat(store.savedChat());
+    expect(restored.store.answersOf(chatSeed(1).id, "r1")).toEqual({ side: "Left", token: "typed in the open" });
+
+    store.forgetAnswers(chatSeed(2).id, "r1");
+    expect(store.savedChat().answers).toEqual({
+      [chatSeed(1).id]: { r1: { side: "Left", token: "typed in the open" } },
+    });
+    store.showChatList();
+    store.chats.delete(chatSeed(1).id);
+    await flush();
+    timers.advance(UNDO_MS);
+    expect(store.answers.get()).toEqual({});
+    expect(store.savedChat()).not.toHaveProperty("answers");
+  });
+
+  it("keeps the answers of the shown chat in the saved session when more chats have answers than it keeps", async () => {
+    const { store } = setup({ agents: [CODEX] });
+    const shown = store.state.get().chat.id;
+    store.setAnswer(shown, "r1", "side", "Left");
+    for (let index = 1; index <= MAX_CHAT_DRAFTS; index++) store.setAnswer(chatSeed(index).id, "r1", "side", "Right");
+    const saved = store.savedChat().answers ?? {};
+    expect(Object.keys(saved)).toHaveLength(MAX_CHAT_DRAFTS);
+    expect(saved[shown]).toEqual({ r1: { side: "Left" } });
+    expect(windowTabsSchema.parse({ tabs: [], active: null, ...store.savedChat() }).answers).toEqual(saved);
   });
 
   it("shows a new chat when another window deletes the chat it shows", async () => {

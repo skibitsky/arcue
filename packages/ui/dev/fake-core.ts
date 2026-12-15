@@ -1103,7 +1103,31 @@ export class FakeCoreClient implements CoreClient {
       }),
     "chat.resume": () => noAgents(),
     "chat.unqueue": () => noAgents(),
-    "chat.answer": () => noAgents(),
+    "chat.answer": ({ chatId, itemId, answer }) =>
+      this.#setChat(chatId, (chat) => {
+        const request = chat.state.items.find((item) => item.id === itemId);
+        if (request?.kind !== "request" || request.state !== "pending") {
+          throw new ArcueError("conflict", "The agent stopped waiting for this answer.");
+        }
+        const state =
+          answer.type === "answers"
+            ? "answered"
+            : answer.decision === "decline"
+              ? "declined"
+              : answer.decision === "accept"
+                ? "accepted"
+                : "accepted-always";
+        const item: ChatItem = { ...request, state };
+        chat.state = {
+          ...chat.state,
+          items: chat.state.items.map((entry) => (entry.id === itemId ? item : entry)),
+          status: "working",
+        };
+        return [
+          { type: "item", item },
+          { type: "state", ...stateOf(chat.state) },
+        ];
+      }),
     "chat.rename": ({ chatId, title }) =>
       this.#setChat(chatId, (chat) => {
         chat.state = { ...chat.state, title };

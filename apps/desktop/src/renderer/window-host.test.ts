@@ -331,7 +331,7 @@ describe("WindowHost", () => {
     await vi.waitFor(() => expect(desktop.reports.at(-1)?.tabs.map((tab) => tab.path)).toEqual([HERO, CRATE]));
   });
 
-  it("brings back its chat and the text typed in it, and reports the text as it changes", async () => {
+  it("brings back its chat and the text typed in it, and reports the text, answers and names as they change", async () => {
     const chat = "chat_01kc0000000000000000000007";
     const desktop = new FakeDesktop({
       platform: "darwin",
@@ -345,6 +345,14 @@ describe("WindowHost", () => {
     window.store.setDraft(chat, "Make the arms longer");
     await vi.waitFor(() =>
       expect(desktop.reports.at(-1)).toMatchObject({ chat, drafts: { [chat]: "Make the arms longer" } }),
+    );
+    window.store.setAnswer(chat, "r1", "side", "Left");
+    await vi.waitFor(() =>
+      expect(desktop.reports.at(-1)).toMatchObject({ answers: { [chat]: { r1: { side: "Left" } } } }),
+    );
+    window.store.startRename(chat, "Longer arms");
+    await vi.waitFor(() =>
+      expect(desktop.reports.at(-1)).toMatchObject({ renaming: { chatId: chat, name: "Longer arms" } }),
     );
   });
 

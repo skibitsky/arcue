@@ -200,6 +200,43 @@ describe("ChatPanel", () => {
     expect(within(chat).queryByRole("list", { name: "Comments to send" })).toBeNull();
   });
 
+  it("keeps an answer typed for the agent's question while another chat shows, and drops it once answered", async () => {
+    const { client, chat, chatId, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    act(() =>
+      client.simulateChat(chatId, [
+        { type: "state", ...WORKING, status: "waiting" },
+        {
+          type: "item",
+          item: {
+            kind: "request",
+            id: "r1",
+            request: "question",
+            title: "Which color?",
+            detail: null,
+            always: false,
+            questions: [{ id: "color", question: "Which color?", options: [], other: false, secret: false }],
+            state: "pending",
+          },
+        },
+      ]),
+    );
+    await act(() => flush());
+    const user = userEvent.setup();
+    await user.type(within(chat).getByRole("textbox", { name: "Answer" }), "Moss green");
+    act(() => store.newChat());
+    expect(within(chat).queryByRole("textbox", { name: "Answer" })).toBeNull();
+    act(() => store.openChat(chatId));
+    await act(() => flush());
+    expect((within(chat).getByRole("textbox", { name: "Answer" }) as HTMLInputElement).value).toBe("Moss green");
+
+    await user.click(within(chat).getByRole("button", { name: "Answer" }));
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "chat.answer").map((call) => call.input)).toEqual([
+      { chatId, itemId: "r1", answer: { type: "answers", answers: { color: "Moss green" } } },
+    ]);
+    expect(store.answers.get()).toEqual({});
+  });
+
   it("marks the chosen option of the agent's question as pressed", async () => {
     const { client, chat, chatId } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     act(() =>
