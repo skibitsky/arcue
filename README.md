@@ -44,7 +44,6 @@ Arcue is in early development. It opens FBX and Blender files.
 
 | Where | How |
 |---|---|
-| Claude chat | [Add Arcue to Claude](#claude-chat). Models open in the conversation, and your comments go to the chat in one click. |
 | Any agent or terminal | [Install the desktop app](INSTALL.md#desktop-app), which puts the `arcue` command on your PATH. It reloads a model every time you export it, and keeps reviews in `.arcue/` in your repository. |
 | Just trying it | Open the [web version](https://arcue-web.skibitsky.workers.dev) and drop in a file or pick a sample. Comments stay in the tab until you reload. |
 
@@ -58,16 +57,10 @@ Set up Arcue for me: https://github.com/skibitsky/arcue/blob/main/INSTALL.md
 
 Install the [desktop app](INSTALL.md#desktop-app) and paste each round of comments into your agent. The prompt points it to the review data and screenshots. The `arcue` command on your PATH lets the agent open models at a clip and frame and inspect files. With the [MCP server](INSTALL.md#mcp-server), it reads your comments and shows you models itself.
 
-### Claude chat
-
-In chats in the Claude desktop app, models open in the conversation. Comment on them there and send your comments to the chat in one click.
-
-Install the [desktop app](INSTALL.md#desktop-app), choose **Add to Claude…** in the Arcue menu on macOS or the Help menu elsewhere, then quit and reopen Claude. Without the desktop app, open [`Arcue.mcpb`](https://github.com/skibitsky/arcue/releases/latest/download/Arcue.mcpb) instead. [More about the MCP server](INSTALL.md#mcp-server).
-
 ## Build it into your own workflow
 
 - **The `arcue` command.** `arcue open` shows a model at a clip and frame, `arcue serve --detach` runs Arcue in any browser on your own files beside the desktop app, `arcue stop` stops it, and `arcue inspect --json` lists a file's meshes, bones, clips, materials and import warnings. It comes with the desktop app. Call it from scripts, CI or your own tools.
-- **The MCP server.** `arcue mcp` gives any MCP app tools to list the open models, read and send a model's comments with their screenshots, resolve or reopen them, show models, render screenshots and inspect files. In apps that show MCP Apps, comments and inspections appear as cards, and models open in a view in the conversation. In the Claude desktop app, choose Add to Claude in Arcue's menu, or open the `Arcue.mcpb` from a release. [Set it up](INSTALL.md#mcp-server).
+- **The MCP server.** `arcue mcp` gives any MCP app tools to list the open models, read and send a model's comments with their screenshots, resolve or reopen them, show models, render screenshots and inspect files. In apps that show MCP Apps, comments and inspections appear as cards, and models open in a view in the conversation. [Set it up](INSTALL.md#mcp-server).
 - **Review files.** Every copied prompt is also saved as [`round.json`](skills/arcue-app/references/round-json.md) with its screenshots in `.arcue/reviews/`, so any script can read the feedback.
 - **Composition files.** A [`composition.json`](skills/arcue-app/references/composition.md) loads animation files, attachments and textures together with a model.
 - **Commands.** Every action in Arcue is a typed command with a JSON Schema in [`packages/protocol`](packages/protocol). The window, the `arcue` command and its MCP server call the same commands.
