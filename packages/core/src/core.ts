@@ -1306,7 +1306,7 @@ export class ArcueCore {
     try {
       if ((await this.#platform.stat(reviewFilePath(move.to))) !== null) return "none";
       if (!(await reviewedModelGone(this.#platform, move.from, move.fromModel))) return "refused";
-      await moveReview(this.#platform, move);
+      await this.#assetKeys.moved(move.to, await moveReview(this.#platform, move));
       return "moved";
     } catch (error) {
       if (hasCode(error, "not-found")) return "none";
@@ -1365,13 +1365,14 @@ export class ArcueCore {
           if (!(await reviewedModelGone(this.#platform, earlier, from))) {
             throw new ArcueError("conflict", `${basename(from)} still exists, so its review stays with it.`);
           }
-          await moveReview(this.#platform, {
+          const keys = await moveReview(this.#platform, {
             from: earlier,
             fromModel: from,
             to: asset.location,
             toModel: asset.path,
             replaceUntouched: true,
           });
+          await this.#assetKeys.moved(asset.location, keys);
         });
       });
       asset.candidates = [];
@@ -1747,13 +1748,14 @@ export class ArcueCore {
           await asset.session.moveTo(location, async () => {
             if (how.kind === "rename") renamed.undo = await this.#renameModel(from, path);
             if (!(await this.#platform.exists(reviewFilePath(asset.location)))) return;
-            await moveReview(this.#platform, {
+            const keys = await moveReview(this.#platform, {
               from: asset.location,
               fromModel: from,
               to: location,
               toModel: path,
               replaceUntouched: !automatic,
             });
+            await this.#assetKeys.moved(location, keys);
           });
         } catch (error) {
           if (how.kind !== "rename" || asset.session.location.folder !== location.folder) {

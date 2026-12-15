@@ -4,6 +4,7 @@ import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
 import type { Database, Platform } from "./platform";
 import { driveThere } from "./relink";
+import type { MovedKeys } from "./review-move";
 import type { ReviewChange, ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { loadReview, modelPathOf, reviewLocationIn } from "./review-store";
@@ -67,6 +68,31 @@ export class AssetKeys {
       const { settled } = await session.run((review) => this.#check(session.location, review, false));
       if (settled) return;
     }
+  }
+
+  /**
+   * Records a move of a review folder to `to`, which the caller made with `moveReview` and holds the reviews lock of:
+   * the kept key's row follows the review from where it was. A row that another core changed meanwhile, or that names
+   * another folder holding the key or one that can't be checked, stays for the model's next record to settle. It never
+   * rejects; a write that fails is reported.
+   */
+  async moved(to: ReviewLocation, keys: MovedKeys): Promise<void> {
+    const { key } = keys;
+    const database = this.#writable();
+    if (key === undefined || database === null) return;
+    const here = spotOf(to);
+    let seen: Spot | undefined;
+    try {
+      seen = seenAt(database, key);
+    } catch (error) {
+      this.#onError(error);
+      return;
+    }
+    if (seen !== undefined && !sameSpot(seen, here)) {
+      const claim = await this.#claim(key, seen, to);
+      if (claim === "copy" || claim === "unknown") return;
+    }
+    this.#move(key, seen, here);
   }
 
   async #check(location: ReviewLocation, review: ReviewFile, assign: boolean): Promise<ReviewChange<Outcome>> {

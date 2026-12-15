@@ -1,9 +1,10 @@
 import type { ReviewFile } from "@arcue/protocol";
 import { REVIEW_FORMAT } from "@arcue/protocol";
 import { describe, expect, it, vi } from "vitest";
+import type { ArcueCore } from "./core";
 import type { Database } from "./platform";
 import { openTestDatabase } from "./test-database";
-import type { TestCore } from "./test-support";
+import type { FakeWindow, TestCore } from "./test-support";
 import {
   fakeAsset,
   flush,
@@ -229,6 +230,32 @@ describe("a model's key", () => {
       expect.objectContaining({ id: replacedKey, path: STRIKER }),
     ]);
   });
+
+  it("follows the review as it moves, before the model loads again, through each kind of move", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
+    const { assetId, key } = await keyed(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    const relinked: string[][] = [];
+    test.core.client.subscribe("review.relinked", () => relinked.push(rows(test).map((row) => row.path)));
+    const CHARGER = `${ART}/Charger.fbx`;
+
+    await test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" });
+    await test.platform.rename(STRIKER, CHARGER);
+    await settle(test);
+    await test.core.client.execute("asset.close", { assetId });
+    await test.platform.remove(CHARGER);
+    await test.platform.writeFile(STRIKER, fakeAsset({ ...heroSpec, fps: 30 }));
+    const relinking = await openAsset(test, STRIKER);
+    await test.window.client.execute("review.relink", { assetId: relinking, from: CHARGER });
+    await test.core.idle();
+    await test.core.client.execute("asset.close", { assetId: relinking });
+    await test.platform.rename(STRIKER, HERO);
+    const reopened = await openAsset(test, HERO);
+
+    expect(relinked).toEqual([[STRIKER], [CHARGER], [STRIKER], [HERO]]);
+    await expect(test.core.assetKey(reopened)).resolves.toBe(key);
+    expect(test.errors).toEqual([]);
+  });
 });
 
 describe("two review folders with one key", () => {
@@ -259,6 +286,74 @@ describe("two review folders with one key", () => {
     ]);
     expect((await test.core.client.query("review.get", { assetId: copy })).comments).toHaveLength(1);
     expect(test.errors).toEqual([]);
+  });
+
+  /**
+   * Gives Hero a key and a comment, copies Hero and its review folder to Copy by hand, and renames Hero to Striker
+   * outside Arcue, so that Striker's review moves as it opens.
+   */
+  async function copiedThenRenamed(test: TestCore): Promise<string> {
+    const { assetId, key } = await keyed(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    await test.core.client.execute("asset.close", { assetId });
+    await copied(test);
+    await test.platform.rename(HERO, STRIKER);
+    return key;
+  }
+
+  /** Opens the copy and then the original in a core, and checks that only the original has the key and the comment. */
+  async function originalKeeps(test: TestCore, key: string, core: { core: ArcueCore; window: FakeWindow }) {
+    const open = async (path: string) => {
+      const { assetId } = await core.window.client.execute("asset.open", { path });
+      await core.core.idle();
+      return assetId;
+    };
+    const copy = await open(COPY);
+    const copyKey = await core.core.assetKey(copy);
+    expect(copyKey).not.toBe(key);
+    const original = await open(STRIKER);
+    await expect(core.core.assetKey(original)).resolves.toBe(key);
+    expect((await core.core.client.query("review.get", { assetId: original })).comments).toHaveLength(1);
+    expect(rows(test)).toEqual([
+      expect.objectContaining({ id: copyKey, path: COPY }),
+      expect.objectContaining({ id: key, path: STRIKER }),
+    ]);
+  }
+
+  it("leave the key with the original whose review moved as it opened, though its tab closed before it loaded", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
+    const key = await copiedThenRenamed(test);
+    const { assetId } = await test.window.client.execute("asset.open", { path: STRIKER });
+    await test.window.client.execute("asset.close", { assetId });
+    await test.core.idle();
+    expect(rows(test)).toEqual([expect.objectContaining({ id: key, path: STRIKER })]);
+
+    await originalKeeps(test, key, test);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("leave the key with the original whose review moved as it opened, though its core stopped before it loaded", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
+    const key = await copiedThenRenamed(test);
+    await test.window.client.execute("asset.open", { path: STRIKER });
+    test.core.dispose();
+
+    const second = await startSecondCore(test);
+    await originalKeeps(test, key, second);
+    expect([...test.errors, ...second.errors]).toEqual([]);
+  });
+
+  it("leave the key with the original whose review moved as another core opened it", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
+    const second = await startSecondCore(test);
+    const key = await copiedThenRenamed(test);
+    const { assetId } = await test.window.client.execute("asset.open", { path: STRIKER });
+    await test.window.client.execute("asset.close", { assetId });
+
+    await originalKeeps(test, key, second);
+    await test.core.idle();
+    expect(rows(test).map((row) => row.path)).toEqual([COPY, STRIKER]);
+    expect([...test.errors, ...second.errors]).toEqual([]);
   });
 
   it("leave the key with the folder the database saw first when it had no row for it", async () => {

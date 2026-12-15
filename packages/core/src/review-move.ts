@@ -36,6 +36,12 @@ export interface ReviewMove {
   replaceUntouched?: boolean;
 }
 
+/** The keys a move leaves: the one the moved review keeps, and that of a review it replaced when it differs. */
+export interface MovedKeys {
+  key: string | undefined;
+  replaced: string | undefined;
+}
+
 /**
  * Moves a model's review folder, with its `review.json`, `composition.json`, screenshots and rounds, to the review
  * folder of the model's new path in one rename, then writes the new path into `review.json`. It never overwrites or
@@ -44,9 +50,10 @@ export interface ReviewMove {
  * before anything changes, and a failure after the rename moves the folder back. When the model moved to another
  * folder or took another name, the composition's paths are rewritten so they still find the same files, and the ids
  * `review.json` keeps for those files follow them. The caller holds the reviews lock of both locations, which is one
- * lock since a review moves only inside its reviews root.
+ * lock since a review moves only inside its reviews root, and records the keys it returns with `AssetKeys.moved`
+ * before it lets go.
  */
-export async function moveReview(platform: Platform, move: ReviewMove): Promise<void> {
+export async function moveReview(platform: Platform, move: ReviewMove): Promise<MovedKeys> {
   const { from, to } = move;
   const source = reviewFilePath(from);
   await checkReviewPath(platform, from, source);
@@ -81,6 +88,8 @@ export async function moveReview(platform: Platform, move: ReviewMove): Promise<
     throw error;
   }
   await removeEmptyFolders(platform, from);
+  const replacedKey = replaced?.asset.key;
+  return { key, replaced: replacedKey === key ? undefined : replacedKey };
 }
 
 /**
