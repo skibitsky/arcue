@@ -138,6 +138,11 @@
   cursor: default;
 }
 
+.tab-main:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: -1.5px;
+}
+
 .tab-ic {
   width: 14px;
   height: 14px;
@@ -158,6 +163,32 @@
   max-width: 16em;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tab-renaming {
+  gap: var(--space-4);
+  padding-right: var(--space-4);
+}
+
+.tab-rename {
+  field-sizing: content;
+  min-width: 3ch;
+  max-width: 16em;
+  height: 22px;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  outline: none;
+  background: var(--surface-base);
+  color: var(--text);
+  font: inherit;
+  font-weight: var(--weight-medium);
+}
+
+.tab-ext {
+  color: var(--text-faint);
+  font-weight: var(--weight-medium);
 }
 
 .tab-x {
@@ -1753,7 +1784,10 @@
 
 .menu,
 .popover {
-  transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin));
+  transform-origin: var(
+    --radix-dropdown-menu-content-transform-origin,
+    var(--radix-context-menu-content-transform-origin, var(--radix-popover-content-transform-origin))
+  );
   z-index: 40;
   min-width: 220px;
   max-height: min(520px, var(--radix-dropdown-menu-content-available-height, 520px));
@@ -1764,6 +1798,7 @@
   border-radius: 11px;
   box-shadow: var(--shadow-pop);
   color: var(--text);
+  -webkit-app-region: no-drag;
 }
 
 :is(.menu, .popover)[data-state="open"] {
@@ -1779,6 +1814,10 @@
 
 .menu-narrow {
   min-width: 96px;
+}
+
+.menu-context {
+  min-width: 180px;
 }
 
 .menu-bones {

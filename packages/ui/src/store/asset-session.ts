@@ -164,6 +164,8 @@ export interface SessionState {
   box: CommentBox | null;
   /** Text typed in the field for a comment without a pin, which is no comment yet. */
   note: string;
+  /** Text typed in the tab's field for the model's new file name, without its extension, or null while it is closed. */
+  rename: string | null;
   /** A draft that was just added, which the queue flashes. */
   added: string | null;
   /** The import warnings of the version on screen, errors first, as `warning.list` gives them. */
@@ -235,7 +237,7 @@ export class AssetSession {
   #sending: Promise<boolean> | null = null;
   #warningSequence = 0;
   #offerDismissed = false;
-  #reported: Pick<SessionState, "box" | "note"> = { box: null, note: "" };
+  #reported: Pick<SessionState, "box" | "note" | "rename"> = { box: null, note: "", rename: null };
   #disposed = false;
 
   constructor(summary: AssetSummary, host: SessionHost) {
@@ -266,6 +268,7 @@ export class AssetSession {
       selection: null,
       box: null,
       note: "",
+      rename: null,
       added: null,
       warnings: [],
       highlight: null,
@@ -275,13 +278,14 @@ export class AssetSession {
   }
 
   /**
-   * The open box and the typed note travel with the view state, so the core and the window's saved session always have
-   * text that is no comment yet.
+   * The open box, the typed note and the typed file name travel with the view state, so the core and the window's saved
+   * session always have text that is no comment or name yet.
    */
   #onUnsavedChange(): void {
-    const { box, note } = this.state.get();
-    if (box === this.#reported.box && note === this.#reported.note) return;
-    this.#reported = { box, note };
+    const { box, note, rename } = this.state.get();
+    const reported = this.#reported;
+    if (box === reported.box && note === reported.note && rename === reported.rename) return;
+    this.#reported = { box, note, rename };
     this.#scheduleReport();
   }
 
@@ -569,6 +573,7 @@ export class AssetSession {
     }
     if (saved?.box) this.#restoreBox(saved.box);
     if (saved?.note && this.state.get().note === "") this.state.patch({ note: saved.note });
+    if (saved?.rename !== undefined && this.state.get().rename === null) this.state.patch({ rename: saved.rename });
     if (saved?.compare && !this.state.get().compare) {
       void this.compare(saved.compare.version, { heatmap: saved.compare.heatmap }).catch(() => {});
     }
@@ -1337,6 +1342,11 @@ export class AssetSession {
     this.state.patch({ note });
   }
 
+  /** Opens the tab's rename field with this text, changes its text, or closes it with null. */
+  setRenameText(rename: string | null): void {
+    this.state.patch({ rename });
+  }
+
   /** A box keeps the text it is sending until the send ends. */
   setBoxText(text: string): void {
     const box = this.state.get().box;
@@ -1834,7 +1844,8 @@ export class AssetSession {
   viewState(): ViewState | null {
     const viewport = this.#viewport;
     if (!viewport || !this.#initialViewApplied) return null;
-    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, box, note, compare } = this.state.get();
+    const { clip, range, displayMode, skeleton, ghosts, parts, outlineOpen, box, note, rename, compare } =
+      this.state.get();
     const panes = viewport.getLayout();
     return {
       camera: viewport.getCamera(),
@@ -1848,6 +1859,7 @@ export class AssetSession {
       ...(this.#offerDismissed ? { relinkOfferDismissed: true } : {}),
       ...(box ? { box: savedBox(box) } : {}),
       ...(note !== "" ? { note } : {}),
+      ...(rename !== null ? { rename } : {}),
       ...(isPaneSplit(panes.panes) && panes.compared === null
         ? { split: { panes: panes.panes, focused: panes.focused } }
         : {}),

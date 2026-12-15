@@ -3,6 +3,7 @@ import "@arcue/ui/base.css";
 import "@arcue/ui/workspace.css";
 import "./main.css";
 import "./mcp/view.css";
+import type { TabFileActions } from "@arcue/ui";
 import { IconButton, Store, useSelect, Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import type { McpUiDisplayMode, McpUiHostContext } from "@modelcontextprotocol/ext-apps";
@@ -19,6 +20,7 @@ interface Display {
 }
 
 const display = new Store<Display>({ mode: "inline", canFullscreen: false });
+const RENAME_ONLY: TabFileActions = { rename: true };
 const app = new App({ name: "Arcue", version: "1.0.0" }, {}, { autoResize: true });
 const view = new McpView(app);
 /** The app answered a request for full screen with another mode, so the view shows everything in the conversation. */
@@ -102,6 +104,7 @@ function Shown({ host }: { host: LocalHost }) {
         dropRefusal="Arcue can't tell where a dropped file is. Ask your agent to open it."
         reconnectingTip="Arcue isn't answering. The view reconnects by itself; your comments are saved."
         titleBarEnd={toggle}
+        fileActions={RENAME_ONLY}
       />
     </div>
   );

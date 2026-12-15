@@ -1,6 +1,6 @@
 import { IMAGE_FILE_EXTENSIONS } from "@arcue/protocol";
 import type { IpcMainEvent, IpcMainInvokeEvent, Rectangle, WebContents } from "electron";
-import { BrowserWindow, dialog, ipcMain, screen, webContents } from "electron";
+import { BrowserWindow, dialog, ipcMain, screen, shell, webContents } from "electron";
 import type {
   FileKind,
   MenuCommand,
@@ -14,6 +14,7 @@ import type {
 import {
   channels,
   fileKindSchema,
+  revealFileSchema,
   tabDragEndSchema,
   textEditSchema,
   updateActionSchema,
@@ -22,6 +23,7 @@ import {
 import type { Log } from "../shared/log";
 import { ASSET_EXTENSIONS } from "./args";
 import type { CoreHost } from "./core-host";
+import { revealModel } from "./reveal";
 import { isAppUrl } from "./security";
 import type { Bounds, SavedWindow, Session } from "./session";
 import { fitBounds } from "./session";
@@ -411,6 +413,12 @@ export class WindowManager {
       const entry = this.#sender(event);
       const kind = fileKindSchema.safeParse(payload);
       return entry && kind.success ? this.#pickViewFiles(entry.window, kind.data) : [];
+    });
+    ipcMain.handle(channels.revealFile, async (event, payload: unknown) => {
+      const entry = this.#sender(event);
+      const path = revealFileSchema.safeParse(payload);
+      if (!entry || !path.success) return false;
+      return revealModel(path.data, entry.tabs, (native) => shell.showItemInFolder(native));
     });
     ipcMain.on(channels.editText, (event, payload: unknown) => {
       const edit = textEditSchema.safeParse(payload);

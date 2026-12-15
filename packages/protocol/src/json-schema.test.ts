@@ -7,7 +7,14 @@ describe("protocolJsonSchemas", () => {
   const schemas = protocolJsonSchemas();
 
   it("covers every command and query except internal ones", () => {
-    const internal = ["view.moveAsset", "view.releaseAsset", "view.reportFocus", "view.reportState", "view.showAsset"];
+    const internal = [
+      "asset.rename",
+      "view.moveAsset",
+      "view.releaseAsset",
+      "view.reportFocus",
+      "view.reportState",
+      "view.showAsset",
+    ];
     const expected = [...Object.keys(commands).filter((name) => !internal.includes(name)), ...Object.keys(queries)];
     expect(Object.keys(schemas).sort()).toEqual(expected.sort());
   });

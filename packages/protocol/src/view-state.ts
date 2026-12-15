@@ -162,6 +162,8 @@ export const viewStateSchema = z.object({
   box: savedBoxSchema.optional(),
   /** Text typed in the tab's field for a comment without a pin, which is no comment yet. */
   note: z.string().max(100_000).optional(),
+  /** Text typed in the tab's field for the model's new file name, without its extension, while the field is open. */
+  rename: z.string().max(1_000).optional().catch(undefined),
   /** The panes of a split view. Absent for a single pane; panes that do not parse leave a single one. */
   split: splitViewSchema.optional().catch(undefined),
   /** The earlier version shown beside this one. It lasts only while the core holds that version. */

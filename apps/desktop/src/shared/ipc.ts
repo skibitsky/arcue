@@ -25,6 +25,7 @@ export const channels = {
   updateState: "arcue:update-state",
   updateAction: "arcue:update-action",
   notice: "arcue:notice",
+  revealFile: "arcue:reveal-file",
 } as const;
 
 /** The message the preload posts to the page with the core's port, since a port cannot cross the context bridge. */
@@ -42,6 +43,9 @@ export const windowInitSchema = z.object({
 });
 
 export const openPathsSchema = z.object({ paths: z.array(pathSchema).max(100) });
+
+/** A model file a window asks to show in the system's file manager. */
+export const revealFileSchema = pathSchema;
 
 export const adoptTabSchema = z.object({ assetId: assetIdSchema });
 
@@ -115,4 +119,9 @@ export interface DesktopBridge {
   onUpdateState(listener: (state: UpdateState) => void): () => void;
   updateAction(action: UpdateAction): void;
   onNotice(listener: (notice: Notice) => void): () => void;
+  /**
+   * Shows the model file of one of the tabs this window last reported in the system's file manager. Resolves to false
+   * when the file is gone or no reported tab has it.
+   */
+  revealFile(path: string): Promise<boolean>;
 }

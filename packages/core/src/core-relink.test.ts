@@ -1,4 +1,5 @@
 import type { CompositionFile, EventName, ReviewFile } from "@arcue/protocol";
+import { createMemoryChannel, createPeer, createRemoteClient } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { MAX_EARLIER_REVIEWS } from "./relink";
 import { emptyReview, serializeReview } from "./review-store";
@@ -696,6 +697,195 @@ describe("asset.relink", () => {
       message: "Striker.fbx already has a review, so the review of Hero.fbx stays where it is.",
     });
     await expect(test.core.client.query("asset.list", {})).resolves.toMatchObject({ assets: [{ path: HERO }] });
+  });
+});
+
+describe("asset.rename", () => {
+  it("puts the model back when its review is gone from disk, as after another Arcue moved it", async () => {
+    const test = await startTestCore({ ...heroFiles(), [`${HERO}.meta`]: `guid: ${GUID}\n` });
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    await test.platform.remove(HERO_REVIEW);
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    for (const kept of [HERO, `${HERO}.meta`]) await expect(test.platform.exists(kept)).resolves.toBe(true);
+    for (const gone of [STRIKER, `${STRIKER}.meta`]) await expect(test.platform.exists(gone)).resolves.toBe(false);
+  });
+
+  it("never takes another file's review when its own is gone from disk", async () => {
+    const test = await startTestCore({ ...heroFiles(), [STRIKER]: fakeAsset({ ...heroSpec, fps: 30 }) });
+    await review(test, STRIKER, (await openVersion(test, STRIKER)) ?? "");
+    await test.platform.remove(STRIKER);
+    const assetId = await openAsset(test);
+    await test.platform.remove(HERO_REVIEW);
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "conflict",
+      message: "Striker.fbx already has a review, so Hero.fbx keeps its name.",
+    });
+    await expect(test.platform.exists(HERO)).resolves.toBe(true);
+    await expect(test.platform.exists(STRIKER)).resolves.toBe(false);
+  });
+
+  it("says where the files are when putting the model back fails too", async () => {
+    const test = await startTestCore({ ...heroFiles(), [STRIKER]: fakeAsset({ ...heroSpec, fps: 30 }) });
+    await review(test, STRIKER, (await openVersion(test, STRIKER)) ?? "");
+    await test.platform.remove(STRIKER);
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    test.platform.beforeWrite = (path, op) => {
+      if (op === "rename" && path === STRIKER) throw new Error("The disk refused.");
+    };
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "conflict",
+      message:
+        "Striker.fbx already has a review, so the review of Hero.fbx stays where it is. Striker.fbx keeps its new name, and its review stays with Hero.fbx.",
+    });
+    test.platform.beforeWrite = null;
+    await expect(test.platform.exists(STRIKER)).resolves.toBe(true);
+    await expect(test.platform.exists(`${HERO_REVIEW}/review.json`)).resolves.toBe(true);
+  });
+
+  it("keeps the rename and follows it when reading the moved review fails once", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    let failed = false;
+    test.platform.beforeRead = (path) => {
+      if (failed || path !== `${STRIKER_REVIEW}/review.json`) return;
+      failed = true;
+      throw new Error("The read failed once.");
+    };
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).resolves.toEqual({
+      path: STRIKER,
+    });
+    await test.core.idle();
+    expect(failed).toBe(true);
+    expect(test.errors).toHaveLength(1);
+    await expect(test.core.client.query("asset.list", {})).resolves.toMatchObject({
+      assets: [{ assetId, path: STRIKER, status: "ready" }],
+    });
+    expect((await test.core.client.query("review.get", { assetId })).comments).toHaveLength(1);
+    await expect(test.platform.exists(HERO_REVIEW)).resolves.toBe(false);
+  });
+
+  it("is refused to callers outside Arcue's windows", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    const [coreSide, bridgeSide] = createMemoryChannel();
+    test.core.connect(coreSide, { connection: "cli-1", caller: "bridge" });
+    const bridge = createRemoteClient(createPeer(bridgeSide));
+    await expect(bridge.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(test.platform.exists(HERO)).resolves.toBe(true);
+  });
+
+  it("renames the model and its Unity .meta file, moves its review and keeps the tab's asset", async () => {
+    const test = await startTestCore({ ...heroFiles(), [`${HERO}.meta`]: `guid: ${GUID}\n` });
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    const events = record(test, "asset.updated", "review.relinked");
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).resolves.toEqual({
+      path: STRIKER,
+    });
+    await test.core.idle();
+    expect(events[0]).toMatchObject({ name: "asset.updated", payload: { asset: { assetId, name: "Striker.fbx" } } });
+    expect(events).toContainEqual({ name: "review.relinked", payload: { assetId, from: HERO, automatic: false } });
+    await expect(test.core.client.query("asset.list", {})).resolves.toMatchObject({
+      assets: [{ assetId, path: STRIKER, status: "ready", error: null }],
+    });
+    for (const gone of [HERO, `${HERO}.meta`, HERO_REVIEW])
+      await expect(test.platform.exists(gone)).resolves.toBe(false);
+    await expect(test.platform.readText(`${STRIKER}.meta`)).resolves.toBe(`guid: ${GUID}\n`);
+    const moved = (await readJson(test.platform, `${STRIKER_REVIEW}/review.json`)) as ReviewFile;
+    expect(moved.asset.path).toBe("Assets/Art/Striker.fbx");
+    expect((await test.core.client.query("review.get", { assetId })).comments[0]).toMatchObject({
+      anchorState: "exact",
+    });
+    await expect(test.core.client.query("warning.list", { assetId })).resolves.toEqual({ warnings: [] });
+  });
+
+  it("refuses a name another file, .meta file or tab has, and leaves everything where it was", async () => {
+    const other = `${ART}/Other.fbx`;
+    const test = await startTestCore({
+      ...heroFiles(),
+      [STRIKER]: fakeAsset({ ...heroSpec, fps: 30 }),
+      [`${ART}/Meta.fbx.meta`]: `guid: ${GUID}\n`,
+      [other]: fakeAsset({ ...heroSpec, fps: 24 }),
+    });
+    await openAsset(test, other);
+    const assetId = await openAsset(test);
+    await test.platform.remove(other);
+    const rename = (name: string) => test.window.client.execute("asset.rename", { assetId, name });
+
+    for (const name of ["Striker.fbx", "STRIKER.fbx"]) {
+      await expect(rename(name)).rejects.toMatchObject({ code: "conflict", message: "Striker.fbx already exists." });
+    }
+    await expect(rename("Meta.fbx")).rejects.toMatchObject({
+      code: "conflict",
+      message: "Meta.fbx.meta already exists.",
+    });
+    await expect(rename("other.fbx")).rejects.toMatchObject({
+      code: "conflict",
+      message: "other.fbx is open in another tab.",
+    });
+    await expect(test.platform.exists(HERO)).resolves.toBe(true);
+    await expect(test.platform.exists(`${HERO_REVIEW}/review.json`)).resolves.toBe(true);
+    const { assets } = await test.core.client.query("asset.list", {});
+    expect(assets.find((asset) => asset.assetId === assetId)?.path).toBe(HERO);
+  });
+
+  it("refuses a name that is not a plain file name, changes the extension or only the case", async () => {
+    const test = await startTestCore(heroFiles());
+    const assetId = await openAsset(test);
+    const rename = (name: string) => test.window.client.execute("asset.rename", { assetId, name });
+    for (const name of ["../Striker.fbx", "Art/Striker.fbx", "Art\\Striker.fbx", "Stri:ker.fbx", "Strik\u0007er.fbx"]) {
+      await expect(rename(name)).rejects.toMatchObject({
+        code: "invalid-input",
+        message: "A file name can't contain < > : \" / \\ | ? * or control characters.",
+      });
+    }
+    await expect(rename("Striker.blend")).rejects.toMatchObject({ message: "Keep the .fbx extension." });
+    await expect(rename("Con.v2.fbx")).rejects.toMatchObject({ message: "Windows keeps Con.v2.fbx for a device." });
+    await expect(rename(`${"é".repeat(124)}.fbx`)).rejects.toMatchObject({ message: "That name is too long." });
+    await expect(rename(" .fbx")).rejects.toMatchObject({ message: "Give the file a name before .fbx." });
+    await expect(rename("hero.FBX")).rejects.toMatchObject({
+      message: "hero.FBX differs from Hero.fbx only in case, which Arcue can't rename.",
+    });
+    await expect(rename("Hero.fbx")).resolves.toEqual({ path: HERO });
+    await expect(test.core.client.query("asset.list", {})).resolves.toMatchObject({ assets: [{ path: HERO }] });
+  });
+
+  it("puts the model back when its review can't move to the new name", async () => {
+    const test = await startTestCore({
+      ...heroFiles(),
+      [`${HERO}.meta`]: `guid: ${GUID}\n`,
+      [STRIKER]: fakeAsset({ ...heroSpec, fps: 30 }),
+    });
+    await review(test, STRIKER, (await openVersion(test, STRIKER)) ?? "");
+    await test.platform.remove(STRIKER);
+    const assetId = await openAsset(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+
+    await expect(test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" })).rejects.toMatchObject({
+      code: "conflict",
+      message: "Striker.fbx already has a review, so the review of Hero.fbx stays where it is.",
+    });
+    for (const kept of [HERO, `${HERO}.meta`, `${HERO_REVIEW}/review.json`, `${STRIKER_REVIEW}/review.json`]) {
+      await expect(test.platform.exists(kept)).resolves.toBe(true);
+    }
+    for (const gone of [STRIKER, `${STRIKER}.meta`]) await expect(test.platform.exists(gone)).resolves.toBe(false);
+    await test.core.idle();
+    await expect(test.core.client.query("asset.list", {})).resolves.toMatchObject({
+      assets: [{ assetId, path: HERO, status: "ready" }],
+    });
+    expect((await test.core.client.query("review.get", { assetId })).comments).toHaveLength(1);
   });
 });
 

@@ -326,6 +326,15 @@ export class WorkspaceStore {
     this.state.patch({ tabs: remaining, active: active === id ? neighbor : active });
   }
 
+  /** Renames an asset's model file in its folder. Its tab takes the new name once the core reports the move. */
+  async renameAsset(assetId: string, name: string): Promise<void> {
+    try {
+      await this.client.execute("asset.rename", { assetId, name });
+    } catch (error) {
+      this.notify({ message: messageOf(error), kind: "alert" });
+    }
+  }
+
   async openPath(path: string): Promise<void> {
     try {
       await this.client.execute("asset.open", { path });

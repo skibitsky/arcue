@@ -179,6 +179,11 @@ export class ReviewSession {
     });
   }
 
+  /** Where the review is saved. */
+  get location(): ReviewLocation {
+    return this.#location;
+  }
+
   /**
    * Runs `move`, which moves or replaces the review folder on disk, between two changes, then takes in the review at
    * `location`, where it lives from now on, as this session's own change rather than another program's. The undo

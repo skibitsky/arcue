@@ -15,7 +15,7 @@ import { CopySheet, ToastView } from "./Overlays";
 import { Stage } from "./Stage";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
-import type { TabDragHandlers } from "./TitleBar";
+import type { TabDragHandlers, TabFileActions } from "./TitleBar";
 import { panelDomId, TitleBar, tabDomId } from "./TitleBar";
 
 export interface WorkspaceProps extends TabDragHandlers {
@@ -44,6 +44,8 @@ export interface WorkspaceProps extends TabDragHandlers {
   windowControls?: ReactNode;
   /** Drawn at the right of the title bar, such as the desktop app's offer to restart into an update. */
   titleBarEnd?: ReactNode;
+  /** What a right click on an asset's tab offers for its model file. Without it, tabs have no menu. */
+  fileActions?: TabFileActions;
   /** The clock for relative times in History. */
   now?: () => Date;
   /**
@@ -54,6 +56,7 @@ export interface WorkspaceProps extends TabDragHandlers {
 }
 
 const systemNow = () => new Date();
+const NO_FILE_ACTIONS: TabFileActions = {};
 
 /** The Workspace window: tab strip, and for the active asset the toolbar, 3D view, timeline, comments and status. */
 export function Workspace(props: WorkspaceProps) {
@@ -92,6 +95,7 @@ export function Workspace(props: WorkspaceProps) {
           end={titleBarEnd}
           onNewTab={props.onNewTab ?? (() => store.openNewTab())}
           drag={props}
+          fileActions={props.fileActions ?? NO_FILE_ACTIONS}
         />
         {tabs.map((tab) => {
           const session = tab.kind === "asset" ? store.session(tab.id) : null;

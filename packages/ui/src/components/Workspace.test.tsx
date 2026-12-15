@@ -1,10 +1,11 @@
 import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeScene, STONE_RESONATOR, STONE_RESONATOR_PATH } from "../../dev/sample-data";
 import type { FileHost } from "../store/view-files";
 import { flush, holdCommand, NOW, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
+import type { TabFileActions } from "./TitleBar";
 import { sideShortcuts } from "./ViewGizmo";
 import { Workspace } from "./Workspace";
 
@@ -15,11 +16,12 @@ function endAnimation(element: Element, animationName: string): void {
   });
 }
 
-async function renderStone(options: Parameters<typeof setup>[0] = {}) {
+async function renderStone(options: Parameters<typeof setup>[0] = {}, fileActions?: TabFileActions) {
   const context = setup(options);
   const viewports: TestViewport[] = [];
   const view = render(
     <Workspace
+      {...(fileActions ? { fileActions } : {})}
       store={context.store}
       createViewport={(viewportOptions) => {
         const viewport = new TestViewport(viewportOptions);
@@ -1281,5 +1283,142 @@ describe("an earlier review of a renamed file", () => {
     });
     expect(screen.getByRole("tab", { name: "Resonator.fbx" })).toBeTruthy();
     expect(document.querySelector(".toast")?.textContent).toBe("Continued the review of StoneResonator.fbx");
+  });
+});
+
+describe("the tab menu", () => {
+  const tab = (name: RegExp) => screen.getByRole("tab", { name });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function startRename(fileActions: TabFileActions = { rename: true }) {
+    const context = await renderStone({}, fileActions);
+    fireEvent.contextMenu(tab(/StoneResonator\.fbx/));
+    await userEvent.setup().click(screen.getByRole("menuitem", { name: "Rename" }));
+    return { ...context, field: screen.getByRole("textbox", { name: "File name" }) as HTMLInputElement };
+  }
+
+  it("renames the model in the tab, keeping its extension, and focuses the tab again", async () => {
+    const { client, session, field } = await startRename();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("StoneResonator");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, "StoneResonator".length]);
+    expect(screen.getByText(".fbx")).toBeTruthy();
+
+    await userEvent.setup().keyboard("Resonator  {Enter}");
+    await act(() => flush());
+    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toEqual({
+      assetId: session.assetId,
+      name: "Resonator.fbx",
+    });
+    expect(screen.queryByRole("textbox", { name: "File name" })).toBeNull();
+    expect(document.activeElement).toBe(tab(/^Resonator\.fbx/));
+  });
+
+  it("keeps the typed name with the tab's view and opens the field with it again", async () => {
+    const { client, store, session } = await startRename();
+    await userEvent.setup().keyboard("Resonator v2");
+    expect(session.viewState()).toMatchObject({ rename: "Resonator v2" });
+
+    await act(async () => {
+      const released = store.releaseAsset(session.assetId);
+      if (!released) throw new Error("The tab had no view state.");
+      await client.execute("view.reportState", { assetId: session.assetId, state: released });
+      store.showAsset({ assetId: session.assetId });
+      await flush(10);
+    });
+    const field = screen.getByRole("textbox", { name: "File name" }) as HTMLInputElement;
+    expect(field.value).toBe("Resonator v2");
+    expect(document.activeElement).toBe(field);
+    await userEvent.setup().keyboard("{Enter}");
+    await act(() => flush());
+    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({
+      name: "Resonator v2.fbx",
+    });
+    expect(store.activeSession()?.viewState()).not.toHaveProperty("rename");
+  });
+
+  it("keeps the name on Escape, an empty name or the same name", async () => {
+    const { client, field } = await startRename();
+    const user = userEvent.setup();
+    await user.keyboard("Other{Escape}");
+    expect(screen.queryByRole("textbox", { name: "File name" })).toBeNull();
+    for (const typed of ["   ", "StoneResonator"]) {
+      fireEvent.contextMenu(tab(/StoneResonator\.fbx/));
+      await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+      await user.keyboard(`${typed}{Enter}`);
+    }
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "asset.rename")).toEqual([]);
+    expect(field.isConnected).toBe(false);
+  });
+
+  it("renames when the field loses focus to the page, but not to another app", async () => {
+    const { client, field } = await startRename();
+    await userEvent.setup().keyboard("Resonator");
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    act(() => field.blur());
+    expect(screen.getByRole("textbox", { name: "File name" })).toBe(field);
+    hasFocus.mockReturnValue(true);
+    act(() => field.focus());
+    act(() => field.blur());
+    hasFocus.mockRestore();
+    await act(() => flush());
+    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({ name: "Resonator.fbx" });
+  });
+
+  it("renames once a click elsewhere lands, and keeps that click", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { client, store } = await startRename();
+    const user = userEvent.setup();
+    await user.keyboard("Resonator");
+    expect(screen.queryByRole("menu")).toBeNull();
+    const field = screen.getByRole("textbox", { name: "File name" });
+    fireEvent.contextMenu(field);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "New tab" }));
+    act(() => field.blur());
+    await act(() => flush());
+    expect(field.isConnected).toBe(true);
+    fireEvent.pointerUp(screen.getByRole("button", { name: "New tab" }));
+    await user.click(screen.getByRole("button", { name: "New tab" }));
+    await act(() => flush());
+    expect(client.calls.find((call) => call.name === "asset.rename")?.input).toMatchObject({ name: "Resonator.fbx" });
+    expect(store.state.get().tabs.map((entry) => entry.kind)).toEqual(["asset", "empty"]);
+    expect(document.activeElement).not.toBe(tab(/^Resonator\.fbx/));
+  });
+
+  it("drops the rename when its tab closes", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { client, store } = await startRename();
+    const held = holdCommand(client, "asset.close");
+    const user = userEvent.setup();
+    await user.keyboard("Resonator");
+    await user.click(screen.getByRole("button", { name: "Close tab" }));
+    await act(() => flush());
+    expect(store.state.get().tabs).toHaveLength(1);
+    expect(client.calls.filter((call) => call.name === "asset.rename")).toEqual([]);
+    await act(async () => {
+      held[0]?.release();
+      await flush();
+    });
+    expect(store.state.get().tabs).toEqual([]);
+  });
+
+  it("shows the model's file with the host's reveal", async () => {
+    const run = vi.fn();
+    await renderStone({}, { reveal: { label: "Reveal in Finder", run } });
+    fireEvent.contextMenu(tab(/StoneResonator\.fbx/));
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("menuitem", { name: "Reveal in Finder" }));
+    expect(run).toHaveBeenCalledWith(STONE_RESONATOR_PATH);
+  });
+
+  it("has no menu where the host offers nothing for files", async () => {
+    await renderStone();
+    fireEvent.contextMenu(tab(/StoneResonator\.fbx/));
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });

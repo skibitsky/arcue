@@ -157,6 +157,12 @@ type Requester = Place;
 
 type Shown = CommandOutput<"asset.openInView">["shown"];
 
+/**
+ * Why an asset follows its model to a new path: Arcue found the file under a new name, the person chose the file, or
+ * the person asked to rename the model at `from`, which the follow renames on disk.
+ */
+type Follow = { kind: "automatic" } | { kind: "chosen" } | { kind: "rename"; from: string };
+
 /** The most files in a missing model's folder that the core checks for the model under a new name. */
 const MAX_RENAME_CANDIDATES = 256;
 
@@ -300,6 +306,7 @@ export class ArcueCore {
       ),
       registry.handleCommand("asset.close", (args) => this.#close(args.assetId)),
       registry.handleCommand("asset.relink", (args) => this.#relinkAsset(args.assetId, args.path)),
+      registry.handleCommand("asset.rename", (args) => this.#renameAsset(args.assetId, args.name)),
       registry.handleCommand("asset.reload", async (args) => {
         const asset = this.#asset(args.assetId);
         if (asset.ending) throw new ArcueError("conflict", `${asset.name} is closing.`);
@@ -1022,7 +1029,7 @@ export class ArcueCore {
     try {
       const renamed = await this.#findRenamed(asset);
       if (renamed !== null) {
-        await this.#follow(asset, renamed, true);
+        await this.#follow(asset, renamed, { kind: "automatic" });
         this.#retrySucceeded(asset, "model-gone");
         return;
       }
@@ -1078,30 +1085,52 @@ export class ArcueCore {
     if (!hasExtension(path, MODEL_EXTENSIONS)) {
       throw new ArcueError("invalid-input", `${basename(path)} is not one of ${MODEL_EXTENSIONS.join(", ")}.`);
     }
-    return this.#follow(asset, path, false);
+    return this.#follow(asset, path, { kind: "chosen" });
   }
 
   /**
-   * Points the asset at its model's new path, which must be in the same reviews root. The checks and the move of the
-   * review folder run with the opens, so no other tab opens the new path meanwhile. The move refuses a file that has
-   * a review of its own, except, when the person chose the file, a review that holds nothing but versions. The asset
-   * keeps its id, watches the new files and reloads. Windows retitle the tab on "asset.updated" and learn of the move
-   * from "review.relinked". An automatic follow stops when the old file is back; anything but a file there counts as
-   * gone. The asset stays where it is when its review is gone from disk while its reviews root is still there, since
-   * another Arcue moved it to another model.
+   * Renames the asset's model file in its folder, and its Unity `.meta` file with it, as `asset.rename` asks. The name
+   * keeps the model's extension, and a name that differs only in case is refused, since the review folder could not
+   * take it on a file system that ignores case.
    */
-  #follow(asset: OpenAsset, path: string, automatic: boolean): Promise<void> {
+  async #renameAsset(assetId: string, name: string): Promise<{ path: string }> {
+    const asset = this.#asset(assetId);
+    const from = asset.path;
+    checkFileName(name, asset.name);
+    const path = joinPath(dirname(from), name);
+    if (path !== from) await this.#follow(asset, path, { kind: "rename", from });
+    return { path };
+  }
+
+  /**
+   * Points the asset at its model's new path, which must be in the same reviews root. The checks, a rename and the
+   * move of the review folder run with the opens, so no other tab opens the new path meanwhile. The move refuses a file
+   * that has a review of its own, except, when the person chose or named the file, a review that holds nothing but
+   * versions. A rename that the review cannot follow is undone. The asset keeps its id, watches the new files and
+   * reloads. Windows retitle the tab on "asset.updated" and learn of the move from "review.relinked". An automatic
+   * follow stops when the old file is back; anything but a file there counts as gone. The asset stays where it is when
+   * its review is gone from disk while its reviews root is still there, since another Arcue moved it to another model.
+   */
+  #follow(asset: OpenAsset, path: string, how: Follow): Promise<void> {
+    const automatic = how.kind === "automatic";
     return this.#inCompositionLine(asset, async () => {
       const from = asset.path;
       const followed = await this.#opening.run(async () => {
-        if (await this.#isFile(from)) {
-          if (automatic) return false;
-          throw new ArcueError("conflict", `${asset.name} still exists, so its review stays with it.`);
+        if (how.kind === "rename") {
+          await this.#checkRename(asset, how.from, path);
+        } else {
+          if (await this.#isFile(from)) {
+            if (automatic) return false;
+            throw new ArcueError("conflict", `${asset.name} still exists, so its review stays with it.`);
+          }
+          if ((await this.#platform.stat(path))?.kind !== "file") {
+            throw new ArcueError("not-found", `${path} does not exist.`);
+          }
         }
-        if ((await this.#platform.stat(path))?.kind !== "file") {
-          throw new ArcueError("not-found", `${path} does not exist.`);
-        }
-        if ([...this.#assets.values()].some((other) => other.path === path && !other.closing)) {
+        if (
+          how.kind !== "rename" &&
+          [...this.#assets.values()].some((other) => other.path === path && !other.closing)
+        ) {
           throw new ArcueError(
             "conflict",
             `${basename(path)} is open in another tab. Close it, then choose the file again.`,
@@ -1115,16 +1144,34 @@ export class ArcueCore {
           );
         }
         await checkReviewPath(this.#platform, location, location.folder);
-        await asset.session.moveTo(location, async () => {
-          if (!(await this.#platform.exists(reviewFilePath(asset.location)))) return;
-          await moveReview(this.#platform, {
-            from: asset.location,
-            fromModel: from,
-            to: location,
-            toModel: path,
-            replaceUntouched: !automatic,
+        if (how.kind === "rename") await this.#checkReviewTaken(asset, location, path);
+        const renamed: { undo?: () => Promise<void> } = {};
+        try {
+          await asset.session.moveTo(location, async () => {
+            if (how.kind === "rename") renamed.undo = await this.#renameModel(from, path);
+            if (!(await this.#platform.exists(reviewFilePath(asset.location)))) return;
+            await moveReview(this.#platform, {
+              from: asset.location,
+              fromModel: from,
+              to: location,
+              toModel: path,
+              replaceUntouched: !automatic,
+            });
           });
-        });
+        } catch (error) {
+          if (how.kind !== "rename" || asset.session.location.folder !== location.folder) {
+            const { undo } = renamed;
+            if (undo && !(await this.#reviewMoved(asset.location, location))) {
+              await undoAfter(
+                error,
+                undo,
+                `${basename(path)} keeps its new name, and its review stays with ${asset.name}.`,
+              );
+            }
+            throw error;
+          }
+          this.#onError(error);
+        }
         if (asset.ending) return false;
         asset.cancelStabilityCheck();
         asset.stabilityCheck++;
@@ -1142,6 +1189,70 @@ export class ArcueCore {
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic });
       await this.#load(asset, true).catch(() => undefined);
     });
+  }
+
+  /**
+   * Refuses a rename onto a name that has a review while the asset's own review is gone from disk, since the asset would
+   * take that review as its own.
+   */
+  async #checkReviewTaken(asset: OpenAsset, location: ReviewLocation, path: string): Promise<void> {
+    if (await this.#platform.exists(reviewFilePath(asset.location))) return;
+    if (await this.#platform.exists(reviewFilePath(location))) {
+      throw new ArcueError("conflict", `${basename(path)} already has a review, so ${asset.name} keeps its name.`);
+    }
+  }
+
+  /** Whether a review left `from` for `to`, so a rename that it followed must stay. A check that fails counts as moved. */
+  async #reviewMoved(from: ReviewLocation, to: ReviewLocation): Promise<boolean> {
+    try {
+      return !(await this.#platform.exists(reviewFilePath(from))) && (await this.#platform.exists(reviewFilePath(to)));
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Checks that the asset's model is still at `from` and that nothing has the new name yet, in any case: no file, no
+   * Unity `.meta` file and no other tab, so the folder never holds two names that differ only in case.
+   */
+  async #checkRename(asset: OpenAsset, from: string, path: string): Promise<void> {
+    if (asset.path !== from) {
+      throw new ArcueError("conflict", `${basename(from)} moved meanwhile, so it keeps its name.`);
+    }
+    if (!(await this.#isFile(from))) throw new ArcueError("not-found", `${asset.name} is not on disk.`);
+    const name = basename(path).toLowerCase();
+    const taken = (await this.#platform.list(dirname(path))).find(
+      (entry) => entry.name.toLowerCase() === name || entry.name.toLowerCase() === `${name}.meta`,
+    );
+    if (taken) throw new ArcueError("conflict", `${taken.name} already exists.`);
+    const key = path.toLowerCase();
+    if ([...this.#assets.values()].some((other) => other.path.toLowerCase() === key && !other.closing)) {
+      throw new ArcueError("conflict", `${basename(path)} is open in another tab.`);
+    }
+  }
+
+  /**
+   * Renames the model file and then its Unity `.meta` file, when it has one, so Unity keeps the model's GUID. Returns
+   * the undo, which renames them back. A `.meta` file that cannot take the new name puts the model back.
+   */
+  async #renameModel(from: string, path: string): Promise<() => Promise<void>> {
+    const meta = (await this.#platform.stat(`${from}.meta`))?.kind === "file";
+    await this.#platform.rename(from, path);
+    if (meta) {
+      try {
+        await this.#platform.rename(`${from}.meta`, `${path}.meta`);
+      } catch (error) {
+        await undoAfter(
+          error,
+          () => this.#platform.rename(path, from),
+          `${basename(path)} keeps its new name, and its .meta file the old one.`,
+        );
+      }
+    }
+    return async () => {
+      await this.#platform.rename(path, from);
+      if (meta) await this.#platform.rename(`${path}.meta`, `${from}.meta`);
+    };
   }
 
   /** Loads the asset's files, and with `force` records and re-anchors even a version that is already on screen. */
@@ -2000,6 +2111,48 @@ function openElsewhere(name: string, view: string | null): string {
 /** A file name's extension in lowercase, such as ".fbx". */
 function extensionOf(name: string): string {
   return name.slice(name.lastIndexOf(".")).toLowerCase();
+}
+
+/** Characters a file name can't hold on Windows, which Arcue refuses everywhere so a repository works on every system. */
+const FORBIDDEN_NAME_CHARACTERS = /[<>:"/\\|?*]/;
+/** Names Windows keeps for devices, with any extension. */
+const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
+/** The longest file name most file systems take, 255 bytes of UTF-8, less the room a Unity `.meta` file needs. */
+const MAX_NAME_BYTES = 250;
+
+/**
+ * Refuses a new name for the model `current` that is no plain file name on every system, changes its extension, or
+ * only its case.
+ */
+function checkFileName(name: string, current: string): void {
+  if (FORBIDDEN_NAME_CHARACTERS.test(name) || [...name].some((character) => character < " ")) {
+    throw new ArcueError("invalid-input", "A file name can't contain < > : \" / \\ | ? * or control characters.");
+  }
+  if (DEVICE_NAME.test(name)) throw new ArcueError("invalid-input", `Windows keeps ${name} for a device.`);
+  if (new TextEncoder().encode(name).length > MAX_NAME_BYTES) {
+    throw new ArcueError("invalid-input", "That name is too long.");
+  }
+  const extension = extensionOf(current);
+  if (extensionOf(name) !== extension) throw new ArcueError("invalid-input", `Keep the ${extension} extension.`);
+  if (name.slice(0, -extension.length).trim() === "") {
+    throw new ArcueError("invalid-input", `Give the file a name before ${extension}.`);
+  }
+  if (name !== current && name.toLowerCase() === current.toLowerCase()) {
+    throw new ArcueError("invalid-input", `${name} differs from ${current} only in case, which Arcue can't rename.`);
+  }
+}
+
+/** Undoes a step after `error` and rethrows it, saying what is left where when the undo fails too. */
+async function undoAfter(error: unknown, undo: () => Promise<void>, left: string): Promise<never> {
+  try {
+    await undo();
+  } catch (undoError) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ArcueError(hasCode(error, "timeout") ? "timeout" : "conflict", `${message} ${left}`, {
+      cause: undoError,
+    });
+  }
+  throw error;
 }
 
 /** The matches worth offering, best first: reviews that hold comments, rounds or dismissed warnings. */
