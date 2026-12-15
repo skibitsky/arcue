@@ -1,0 +1,257 @@
+import type { TurnScript } from "@arcue/agents/testing";
+import type { ChatSummary } from "@arcue/protocol";
+import { describe, expect, it } from "vitest";
+import {
+  type ChatTest,
+  newChatId,
+  restartChat,
+  secondChatCore,
+  setupChat,
+  storedChat,
+  userTexts,
+} from "./chat-test-support";
+import { fakeAsset, HERO, heroSpec, startSecondCore } from "./test-support";
+
+function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
+  return test.window.client.query("chat.list", options);
+}
+
+function listedOf(test: ChatTest, chatId = test.chatId): ChatSummary[] {
+  return test.listed.filter((chat) => chat.id === chatId);
+}
+
+describe("chats by id", () => {
+  it("starts a chat with its first message, and writes nothing before", async () => {
+    const test = await setupChat();
+    expect(await test.state()).toMatchObject({ items: [], status: "idle", title: null, queue: [] });
+    await test.settle();
+    expect(storedChat(test.sql(), test.chatId)).toBeNull();
+    expect(await list(test)).toEqual({ chats: [], next: null });
+
+    await test.send("Make the horns shorter");
+    await test.untilIdle();
+    const { chats } = await list(test);
+    expect(chats).toEqual([
+      {
+        id: test.chatId,
+        title: "Hello there",
+        preview: "Make the horns shorter",
+        provider: "codex",
+        status: "idle",
+        unread: true,
+        models: [{ name: "Hero.fbx", path: HERO }],
+        updatedAt: expect.any(Number),
+      },
+    ]);
+    expect(test.listed.at(-1)).toEqual(chats[0]);
+  });
+
+  it("answers an id no chat has with an empty chat, and changes nothing for it", async () => {
+    const test = await setupChat();
+    const unknown = newChatId();
+    expect(await test.state(unknown)).toMatchObject({ items: [], title: null, earlier: null, frozen: null });
+    await expect(test.window.client.query("chat.earlier", { chatId: unknown, before: "b5" })).resolves.toEqual({
+      items: [],
+      earlier: null,
+    });
+    await expect(test.window.client.execute("chat.rename", { chatId: unknown, title: "Name" })).rejects.toMatchObject({
+      code: "not-found",
+    });
+    for (const command of ["chat.delete", "chat.restore", "chat.seen", "chat.stop", "chat.resume"] as const) {
+      await test.window.client.execute(command, { chatId: unknown });
+    }
+    await test.settle();
+    expect(storedChat(test.sql(), unknown)).toBeNull();
+    expect({ listed: test.listed, removed: test.removed }).toEqual({ listed: [], removed: [] });
+  });
+
+  it("keeps the person's name for a chat over the one the agent suggests later", async () => {
+    let name: () => void = () => undefined;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = (turn) => {
+          name = () => {
+            turn.item({ type: "agentMessage", id: `${turn.turnId}-name`, text: "Agent's name" });
+            turn.complete();
+          };
+        };
+      },
+    });
+    await test.send("One");
+    await test.untilIdle();
+    await test.window.client.execute("chat.rename", { chatId: test.chatId, title: "Horns" });
+    expect(listedOf(test).at(-1)).toMatchObject({ title: "Horns" });
+    expect(test.changes).toContainEqual({ type: "title", title: "Horns" });
+    name();
+    await test.settle();
+    expect((await test.state()).title).toBe("Horns");
+    expect((await list(test)).chats[0]?.title).toBe("Horns");
+    const later = await restartChat(test);
+    expect((await later.state()).title).toBe("Horns");
+  });
+
+  it("deletes a chat, stopping its turn, and brings it back as it was", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("Start");
+    await test.settle();
+    expect((await test.state()).status).toBe("working");
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    await test.settle();
+    expect(test.removed).toEqual([test.chatId]);
+    expect(test.fake().calls("turn/interrupt")).toHaveLength(1);
+    expect(await list(test)).toEqual({ chats: [], next: null });
+    await expect(test.send("More")).rejects.toThrow("This chat was deleted.");
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    expect(test.removed).toEqual([test.chatId]);
+
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    expect(listedOf(test).at(-1)).toMatchObject({ id: test.chatId, status: "idle" });
+    expect((await list(test)).chats.map((chat) => chat.id)).toEqual([test.chatId]);
+    const state = await test.state();
+    expect(userTexts(state.items)).toEqual(["Start"]);
+    test.fake().onTurn = (turn) => turn.complete();
+    await test.send("Again");
+    expect(userTexts((await test.untilIdle()).items)).toEqual(["Start", "Again"]);
+    expect(test.fake().calls("thread/resume").at(-1)?.params).toMatchObject({ threadId: "thread-1" });
+  });
+
+  it("marks a chat unread when the agent finishes, stops, fails or asks, until a window shows it", async () => {
+    let script: TurnScript | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          script = turn;
+        };
+      },
+    });
+    const shown = async () => (await list(test)).chats[0];
+    await test.send("One");
+    await test.settle();
+    expect(await shown()).toMatchObject({ status: "working", unread: false });
+    (script as TurnScript | null)?.complete();
+    await test.untilIdle();
+    expect(await shown()).toMatchObject({ status: "idle", unread: true });
+    const before = listedOf(test).length;
+    await test.window.client.execute("chat.seen", { chatId: test.chatId });
+    expect(await shown()).toMatchObject({ unread: false });
+    expect(listedOf(test).length).toBe(before + 1);
+    await test.window.client.execute("chat.seen", { chatId: test.chatId });
+    expect(listedOf(test).length).toBe(before + 1);
+
+    await test.send("Two");
+    await test.settle();
+    void (script as TurnScript | null)?.request("item/fileChange/requestApproval", { itemId: "f", reason: "Write" });
+    await test.settle();
+    expect(await shown()).toMatchObject({ status: "waiting", unread: true });
+    await test.window.client.execute("chat.seen", { chatId: test.chatId });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
+    await test.untilIdle();
+    expect(await shown()).toMatchObject({ status: "idle", unread: true });
+  });
+
+  it("tells windows how the list shows a chat when that changes, never for each word of a reply", async () => {
+    let script: TurnScript | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          script = turn;
+          turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "" }, "started");
+        };
+      },
+    });
+    await test.send("One");
+    await test.settle();
+    const turn = script as TurnScript | null;
+    const started = listedOf(test).length;
+    expect(listedOf(test).at(-1)).toMatchObject({ status: "working" });
+    for (let word = 0; word < 50; word++) {
+      turn?.delta(`${turn.turnId}-reply`, `word${word} `);
+      test.clock.advance(100);
+      await test.settle();
+    }
+    expect(listedOf(test)).toHaveLength(started);
+    turn?.complete();
+    await test.untilIdle();
+    expect(listedOf(test)).toHaveLength(started + 1);
+    expect(listedOf(test).at(-1)).toMatchObject({ status: "idle", unread: true });
+  });
+
+  it("lists chats from every model, and keeps the chat a window shows when its model changes", async () => {
+    const test = await setupChat({ files: { "/work/game/Assets/Art/Rock.fbx": fakeAsset(heroSpec) } });
+    await test.send("On the hero");
+    await test.untilIdle();
+    const { assetId: rock } = await test.window.client.execute("asset.open", {
+      path: "/work/game/Assets/Art/Rock.fbx",
+    });
+    await test.settle();
+    await test.send("On the rock", { assetId: rock });
+    await test.untilIdle();
+    const { chats } = await list(test);
+    expect(chats[0]?.models.map((model) => model.name)).toEqual(["Rock.fbx", "Hero.fbx"]);
+    expect((await list(test, { search: "rock" })).chats.map((chat) => chat.id)).toEqual([test.chatId]);
+    expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
+  });
+});
+
+describe("chats where the database takes no writes", () => {
+  it("shows the chats a newer Arcue's database keeps, and changes none", async () => {
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    await test.core.shutdown();
+    test.cores.splice(0, 1);
+    const revision = chatRevision(test);
+    test.sql().exec("PRAGMA user_version = 99");
+    const later = await secondChatCore(test);
+    const { chats } = await later.window.client.query("chat.list", {});
+    expect(chats.map((chat) => chat.id)).toEqual([test.chatId]);
+    const state = await later.state();
+    expect(userTexts(state.items)).toEqual(["One"]);
+    expect(state.frozen).toContain("newer version of Arcue");
+    await expect(later.send("Two")).rejects.toThrow("newer version of Arcue");
+    await expect(later.send("New", { chatId: newChatId() })).rejects.toThrow("newer version of Arcue");
+    await expect(
+      later.window.client.execute("chat.rename", { chatId: test.chatId, title: "Name" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(later.window.client.execute("chat.delete", { chatId: test.chatId })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await later.window.client.execute("chat.seen", { chatId: test.chatId });
+    test.clock.advance(10_000);
+    await test.settle();
+    expect(chatRevision(test)).toBe(revision);
+    expect(storedChat(test.sql(), test.chatId)?.row).toMatchObject({
+      read_at: expect.any(Number),
+      title: "Hello there",
+    });
+  });
+});
+
+describe("two cores", () => {
+  it("lists in each core the chats the other starts and changes", async () => {
+    const test = await setupChat();
+    const second = await startSecondCore(test);
+    test.cores.push(second.core);
+    const seen: ChatSummary[] = [];
+    second.window.client.subscribe("chat.listed", ({ chat }) => seen.push(chat));
+    expect(await second.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
+    await test.send("From the app");
+    await test.untilIdle();
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(seen.at(-1)).toMatchObject({ id: test.chatId, status: "idle", preview: "From the app" });
+    const removed: string[] = [];
+    second.window.client.subscribe("chat.removed", ({ chatId }) => removed.push(chatId));
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(removed).toEqual([test.chatId]);
+    expect(await second.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
+  });
+});
+
+function chatRevision(test: ChatTest): number {
+  const row = test.sql().get("SELECT revision FROM chat WHERE id = ?", [test.chatId]);
+  return Number(row?.revision);
+}

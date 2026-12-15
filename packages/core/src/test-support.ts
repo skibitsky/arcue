@@ -29,7 +29,7 @@ import { ManualClock } from "./manual-clock";
 import type { MemoryPlatformOptions } from "./memory-platform";
 import { MemoryPlatform } from "./memory-platform";
 import { joinPath } from "./paths";
-import type { AgentHost, ImportWorker, Platform, Unlock } from "./platform";
+import type { AgentHost, Database, ImportWorker, Platform, Unlock } from "./platform";
 import { REVIEWS_LOCK, SETTINGS_LOCK } from "./review-store";
 import { BROKEN_SETTINGS_FILE } from "./settings";
 import { openTestDatabase, testDatabaseFile } from "./test-database";
@@ -325,6 +325,8 @@ export class RecordingPlatform extends MemoryPlatform {
   beforeRead: ((path: string) => Promise<void> | void) | null = null;
   /** Runs before each change to files, so a test can hold it back; the actor is null for the test's own writes. */
   beforeWrite: ((path: string, op: WriteOp, actor: string | null) => Promise<void> | void) | null = null;
+  /** Fails the database statements it picks, as a busy or broken database would, by the core that runs them. */
+  failSql: ((sql: string, actor: string) => boolean) | null = null;
   readonly #held = new Map<string | null, Set<string>>();
 
   constructor(options: MemoryPlatformOptions = {}) {
@@ -360,7 +362,36 @@ export class RecordingPlatform extends MemoryPlatform {
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
       agents: this.agents,
-      ...(this.openDatabase ? { openDatabase: this.openDatabase } : {}),
+      ...(this.openDatabase ? { openDatabase: () => this.#database(actor) } : {}),
+    };
+  }
+
+  /** The database as one core opens it, whose statements fail where `failSql` says. */
+  #database(actor: string): Database {
+    const open = this.openDatabase;
+    if (!open) throw new Error("The test gave its cores no database.");
+    const db = open();
+    const check = (sql: string) => {
+      if (this.failSql?.(sql, actor)) throw new Error("database is locked");
+    };
+    return {
+      exec: (sql) => {
+        if (!/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) check(sql);
+        db.exec(sql);
+      },
+      run: (sql, params) => {
+        check(sql);
+        return db.run(sql, params);
+      },
+      get: (sql, params) => {
+        check(sql);
+        return db.get(sql, params);
+      },
+      all: (sql, params) => {
+        check(sql);
+        return db.all(sql, params);
+      },
+      close: () => db.close(),
     };
   }
 
@@ -535,6 +566,8 @@ export interface TestCore {
   core: ArcueCore;
   platform: RecordingPlatform;
   clock: ManualClock;
+  /** The SQLite file the test's cores share, when the test gave them a database. */
+  databasePath: string | null;
   window: FakeWindow;
   /** Errors from background work, which the core reports through `onError`. */
   errors: unknown[];
@@ -579,7 +612,7 @@ export async function startTestCore(
   });
   disposeWhenFailed(core);
   const window = new FakeWindow(core, "window-1");
-  return { core, platform, clock, window, errors };
+  return { core, platform, clock, window, errors, databasePath: databaseFile?.path ?? null };
 }
 
 export interface SecondCore {

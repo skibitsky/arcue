@@ -3,5 +3,11 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["src/**/*.test.ts", "src/test-support.ts", "src/test-database.ts", "../../types/runtime.d.ts"]
+  "include": [
+    "src/**/*.test.ts",
+    "src/test-support.ts",
+    "src/test-database.ts",
+    "src/chat-test-support.ts",
+    "../../types/runtime.d.ts"
+  ]
 }

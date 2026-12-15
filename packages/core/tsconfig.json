@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
   "include": ["src", "../../types/runtime.d.ts"],
-  "exclude": ["src/**/*.test.ts", "src/test-support.ts", "src/test-database.ts"]
+  "exclude": ["src/**/*.test.ts", "src/test-support.ts", "src/test-database.ts", "src/chat-test-support.ts"]
 }

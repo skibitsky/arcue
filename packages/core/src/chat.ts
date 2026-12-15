@@ -19,48 +19,42 @@ import {
   type ChatQueued,
   type ChatState,
   type ChatStatus,
-  chatIdSchema,
+  type ChatSummary,
   chatItemSchema,
 } from "@arcue/protocol";
 import { z } from "zod";
+import { type ChatCheck, type ChatRecord, type ChatStore, PREVIEW_CHARS } from "./chat-store";
 import { ChatTrace } from "./chat-trace";
-import { Ulids } from "./comment-ids";
-import { dirname, joinPath } from "./paths";
+import { basename, dirname } from "./paths";
 import type { Clock, Platform } from "./platform";
-import {
-  lockReviews,
-  prepareArcueFolder,
-  type ReviewLocation,
-  removeReviewFile,
-  writeReviewFile,
-} from "./review-store";
 import { Serial } from "./serial";
 import type { ChatCause } from "./version-history";
 
 type ChatUserItem = Extract<ChatItem, { kind: "user" }>;
 
-/** What the chat needs to know about an open asset. */
+/** What a chat needs to know about an open asset. */
 export interface ChatAsset {
+  /** The asset's id while it is open. */
+  id: string;
   path: string;
   name: string;
-  location: ReviewLocation;
+  /** The folder an agent works in for the model: its repository's, or the model's own. */
+  cwd: string;
   /** The ids of the comments waiting to be sent, in their order. */
   queued: readonly string[];
   /** A comment's text, or null when the review has no such comment. */
   commentText(commentId: string): string | null;
-  /** The comments each round carried, by round number. */
-  rounds: ReadonlyMap<number, readonly string[]>;
   /** A few lines on the loaded model, or null before it loads. */
   summary: string | null;
   /** What the person looks at, or null before the window reported it. */
   view: string | null;
   /**
-   * The agent starts a turn for the person's message: the model's changes until it ends are the turn's, and the version
-   * on screen is the one a comparison starts from, until the next turn.
+   * The agent started a turn for the person's message at `startedAt`: the model's changes until it ends are the turn's,
+   * and the version on screen is the one a comparison starts from, until the next turn.
    */
-  startTurn(cause: ChatCause): void;
-  /** The agent's turn ended, or never started. */
-  endTurn(): void;
+  startTurn(cause: ChatCause, startedAt: number): void;
+  /** The agent's turn for the message ended, or never started. */
+  endTurn(message: string): void;
 }
 
 /** A round the chat sent: its prompt for the agent, and the screenshots as absolute paths. */
@@ -73,12 +67,19 @@ export interface SentRound {
 
 export interface ChatServiceOptions {
   platform: Platform;
+  /** The chats of Arcue's database, once it is open; null where the host keeps none, as in a browser. */
+  store(): ChatStore | null;
   /** The agents a chat can use; a new chat uses the first. */
   providers: readonly AgentProvider[];
-  asset(assetId: string): ChatAsset;
-  /** Saves the queued comments as a round, as copying a prompt does. */
+  /** An open asset and its permanent id. Throws "not-found" when no such asset is open. */
+  open(assetId: string): { key: string; asset: ChatAsset };
+  /** The open asset with the permanent id, or null while none is open. */
+  asset(key: string): ChatAsset | null;
+  /** Saves the asset's queued comments as a round, as copying a prompt does. */
   sendRound(assetId: string): Promise<SentRound>;
-  emit(assetId: string, version: number, changes: ChatChange[]): void;
+  changed(chatId: string, version: number, changes: ChatChange[]): void;
+  listed(chat: ChatSummary): void;
+  removed(chatId: string): void;
   onError(error: unknown): void;
   log(message: string): void;
   /** The model and effort turns ask for, so each turn runs as the person's choices say; the agent's own when left out. */
@@ -91,36 +92,40 @@ export interface ChatServiceOptions {
 
 /** How long streamed text gathers before windows get it, so a fast reply costs a window at most this many updates a second. */
 const APPEND_INTERVAL_MS = 100;
-/** How many turns a chat that `chat.json` keeps no conversation for reads back from the agent, as earlier builds wrote. */
-const HISTORY_TURNS = 20;
-const CHAT_FILE = "chat.json";
-/** The folder beside `chat.json` that keeps the conversation's finished turns. */
-const LOG_FOLDER = "chat";
-/**
- * A log file holds at most this many blocks, or about this many bytes, so that a page reads one small file. A full file
- * never changes again.
- */
-const FILE_BLOCKS = 16;
-const FILE_BYTES = 64_000;
-/** A chat opens with at least this many of its latest blocks when the log has them. */
-const FIRST_BLOCKS = 8;
+/** A chat opens with at least this many of its latest items, and an earlier page holds at least as many, when it has them. */
+const PAGE_ITEMS = 40;
+/** How many blocks a page reads at a time until it has enough items. */
+const BLOCK_BATCH = 16;
 /** How many earlier pages the conversation an agent starts from may read when the chat has fewer of them. */
 const HANDOFF_PAGES = 4;
-/** How soon `chat.json` follows a change of the conversation, and how often while a turn's reply streams. */
+/** How soon the database follows a change of the conversation, and how often while a turn's reply streams. */
 const SAVE_MS = 1_000;
 const STREAMING_SAVE_MS = 2_000;
 /** How long a write that failed waits before it tries again, times the failures so far, and how many tries it gets. */
 const SAVE_RETRY_MS = 2_000;
 const SAVE_TRIES = 5;
-/** How often the chat tries to read a file as it opens, as when another program holds it for a moment, and how far apart. */
-const READ_TRIES = 3;
-const READ_RETRY_MS = 250;
 /** How long the agent may take to name a chat. */
 const NAMING_MS = 60_000;
 /** How much of a cut-off reply the next message reminds the agent of. */
 const CUT_OFF_CHARS = 2_000;
 /** How much of the conversation a new conversation with an agent starts from, when the agent no longer has it. */
 const HANDOFF_CHARS = 12_000;
+/** How often a core looks for other cores' changes to chats, and how often it says it still drives the chats it drives. */
+const WATCH_MS = 1_000;
+const BEAT_MS = 5_000;
+/** A chat whose core last said it drives it longer ago than this has lost its core, as when that core crashed. */
+export const DRIVER_STALE_MS = 30_000;
+/** How many chats a core keeps in memory, besides those that are busy. */
+const KEPT_CHATS = 50;
+
+const UNREADABLE = "Arcue couldn't read this chat. Start a new chat to go on.";
+const NEWER = "This chat was saved by a newer version of Arcue. Update Arcue to go on with it.";
+const CHANGED_ELSEWHERE = "This chat changed in another Arcue. Open it again to go on.";
+const BUSY_ELSEWHERE = "This chat is working in another Arcue. You can write here once it's done.";
+const DELETED = "This chat was deleted.";
+const UNAVAILABLE = "Agents don't run here. Use the Arcue desktop app to chat.";
+/** The id of the notice that says why a chat takes no messages, which only shows and is never saved. */
+const FROZEN_NOTICE = "arcue:frozen";
 
 const agentInputSchema = z.object({
   text: z.string(),
@@ -129,69 +134,33 @@ const agentInputSchema = z.object({
   tag: z.string().nullable(),
 });
 
-const chatFileSchema = z.looseObject({
-  /** Changes with each write, so a core can tell that another wrote the chat since it read it. */
-  revision: z.string().catch(""),
-  /** Names the chat; absent in files earlier builds wrote, which take one when the chat is next written. */
-  id: chatIdSchema.optional().catch(undefined),
-  provider: z.string(),
-  threadId: z.string().nullable(),
-  queue: z
-    .array(
-      z.object({
-        id: z.string(),
-        text: z.string(),
-        input: agentInputSchema.nullable(),
-        itemId: z.string().optional(),
-        failed: z.string().optional(),
-      }),
-    )
-    .catch([])
-    .default([]),
-  /**
-   * The conversation after the log: the turn that runs, or ran when Arcue closed. Absent in files earlier builds wrote,
-   * whose conversation the chat reads back from the agent.
-   */
-  items: z.array(z.unknown()).optional().catch(undefined),
-  /**
-   * The log of the finished turns in `chat/`: how many blocks of it count, and the first block of each of its files, so
-   * that a file another log left there never counts.
-   */
-  log: z
-    .object({
-      id: z.string(),
-      blocks: z.number().int().nonnegative(),
-      files: z.array(z.number().int().nonnegative()),
-    })
-    .optional()
-    .catch(undefined),
-  /** Whether a turn was running when the file was written, so a restart cut it off. */
-  running: z.boolean().catch(false).default(false),
-  title: z.string().nullable().catch(null).default(null),
+/** The part of a chat after its last block, as the database keeps it in `chat.head`. */
+const headSchema = z.looseObject({
+  format: z.number().int().nonnegative(),
+  queue: z.array(
+    z.object({
+      text: z.string(),
+      input: agentInputSchema.nullable(),
+      itemId: z.string().optional(),
+      failed: z.string().optional(),
+      asset: z.string().nullable(),
+      comments: z.array(z.string()),
+      round: z.number().int().positive().optional(),
+    }),
+  ),
+  items: z.array(z.unknown()),
+  /** Whether a turn was running when the head was written, so a restart cut it off. */
+  running: z.boolean().optional(),
+  startedAt: z.number().optional(),
   /** What a reply cut off by a restart had said, until the next message reminds the agent of it. */
-  cutOff: z.string().nullable().catch(null).default(null),
+  cutOff: z.string().optional(),
+  /** The model of the latest message, by its permanent id. */
+  asset: z.string().optional(),
+  /** The folder the agent last worked in. */
+  cwd: z.string().optional(),
 });
 
-type SavedChat = z.output<typeof chatFileSchema>;
-
-/** What `chat.json` keeps, as a write gives it. */
-interface ChatFileContent {
-  id: string;
-  provider: string;
-  threadId: string | null;
-  queue: {
-    id: string;
-    text: string;
-    input: AgentInput | null;
-    itemId?: string;
-    failed?: string;
-  }[];
-  running?: true;
-  title?: string;
-  log?: { id: string; blocks: number; files: number[] };
-  cutOff?: string;
-  items: ChatItem[];
-}
+type Head = z.output<typeof headSchema>;
 
 interface Queued extends ChatQueued {
   /** A message that already took its round, as one the agent refused or never took. */
@@ -200,105 +169,127 @@ interface Queued extends ChatQueued {
   itemId?: string;
   /** Why it never got there. */
   failed?: string;
+  /** The model the message was sent on, by its permanent id, whose queued comments it takes when it goes. */
+  asset: string | null;
+  /** The comments the message carries once it took its round, and that round. */
+  comments: string[];
+  round?: number;
 }
 
-const logLineSchema = z.object({ items: z.array(z.unknown()) });
+/** A message given to the running turn, by its tag, which comes back to the queue if the agent never took it. */
+interface Steered {
+  itemId: string;
+  asset: string | null;
+  comments: string[];
+  round?: number;
+}
 
-const UNREADABLE = "Arcue couldn't read this chat. Open the model again to try again, or start a new chat.";
-const NEWER = "This chat was saved by a newer version of Arcue. Update Arcue to go on with it.";
-const CHANGED_ELSEWHERE = "This chat changed in another Arcue. Close the model and open it again to go on.";
-
-/**
- * The finished part of a conversation, which `chat/` keeps as blocks of items, one line each, in files of whole blocks.
- * A block holds a finished turn and what came before it since the last one. Blocks never change, and a file that is
- * full is never written again, so the chat reads only the pages someone scrolls to.
- */
-interface ChatLog {
-  /** Names the conversation, so a page asked for after the chat was cleared reads nothing. */
-  readonly id: string;
-  blocks: number;
-  /** The first block of each file, in order. */
-  files: number[];
-  /** The lines of the newest file, which the next block joins until it is full. */
-  newest: string[];
-  /** The files to write, by their first block. */
-  unwritten: Map<number, string>;
+/** What the agent is told about a model. */
+interface ModelContext {
+  name: string;
+  path: string | null;
+  summary: string | null;
+  cwd: string;
 }
 
 interface Chat {
-  readonly assetId: string;
-  /** Names the chat, and changes when it starts over, as a new chat. */
-  id: string;
+  readonly id: string;
   provider: AgentProvider;
   readonly serial: Serial;
+  /** The tasks queued on `serial` that have not ended. */
+  tasks: number;
   state: ChatState;
   queue: Queued[];
   thread: AgentThread | null;
   threadId: string | null;
   stopThread: (() => void) | null;
-  loaded: Promise<void>;
   buffered: ChatChange[];
   cancelFlush: (() => void) | null;
+  /** The chat let go of its memory: it was deleted or put away, or the core stopped. Nothing of it changes any more. */
   closed: boolean;
   /** True while a message is on its way to the agent, before its turn starts. */
   delivering: boolean;
   /** The person stopped while a message was on its way: it waits in the queue instead. */
   stopWanted: boolean;
-  /** The last write of `chat.json`, which the next waits for. */
-  saving: Promise<void>;
-  /** Whether a write waits to start, which then writes the chat as it is by then. */
-  saveQueued: boolean;
-  /** The write of `chat.json` that waits for the conversation to settle, or to try again after one failed. */
+  /** Whether the database has the chat; a chat has no row before its first message. */
+  stored: boolean;
+  /** The revision of the chat's row this core last read or wrote. */
+  revision: number;
+  deleted: boolean;
+  /** Whether the conversation changed since the last write. */
+  dirty: boolean;
+  /** Whether how the list shows the chat changed since the last write. */
+  listChanged: boolean;
+  /** The write that waits for the conversation to settle, or to try again after one failed. */
   cancelSave: (() => void) | null;
-  /** The writes that failed in a row. */
   saveFailures: number;
-  /** Where the chat's files are, as last written or read, for the writes after its model closed. */
-  location: ReviewLocation;
-  /**
-   * The revision of `chat.json` the chat last read or wrote, "" for a file without one, null when there was none.
-   * Another on disk means another core wrote the chat.
-   */
-  revision: string | null;
-  /** The next write replaces whatever the files hold, as clearing the chat does. */
-  replace: boolean;
-  /** Why the chat may not write its files, as its notice says, or null. It still shows. */
-  unreadable: string | null;
+  /** Why the chat takes no messages and writes nothing, as its notice says, or null. */
+  frozen: string | null;
+  /** Another core drives the chat's agent: this one shows it as that core last wrote it, and takes no messages. */
+  following: boolean;
+  /** Another core wrote the chat while this one had changes of its own: it shows them, writes no more, and opens again. */
+  conflicted: boolean;
   /** The message that shows as sent while it is on its way to the agent, before its turn starts. */
   inFlight: (Queued & { itemId: string }) | null;
-  /** The items showing the messages the agent took into its running turn, by their tag. */
-  steering: Map<string, string>;
+  /** The messages the agent took into its running turn, by their tag. */
+  steering: Map<string, Steered>;
   /** The conversation was opened again, so the agent still has the instructions it started with: send the current ones. */
   briefing: boolean;
   /** What a reply cut off by a restart had said, for the agent with the next message. */
   cutOff: string | null;
   /** The conversation so far, for an agent that starts a new one without it, with the next message. */
   handoff: string | null;
-  /** Counts the conversations the chat started, so a name the agent gives late lands only on its own. */
-  conversation: number;
-  /** The conversation the agent is naming, or null. */
-  naming: number | null;
+  naming: boolean;
   stopNaming: (() => void) | null;
-  log: ChatLog | null;
-  /** The items the log has, of those the chat holds. */
+  /** The seq the next block takes. */
+  nextSeq: number;
+  /** Finished turns that the next write adds as blocks. */
+  blocks: { seq: number; at: number; items: ChatItem[] }[];
+  /** The items the blocks have, of those the chat holds. */
   logged: Set<string>;
+  /** The models messages were sent on since the last write, by permanent id, and when. */
+  models: Map<string, number>;
+  /** When the chat last changed as the list orders it. */
+  updatedAt: number;
+  /** When the chat came to need the person, and when the person saw it, since the last write. */
+  needed: number | null;
+  read: number | null;
+  /** The start of the first message, for a chat the database doesn't have yet. */
+  preview: string;
+  /** The model of the latest message, by its permanent id, and its file name once known, for the log. */
+  lastAsset: string | null;
+  name: string | null;
+  /** The folder the agent last worked in. */
+  cwd: string | null;
+  /** The messages the running turn works for on each model, by the model's permanent id, for its change history. */
+  turnModels: Map<string, ChatCause>;
+  /** When a window or a message last used the chat, which keeps it in memory. */
+  usedAt: number;
 }
 
 /**
- * The chats between the person and an agent, one per open asset. The agent's conversation lives with the agent; the
- * chat keeps what the windows show. In the review folder, `chat.json` keeps the waiting messages and the turn that runs,
- * and `chat/` the finished turns, of which a chat that opens again reads only the latest. Messages carry the queued
- * comments as a round, like copying a prompt.
+ * The chats between the person and an agent. A chat belongs to the install's project, works on the model of each
+ * message, and keeps going whichever model shows. The agent's conversation lives with the agent; the chat keeps what
+ * windows show, in Arcue's database: each finished turn as a block written once, and in the chat's head the waiting
+ * messages and the turn that runs. A chat opens with its latest blocks and reads earlier ones as windows scroll.
+ * Messages carry the queued comments of their model as a round, like copying a prompt.
  */
 export class ChatService {
   readonly #options: ChatServiceOptions;
   readonly #chats = new Map<string, Chat>();
-  readonly #saves = new Set<Promise<void>>();
-  /** The writes of chats whose model closed, which a chat that opens waits for before it reads. */
-  readonly #closedSaves = new Set<Promise<void>>();
   readonly #clock: Clock;
   readonly #tools: ToolServer | null;
   readonly #trace: ChatTrace;
-  readonly #chatIds = new Ulids("chat_");
+  /** Numbers the batches of changes of every chat, so a chat that opens again goes on from where windows are. */
+  #version = 0;
+  /** The chats whose write waits for the end of the moment, so the changes of one moment are one write. */
+  readonly #writing = new Set<Chat>();
+  #flushing: Promise<void> | null = null;
+  #cancelWatch: (() => void) | null = null;
+  #dataVersion = -1;
+  #seenChange = 0;
+  #lastBeat = Number.NEGATIVE_INFINITY;
+  #disposed = false;
 
   constructor(options: ChatServiceOptions) {
     this.#options = options;
@@ -307,25 +298,35 @@ export class ChatService {
     this.#trace = new ChatTrace(this.#clock, options.log);
   }
 
-  /** The chat as the windows will have it once they applied every change sent so far, text still gathering included. */
-  get(assetId: string): ChatState {
-    const chat = this.#chat(assetId);
+  /** The chat as windows will have it once they applied every change sent so far; an empty new chat for an unknown id. */
+  get(chatId: string): ChatState {
+    const chat = this.#current(chatId, false, true);
+    if (chat === null) return this.#empty();
     this.#flush(chat);
     return chat.state;
+  }
+
+  /** The chats, the one that changed last first, a page at a time. Empty where chats don't work. */
+  list(options: { before?: string; search?: string }): { chats: ChatSummary[]; next: string | null } {
+    const store = this.#usable();
+    if (store === null) return { chats: [], next: null };
+    this.#settleStale(store);
+    return store.list(options, this.#clock.now() - DRIVER_STALE_MS);
   }
 
   /**
    * A message that starts a turn shows at once, and the answer comes then, before it reaches the agent: if it never
    * does, it stays in the conversation with why, and waits for the person to try again. One that steers a turn shows
-   * once the agent took it.
+   * once the agent took it. A chat id that no chat has starts a new chat.
    */
   send(
+    chatId: string,
     assetId: string,
     text: string,
     when: "now" | "queue",
     itemId?: string,
   ): Promise<{ delivered: "turn" | "steer" | "queue" }> {
-    const chat = this.#chat(assetId);
+    const chat = this.#current(chatId, true);
     return new Promise((resolve, reject) => {
       let answered = false;
       const answer = (delivered: "turn" | "steer" | "queue") => {
@@ -333,44 +334,44 @@ export class ChatService {
         answered = true;
         resolve({ delivered });
       };
-      chat.serial
-        .run(async () => {
-          await chat.loaded;
-          const known = itemId === undefined ? undefined : chat.state.items.find((item) => item.id === itemId);
-          if (known?.kind === "user") {
-            answer(known.failed !== undefined ? "queue" : known.delivery);
-            return;
-          }
-          const asset = this.#options.asset(assetId);
-          if (text.trim() === "" && asset.queued.length === 0) {
-            throw new ArcueError("invalid-input", "Write a message or add comments to send.");
-          }
-          this.#check(chat);
-          if (chat.state.paused) this.#setState(chat, { paused: false });
-          const running = chat.thread?.running ?? false;
-          if (running && when === "queue") {
-            this.#enqueue(chat, { id: this.#id("queued"), text, input: null });
-            answer("queue");
-            return;
-          }
-          const id =
-            itemId !== undefined && !chat.state.items.some((item) => item.id === itemId)
-              ? itemId
-              : `arcue:user:${randomId()}`;
-          const message: Queued = { id: this.#id("queued"), text, input: null, itemId: id };
-          answer(await this.#deliver(chat, message, running ? "steer" : "turn", answer));
-        })
-        .then(undefined, (error: unknown) => {
-          if (!answered) {
-            answered = true;
-            reject(error);
-          } else this.#options.onError(error);
-        });
+      this.#run(chat, async () => {
+        const known = itemId === undefined ? undefined : chat.state.items.find((item) => item.id === itemId);
+        if (known?.kind === "user") {
+          answer(known.failed !== undefined ? "queue" : known.delivery);
+          return;
+        }
+        const { key, asset } = this.#options.open(assetId);
+        if (text.trim() === "" && asset.queued.length === 0) {
+          throw new ArcueError("invalid-input", "Write a message or add comments to send.");
+        }
+        this.#check(chat);
+        this.#sentOn(chat, key, asset, text);
+        if (chat.state.paused) this.#setState(chat, { paused: false });
+        const running = chat.thread?.running ?? false;
+        if (running && when === "queue") {
+          this.#enqueue(chat, { id: this.#id("queued"), text, input: null, asset: key, comments: [] });
+          answer("queue");
+          return;
+        }
+        const id =
+          itemId !== undefined && !chat.state.items.some((item) => item.id === itemId)
+            ? itemId
+            : `arcue:user:${randomId()}`;
+        const message: Queued = { id: this.#id("queued"), text, input: null, itemId: id, asset: key, comments: [] };
+        answer(await this.#deliver(chat, message, running ? "steer" : "turn", answer));
+      }).then(undefined, (error: unknown) => {
+        if (!answered) {
+          answered = true;
+          reject(error);
+        } else this.#options.onError(error);
+      });
     });
   }
 
-  stop(assetId: string): Promise<void> {
-    const chat = this.#chat(assetId);
+  stop(chatId: string): Promise<void> {
+    const chat = this.#current(chatId, false);
+    if (chat === null) return Promise.resolve();
+    if (chat.following) return Promise.reject(new ArcueError("conflict", BUSY_ELSEWHERE));
     if (chat.queue.length > 0) this.#setState(chat, { paused: true });
     if (chat.delivering) chat.stopWanted = true;
     return chat.thread?.interrupt() ?? Promise.resolve();
@@ -380,27 +381,23 @@ export class ChatService {
    * The part of the conversation before a cursor that the chat or an earlier page gave, oldest first, and the cursor of
    * the part before it.
    */
-  async earlier(assetId: string, before: string): Promise<{ items: ChatItem[]; earlier: string | null }> {
-    const chat = this.#chat(assetId);
-    await chat.loaded;
-    return this.#earlier(chat, before);
-  }
-
-  async #earlier(chat: Chat, before: string): Promise<{ items: ChatItem[]; earlier: string | null }> {
-    const log = chat.log;
-    const at = log === null ? null : blockOf(before, log.id);
-    if (log === null || at === null || !log.files.includes(at)) return { items: [], earlier: null };
-    const index = log.files.findLastIndex((start) => start < at);
-    const start = log.files[index];
-    if (start === undefined) return { items: [], earlier: null };
-    const { items } = await this.#readLog(chat, log, start, Math.min(at, log.files[index + 1] ?? log.blocks));
-    return { items, earlier: index > 0 ? cursorOf(log.id, start) : null };
+  earlier(chatId: string, before: string): { items: ChatItem[]; earlier: string | null } {
+    this.#available();
+    const seq = blockOf(before);
+    if (seq === null) return { items: [], earlier: null };
+    const { items, earlier } = this.#page(chatId, seq);
+    return { items, earlier };
   }
 
   /** Starts the queue again. With an item id, the message that failed to send goes first. */
-  resume(assetId: string, itemId?: string): Promise<void> {
-    const chat = this.#chat(assetId);
-    if (chat.unreadable !== null) return Promise.reject(new ArcueError("conflict", chat.unreadable));
+  resume(chatId: string, itemId?: string): Promise<void> {
+    const chat = this.#current(chatId, false);
+    if (chat === null) return Promise.resolve();
+    try {
+      this.#writable(chat);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     if (itemId !== undefined) {
       const index = chat.queue.findIndex((entry) => entry.itemId === itemId && entry.failed !== undefined);
       const [entry] = index >= 0 ? chat.queue.splice(index, 1) : [];
@@ -410,15 +407,17 @@ export class ChatService {
       }
     }
     this.#setState(chat, { paused: false });
-    return chat.serial.run(() => this.#next(chat));
+    return this.#run(chat, () => this.#next(chat));
   }
 
   /** Takes a waiting message out of the queue, by its id there or by the item that shows one that never got sent. */
-  unqueue(assetId: string, id: string): ChatQueued | null {
-    const chat = this.#chat(assetId);
+  unqueue(chatId: string, id: string): ChatQueued | null {
+    const chat = this.#current(chatId, false);
+    if (chat === null) return null;
+    this.#writable(chat);
     const index = chat.queue.findIndex((entry) => entry.id === id || entry.itemId === id);
     const entry = chat.queue[index];
-    if (entry?.input && commentsOf(entry.input, this.#options.asset(assetId).rounds).length > 0) {
+    if (entry?.input && entry.comments.length > 0) {
       throw new ArcueError("invalid-input", "This message carries comments already saved as sent. Send it instead.");
     }
     const [removed] = index >= 0 ? chat.queue.splice(index, 1) : [];
@@ -430,11 +429,12 @@ export class ChatService {
     return { id: removed.id, text: removed.text };
   }
 
-  answer(assetId: string, itemId: string, answer: ChatAnswer): void {
-    const chat = this.#chat(assetId);
+  answer(chatId: string, itemId: string, answer: ChatAnswer): void {
+    const chat = this.#current(chatId, false);
+    if (chat?.following) throw new ArcueError("conflict", BUSY_ELSEWHERE);
     let answered: boolean;
     try {
-      answered = chat.thread?.answer(itemId, answer) ?? false;
+      answered = chat?.thread?.answer(itemId, answer) ?? false;
     } catch (error) {
       if (error instanceof AgentProblemError) throw new ArcueError("invalid-input", error.problem.message);
       throw error;
@@ -442,91 +442,218 @@ export class ChatService {
     if (!answered) throw new ArcueError("conflict", "That request was already answered or has ended.");
   }
 
-  /**
-   * Starts a new conversation. The chat empties at once, so a change that comes while its files go saves nothing of the
-   * old one, and the next write removes them, whatever they hold.
-   */
-  clear(assetId: string): Promise<void> {
-    const chat = this.#chat(assetId);
-    return chat.serial.run(async () => {
-      await chat.loaded;
-      if (chat.thread?.running) throw new ArcueError("conflict", "Stop the agent before clearing the chat.");
-      this.#closeThread(chat);
+  /** Names the chat as the person asks. The agent's naming never replaces it. */
+  rename(chatId: string, title: string): void {
+    const store = this.#writableStore();
+    if (!store.rename(chatId, title)) throw new ArcueError("not-found", "This chat has no messages yet.");
+    const chat = this.#chats.get(chatId);
+    if (chat) {
       chat.stopNaming?.();
-      chat.threadId = null;
-      chat.queue = [];
-      chat.inFlight = null;
-      chat.steering.clear();
-      chat.handoff = null;
-      chat.cutOff = null;
-      chat.briefing = false;
-      chat.conversation++;
-      chat.id = this.#chatIds.next(this.#clock.now());
-      chat.log = null;
-      chat.logged = new Set();
-      chat.unreadable = null;
-      chat.replace = true;
-      chat.state = {
-        ...chat.state,
-        items: [],
-        queue: [],
-        paused: false,
-        status: "idle",
-        startedAt: null,
-        retrying: null,
-        title: null,
-        earlier: null,
-        frozen: null,
-      };
-      this.#push(chat, { type: "reset", state: chat.state });
-      this.#save(chat);
-      await chat.saving;
-    });
+      chat.state = { ...chat.state, title };
+      this.#push(chat, { type: "title", title });
+    }
+    this.#announce(store, chatId);
   }
 
-  /** Ends the chat of an asset that closes; a running turn is stopped. */
-  close(assetId: string): void {
-    const chat = this.#chats.get(assetId);
-    if (!chat) return;
-    this.#chats.delete(assetId);
-    chat.closed = true;
-    chat.stopNaming?.();
-    this.#trace.close(assetId);
-    chat.cancelFlush?.();
-    this.#closeThread(chat);
-    if (chat.cancelSave !== null || chat.inFlight !== null) this.#save(chat);
-    this.#closing(chat.saving);
+  /** Takes the chat out of the list: a running turn stops and the agent's conversation closes. Restore brings it back. */
+  delete(chatId: string): void {
+    const store = this.#writableStore();
+    const removed = store.remove(chatId, this.#clock.now());
+    const chat = this.#chats.get(chatId);
+    if (chat) {
+      chat.deleted = true;
+      this.#release(chat, true);
+    }
+    if (removed) this.#options.removed(chatId);
   }
 
-  #closing(saving: Promise<void>): void {
-    this.#closedSaves.add(saving);
-    void saving.finally(() => this.#closedSaves.delete(saving));
+  restore(chatId: string): void {
+    const store = this.#writableStore();
+    if (!store.restore(chatId)) return;
+    const chat = this.#chats.get(chatId);
+    if (chat) chat.deleted = false;
+    this.#announce(store, chatId);
   }
 
+  /** A window shows the chat to the person, so the list no longer marks it unread. */
+  seen(chatId: string): void {
+    const store = this.#available();
+    if (store.readOnly !== null) return;
+    if (store.seen(chatId, this.#clock.now())) this.#announce(store, chatId);
+  }
+
+  /**
+   * A model opened: a turn that works on it, which went on while the model was closed, keeps its changes, as when the
+   * person opens the model again while the agent still works on it.
+   */
+  assetOpened(assetId: string): void {
+    const working = [...this.#chats.values()].filter((chat) => chat.turnModels.size > 0 && !chat.closed);
+    if (working.length === 0) return;
+    let opened: { key: string; asset: ChatAsset };
+    try {
+      opened = this.#options.open(assetId);
+    } catch {
+      return;
+    }
+    for (const chat of working) {
+      const cause = chat.turnModels.get(opened.key);
+      if (cause) opened.asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now());
+    }
+  }
+
+  /** Resolves once every write scheduled so far is done. */
+  async idle(): Promise<void> {
+    while (this.#flushing !== null) await this.#flushing;
+  }
+
+  /** Lets go of every chat: running turns stop, and what each showed is written, as a turn a restart cut off. */
   dispose(): void {
-    for (const assetId of [...this.#chats.keys()]) this.close(assetId);
+    if (this.#disposed) return;
+    for (const chat of [...this.#chats.values()]) this.#release(chat, true);
+    this.#disposed = true;
+    this.#cancelWatch?.();
+    this.#cancelWatch = null;
   }
 
-  #chat(assetId: string): Chat {
-    const existing = this.#chats.get(assetId);
-    if (existing) return existing;
-    const { location } = this.#options.asset(assetId);
-    const provider = this.#options.providers[0];
-    if (!provider) throw new ArcueError("unavailable", "Agents don't run here. Use the Arcue desktop app to chat.");
-    const chat: Chat = {
-      assetId,
-      id: this.#chatIds.next(this.#clock.now()),
+  get #store(): ChatStore | null {
+    return this.#options.store();
+  }
+
+  /** The database's chats, once chats work here; null where they don't. */
+  #usable(): ChatStore | null {
+    if (this.#store === null || this.#options.providers.length === 0 || this.#disposed) return null;
+    this.#watch();
+    return this.#store;
+  }
+
+  #available(): ChatStore {
+    const store = this.#usable();
+    if (store === null) throw new ArcueError("unavailable", UNAVAILABLE);
+    return store;
+  }
+
+  #writableStore(): ChatStore {
+    const store = this.#available();
+    if (store.readOnly !== null) throw new ArcueError("conflict", store.readOnly);
+    return store;
+  }
+
+  /** Refuses a change of the chat's conversation, with why, while this core may not make one. */
+  #writable(chat: Chat): void {
+    if (chat.deleted) throw new ArcueError("conflict", DELETED);
+    if (chat.frozen !== null) throw new ArcueError("conflict", chat.frozen);
+  }
+
+  /**
+   * The chat in memory, or read from the database; null for an id no chat has, unless `create`. A chat that another core
+   * wrote since this one read it opens again, while nothing of this core's waits; with `reopen`, also one that stopped
+   * writing for that.
+   */
+  #current(chatId: string, create: true, reopen?: boolean): Chat;
+  #current(chatId: string, create: boolean, reopen?: boolean): Chat | null;
+  #current(chatId: string, create: boolean, reopen = false): Chat | null {
+    const store = this.#available();
+    const held = this.#chats.get(chatId);
+    const now = this.#clock.now();
+    if (held) {
+      held.usedAt = now;
+      if (!held.stored) return held;
+      const check = store.checks([chatId]).get(chatId);
+      const synced = check ? this.#sync(held, check, reopen) : held;
+      if (synced !== null) return synced;
+    }
+    const record = store.record(chatId);
+    if (record === null && !create) return null;
+    this.#evict();
+    const chat = this.#load(chatId, record);
+    this.#chats.set(chatId, chat);
+    return chat;
+  }
+
+  /**
+   * Brings a chat this core holds up to what other cores wrote: it opens again when nothing of this core's waits, and
+   * stops writing when something does. A running turn stops when another core deleted the chat. Gives the chat as this
+   * core holds it then, or null once it let go of it.
+   */
+  #sync(chat: Chat, check: ChatCheck, reopen: boolean): Chat | null {
+    if (check.deleted && !chat.deleted) {
+      chat.deleted = true;
+      this.#release(chat, true);
+      return null;
+    }
+    if (!check.deleted) chat.deleted = false;
+    if (check.title !== null && check.title !== chat.state.title) {
+      chat.stopNaming?.();
+      chat.state = { ...chat.state, title: check.title };
+      this.#push(chat, { type: "title", title: check.title });
+    }
+    if (!this.#outdated(chat, check, reopen)) return chat;
+    if (this.#settled(chat)) return this.#reload(chat);
+    if (check.revision !== chat.revision) this.#conflict(chat);
+    return chat;
+  }
+
+  /** Whether another core changed the chat since this one read it, as far as this one shows it. */
+  #outdated(chat: Chat, check: ChatCheck, reopen: boolean): boolean {
+    if (chat.conflicted) return reopen;
+    if (check.revision !== chat.revision) return true;
+    if (!chat.following) return false;
+    return check.status === "idle" || check.driver === null || (check.drivenAt ?? 0) < this.#staleBefore();
+  }
+
+  /** Whether nothing of the chat waits or runs in this core, so it can open again or leave memory without a loss. */
+  #settled(chat: Chat): boolean {
+    return (
+      chat.tasks === 0 &&
+      !chat.delivering &&
+      chat.inFlight === null &&
+      !(chat.thread?.running ?? false) &&
+      (chat.following || chat.state.status === "idle") &&
+      !chat.dirty &&
+      chat.blocks.length === 0 &&
+      chat.cancelSave === null &&
+      !this.#writing.has(chat)
+    );
+  }
+
+  /** Reads the chat again from the database, in place of what this core held, and gives windows the new state. */
+  #reload(chat: Chat): Chat {
+    const record = this.#store?.record(chat.id) ?? null;
+    this.#release(chat, false);
+    const fresh = this.#load(chat.id, record);
+    this.#chats.set(chat.id, fresh);
+    this.#push(fresh, { type: "reset", state: fresh.state });
+    return fresh;
+  }
+
+  /** Makes room for one more chat: puts away those that went longest unused, of those with nothing waiting. */
+  #evict(): void {
+    if (this.#chats.size < KEPT_CHATS) return;
+    const idle = [...this.#chats.values()]
+      .filter((chat) => this.#settled(chat) && !chat.naming)
+      .sort((a, b) => a.usedAt - b.usedAt);
+    for (const chat of idle) {
+      if (this.#chats.size < KEPT_CHATS) return;
+      this.#release(chat, false);
+    }
+  }
+
+  #newChat(chatId: string, provider: AgentProvider): Chat {
+    const now = this.#clock.now();
+    return {
+      id: chatId,
       provider,
       serial: new Serial(),
+      tasks: 0,
       state: {
-        version: 0,
+        version: this.#version,
         provider: provider.id,
         status: "idle",
         startedAt: null,
         items: [],
         queue: [],
         paused: false,
-        loading: true,
+        loading: false,
         retrying: null,
         title: null,
         earlier: null,
@@ -536,146 +663,222 @@ export class ChatService {
       thread: null,
       threadId: null,
       stopThread: null,
-      loaded: Promise.resolve(),
       buffered: [],
       cancelFlush: null,
       closed: false,
       delivering: false,
       stopWanted: false,
-      saving: Promise.resolve(),
-      saveQueued: false,
+      stored: false,
+      revision: 0,
+      deleted: false,
+      dirty: false,
+      listChanged: false,
       cancelSave: null,
       saveFailures: 0,
-      location,
-      revision: null,
-      replace: false,
-      unreadable: null,
+      frozen: null,
+      following: false,
+      conflicted: false,
       inFlight: null,
       steering: new Map(),
       briefing: false,
       cutOff: null,
       handoff: null,
-      conversation: 0,
-      naming: null,
+      naming: false,
       stopNaming: null,
-      log: null,
+      nextSeq: 0,
+      blocks: [],
       logged: new Set(),
+      models: new Map(),
+      updatedAt: now,
+      needed: null,
+      read: null,
+      preview: "",
+      lastAsset: null,
+      name: null,
+      cwd: null,
+      turnModels: new Map(),
+      usedAt: now,
     };
-    this.#chats.set(assetId, chat);
-    chat.loaded = chat.serial.run(() => this.#load(chat)).catch((error: unknown) => this.#options.onError(error));
-    return chat;
+  }
+
+  #empty(): ChatState {
+    const provider = this.#options.providers[0];
+    if (!provider) throw new ArcueError("unavailable", UNAVAILABLE);
+    const readOnly = this.#store?.readOnly ?? null;
+    return {
+      version: this.#version,
+      provider: provider.id,
+      status: "idle",
+      startedAt: null,
+      items: readOnly === null ? [] : [frozenNotice(readOnly, "warning")],
+      queue: [],
+      paused: false,
+      loading: false,
+      retrying: null,
+      title: null,
+      earlier: null,
+      frozen: readOnly,
+    };
   }
 
   /**
-   * Reads back what `chat.json` keeps, which shows at once without the agent: the latest blocks of the log, the turn
-   * after them, and the waiting messages, held until the person sends them. A turn a restart cut off ends there and joins
-   * the log. Only a file an earlier build wrote, which keeps no conversation, starts the agent to read it back.
+   * Reads a chat from its row and latest blocks, which shows at once without the agent, with the waiting messages held
+   * until the person sends them. A turn whose core is gone ends there, cut off, and becomes a block. One that another
+   * core drives shows as that core last wrote it, without taking messages.
    */
-  async #load(chat: Chat): Promise<void> {
-    try {
-      await Promise.all([...this.#closedSaves]);
-      const saved = await this.#readFile(chat);
-      if (saved === null) return;
-      if (typeof saved === "string") {
-        this.#makeUnreadable(chat, saved);
-        return;
-      }
-      const provider = this.#options.providers.find((candidate) => candidate.id === saved.provider);
-      if (!provider) {
-        this.#makeUnreadable(chat, NEWER);
-        return;
-      }
-      let latest: { items: ChatItem[]; earlier: string | null } = { items: [], earlier: null };
-      if (saved.items !== undefined && saved.log) {
-        try {
-          latest = await this.#readLatest(chat, saved.log);
-        } catch (error) {
-          this.#options.log(`Arcue couldn't read the chat of ${this.#name(chat)}: ${String(error)}`);
-          chat.log = null;
-          chat.logged = new Set();
-          this.#makeUnreadable(chat, UNREADABLE);
-          return;
-        }
-      }
-      chat.provider = provider;
-      if (saved.id !== undefined) chat.id = saved.id;
-      chat.revision = saved.revision;
-      chat.cutOff = saved.cutOff;
-      chat.state = { ...chat.state, provider: provider.id, title: saved.title };
-      chat.threadId = saved.threadId;
-      if (saved.queue.length > 0) {
-        chat.queue = saved.queue.map((entry) => ({ ...entry, id: this.#id("queued") }));
-        this.#setState(chat, { paused: true });
-      }
-      if (saved.items !== undefined) {
-        const items = this.#settled(chat, this.#items(saved.items, CHAT_FILE), saved.running);
-        chat.state = {
-          ...chat.state,
-          items: [...latest.items, ...items, ...chat.state.items],
-          earlier: latest.earlier,
-        };
-        if (saved.running) {
-          this.#logFinished(chat);
-          this.#save(chat);
-        }
-        return;
-      }
-      if (saved.threadId === null) return;
-      let thread: AgentThread;
-      try {
-        thread = await this.#open(chat);
-      } catch (error) {
-        if (error instanceof AgentProblemError || error instanceof ArcueError) return;
-        throw error;
-      }
-      if (thread.id !== saved.threadId) return;
-      const history = await thread.history(HISTORY_TURNS).catch((error: unknown) => {
-        if (error instanceof AgentProblemError) {
-          this.#add(chat, this.#notice("warning", "Arcue couldn't read the earlier conversation back.", error.problem));
-          return [];
-        }
-        throw error;
-      });
-      if (chat.closed) return;
-      const rounds = this.#options.asset(chat.assetId).rounds;
-      const items = history.map(({ item, tag }): ChatItem => {
-        if (item.kind !== "user") return item;
-        return { ...item, ...carriedBy(tag, rounds) };
-      });
-      const live = chat.state.items.filter((item) => !items.some((entry) => entry.id === item.id));
-      chat.state = { ...chat.state, items: [...items, ...live] };
+  #load(chatId: string, record: ChatRecord | null): Chat {
+    const store = this.#available();
+    const known = record === null ? undefined : this.#options.providers.find((each) => each.id === record.provider);
+    const provider = known ?? this.#options.providers[0];
+    if (!provider) throw new ArcueError("unavailable", UNAVAILABLE);
+    const chat = this.#newChat(chatId, provider);
+    if (record === null) {
+      if (store.readOnly !== null) this.#freeze(chat, store.readOnly);
+      return chat;
+    }
+    chat.stored = true;
+    chat.revision = record.revision;
+    chat.deleted = record.deletedAt !== null;
+    chat.threadId = record.thread;
+    chat.updatedAt = record.updatedAt;
+    chat.preview = record.preview;
+    const latest = this.#page(chatId, null);
+    chat.nextSeq = latest.next;
+    for (const item of latest.items) chat.logged.add(item.id);
+    chat.state = { ...chat.state, title: record.title, items: latest.items, earlier: latest.earlier };
+    const head = known ? this.#head(record) : NEWER;
+    if (typeof head === "string") {
+      this.#freeze(chat, head);
+      return chat;
+    }
+    chat.cutOff = head.cutOff ?? null;
+    chat.cwd = head.cwd ?? null;
+    chat.lastAsset = head.asset ?? null;
+    chat.queue = head.queue.map((entry) => ({ ...entry, id: this.#id("queued") }));
+    const driver = record.driver;
+    const following =
+      record.status !== "idle" &&
+      driver !== null &&
+      driver !== store.core &&
+      (record.drivenAt ?? 0) >= this.#staleBefore();
+    const items = parseItems(head.items, chatId, this.#options.log);
+    if (following) {
+      chat.following = true;
+      chat.state = {
+        ...chat.state,
+        items: [...chat.state.items, ...items],
+        status: record.status,
+        startedAt: head.startedAt ?? null,
+        queue: this.#shownQueue(chat),
+      };
+      this.#freeze(chat, BUSY_ELSEWHERE, "info");
+      return chat;
+    }
+    const cutOff = head.running === true || record.status !== "idle";
+    chat.state = {
+      ...chat.state,
+      items: [...chat.state.items, ...this.#settledItems(chat, items, cutOff)],
+      queue: this.#shownQueue(chat),
+      paused: chat.queue.length > 0,
+    };
+    chat.state = { ...chat.state, items: [...chat.state.items, ...this.#unsent(chat)] };
+    if (store.readOnly !== null) {
+      this.#freeze(chat, store.readOnly);
+      return chat;
+    }
+    if (cutOff) {
       this.#logFinished(chat);
+      if (record.status !== "idle") {
+        chat.needed = this.#clock.now();
+        chat.listChanged = true;
+      }
+      chat.dirty = true;
       this.#save(chat);
-    } finally {
-      if (!chat.closed) {
-        chat.state = { ...chat.state, items: [...chat.state.items, ...this.#unsent(chat)], loading: false };
-        this.#push(chat, { type: "reset", state: chat.state });
+    }
+    return chat;
+  }
+
+  /** The chat's head, or why this build can't read it, in which case the chat keeps it as it is. */
+  #head(record: ChatRecord): Head | string {
+    let json: unknown;
+    try {
+      json = JSON.parse(record.head);
+    } catch (error) {
+      this.#options.log(`Arcue couldn't read the chat ${record.id}: ${String(error)}`);
+      return UNREADABLE;
+    }
+    const format = typeof json === "object" && json !== null && "format" in json ? json.format : 0;
+    if (typeof format === "number" && format > CHAT_FORMAT) return NEWER;
+    const parsed = headSchema.safeParse(json);
+    if (parsed.success) return parsed.data;
+    this.#options.log(`Arcue couldn't read the chat ${record.id}: ${parsed.error.message}`);
+    return UNREADABLE;
+  }
+
+  /**
+   * A page of the chat's blocks: before the block `before`, or the latest without it, with at least `PAGE_ITEMS` items
+   * when the chat has them, oldest first. Gives the cursor of the part before it, and the seq after the latest block.
+   */
+  #page(chatId: string, before: number | null): { items: ChatItem[]; earlier: string | null; next: number } {
+    const store = this.#available();
+    const pages: ChatItem[][] = [];
+    let count = 0;
+    let cursor = before;
+    let next: number | null = null;
+    let more = true;
+    while (more && count < PAGE_ITEMS) {
+      const rows = store.blocks(chatId, cursor, BLOCK_BATCH + 1);
+      const batch = rows.slice(0, BLOCK_BATCH);
+      more = rows.length > BLOCK_BATCH;
+      if (batch.length === 0) break;
+      for (const [index, row] of batch.entries()) {
+        next ??= row.seq + 1;
+        const items = blockItems(row.items, chatId, this.#options.log);
+        pages.unshift(items);
+        count += items.length;
+        cursor = row.seq;
+        if (count >= PAGE_ITEMS) {
+          more ||= index < batch.length - 1;
+          break;
+        }
       }
     }
+    return {
+      items: pages.flat(),
+      earlier: more && cursor !== null ? cursorOf(cursor) : null,
+      next: next ?? 0,
+    };
   }
 
   /** The messages that never reached the agent, as the conversation shows them, unless it already does. */
   #unsent(chat: Chat): ChatItem[] {
-    let rounds: ReadonlyMap<number, readonly string[]> = new Map();
-    try {
-      rounds = this.#options.asset(chat.assetId).rounds;
-    } catch {}
     return chat.queue.flatMap((entry): ChatItem[] => {
       const id = entry.itemId;
       if (id === undefined || chat.state.items.some((item) => item.id === id)) return [];
-      const carried = entry.input ? carriedBy(entry.input.tag, rounds) : { comments: [] };
       const failed = entry.failed ?? "Not sent.";
-      return [{ kind: "user", id, text: entry.text, ...carried, delivery: "turn", failed }];
+      return [{ kind: "user", id, text: entry.text, ...carriedOf(entry), delivery: "turn", failed }];
     });
   }
 
   #check(chat: Chat): void {
-    if (chat.unreadable !== null) throw new ArcueError("conflict", chat.unreadable);
+    this.#writable(chat);
     if (!this.#options.connected(chat.provider)) {
       throw new ArcueError("unavailable", `Set up ${chat.provider.name} in the chat first.`);
     }
     const blocked = blockedBy(chat.provider.status, chat.provider.name);
     if (blocked) throw new ArcueError("unavailable", blocked);
+  }
+
+  /** Notes that the person sent a message on a model, which the list shows, and that they see the chat. */
+  #sentOn(chat: Chat, key: string, asset: ChatAsset, text: string): void {
+    const now = this.#clock.now();
+    chat.models.set(key, now);
+    chat.updatedAt = Math.max(chat.updatedAt, now);
+    chat.read = now;
+    chat.listChanged = true;
+    if (chat.lastAsset !== key) chat.name = null;
+    chat.lastAsset = key;
+    if (!chat.stored && chat.preview === "") chat.preview = previewOf(text, asset);
   }
 
   /**
@@ -715,52 +918,55 @@ export class ChatService {
   ): Promise<"turn" | "steer" | "queue"> {
     const { text } = message;
     let input = message.input;
+    let carried = carriedOf(message);
     if (turn) {
-      const asset = this.#options.asset(chat.assetId);
-      const carried = input ? carriedBy(input.tag, asset.rounds) : { comments: [...asset.queued] };
-      this.#show(chat, { kind: "user", id: itemId, text, ...carried, delivery: "turn" });
+      const asset = message.asset === null ? null : this.#options.asset(message.asset);
+      const showing = input ? carried : { comments: [...(asset?.queued ?? [])] };
+      this.#show(chat, { kind: "user", id: itemId, text, ...showing, delivery: "turn" });
       chat.inFlight = { ...message, input, itemId };
-      this.#save(chat);
-      this.#traceSent(chat, "turn", text, carried.comments.length);
+      this.#traceSent(chat, "turn", text, showing.comments.length);
       this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
+      this.#save(chat);
       shown("turn");
     }
-    const unsent = (error: unknown) => this.#unsentMessage(chat, { ...message, input, itemId }, error);
+    const unsent = (error: unknown) => this.#unsentMessage(chat, { ...message, input, ...carried, itemId }, error);
     let thread: AgentThread;
     try {
-      thread = await this.#open(chat);
+      thread = await this.#open(chat, message.asset);
     } catch (error) {
       if (!turn) throw refusal(error);
       return unsent(error);
     }
-    const stopped = () => (turn ? unsent(null) : this.#hold(chat, text, input));
+    const stopped = () => (turn ? unsent(null) : this.#hold(chat, { ...message, input, ...carried }));
     if (chat.stopWanted) return stopped();
     if (input === null) {
-      const asset = this.#options.asset(chat.assetId);
+      const asset = message.asset === null ? null : this.#options.asset(message.asset);
       let round: SentRound | null = null;
-      if (asset.queued.length > 0) {
-        try {
-          round = await this.#options.sendRound(chat.assetId);
-        } catch (error) {
-          if (!turn) throw error;
-          return unsent(error);
-        }
+      try {
+        if (asset !== null && asset.queued.length > 0) round = await this.#options.sendRound(asset.id);
+        else if (asset === null && text.trim() === "") throw this.#closedModel(chat, message.asset);
+      } catch (error) {
+        const why =
+          error instanceof ArcueError && error.code === "not-found" ? this.#closedModel(chat, message.asset) : error;
+        if (!turn) throw why;
+        return unsent(why);
       }
       input = {
         text,
-        context: round?.prompt ?? asset.view,
+        context: round?.prompt ?? asset?.view ?? null,
         images: round?.images ?? [],
         tag: round ? `arcue:round-${round.round}` : `arcue:message-${randomId()}`,
       };
+      carried = round ? { comments: [...round.comments], round: round.round } : { comments: [] };
       if (chat.inFlight?.itemId === itemId) {
-        chat.inFlight = { ...chat.inFlight, input };
+        chat.inFlight = { ...chat.inFlight, input, ...carried };
         if (round !== null) this.#save(chat);
       }
     }
-    if (chat.closed) return turn ? unsent(null) : this.#hold(chat, text, input);
-    const carried = carriedBy(input.tag, this.#options.asset(chat.assetId).rounds);
+    if (chat.closed) return turn ? unsent(null) : this.#hold(chat, { ...message, input, ...carried });
+    const context = this.#context(chat, message.asset);
     const notes = [
-      chat.briefing ? briefing(this.#options.asset(chat.assetId), this.#tools) : null,
+      chat.briefing ? briefing(context, this.#tools) : null,
       chat.handoff === null
         ? null
         : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
@@ -774,28 +980,30 @@ export class ChatService {
     if (!turn && thread.running) {
       if (await thread.steer(sent)) {
         this.#delivered(chat, notes.length > 0);
-        if (input.tag !== null) chat.steering.set(input.tag, itemId);
+        if (input.tag !== null) chat.steering.set(input.tag, { itemId, asset: message.asset, ...carried });
         const into = thread.turn;
-        this.#add(chat, {
+        const steer: ChatUserItem = {
           kind: "user",
           id: itemId,
           text,
           ...carried,
           delivery: "steer",
           ...(into ? { turn: into } : {}),
-        });
+        };
+        this.#add(chat, steer);
+        if (message.asset !== null && !chat.turnModels.has(message.asset)) this.#startTurn(chat, steer, message.asset);
         this.#traceSent(chat, "steer", text, carried.comments.length, input.images.length);
         return "steer";
       }
       if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) return "queue";
       if (thread.running) {
-        this.#enqueue(chat, { id: this.#id("queued"), text, input }, true);
+        this.#enqueue(chat, { id: this.#id("queued"), text, input, asset: message.asset, ...carried }, true);
         return "queue";
       }
     }
     const user: ChatUserItem = { kind: "user", id: itemId, text, ...carried, delivery: "turn" };
     this.#add(chat, user);
-    this.#startTurn(chat, user);
+    this.#startTurn(chat, user, message.asset);
     if (!turn) {
       this.#traceSent(chat, "turn", text, carried.comments.length, input.images.length);
       this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
@@ -808,41 +1016,49 @@ export class ChatService {
         this.#closeThread(chat);
       }
       this.#endTurn(chat);
-      return this.#unsentMessage(chat, { ...message, input, itemId }, error);
+      return this.#unsentMessage(chat, { ...message, input, ...carried, itemId }, error);
     }
     if (chat.inFlight?.itemId === itemId) chat.inFlight = null;
     this.#delivered(chat, notes.length > 0);
     if (thread.id !== chat.threadId) chat.threadId = thread.id;
     this.#save(chat);
-    if (chat.state.title === null && chat.naming !== chat.conversation) void this.#title(chat);
+    if (chat.state.title === null && !chat.naming) void this.#title(chat, message.asset);
     return "turn";
   }
 
-  /** Tells the model that the agent works on it for the message, so the versions it writes are the message's change. */
-  #startTurn(chat: Chat, message: ChatUserItem): void {
-    if (chat.closed) return;
-    try {
-      this.#options.asset(chat.assetId).startTurn({
-        kind: "chat",
-        chat: chat.id,
-        message: message.id,
-        text: message.text,
-        comments: message.comments,
-        ...(message.round === undefined ? {} : { round: message.round }),
-        provider: chat.provider.id,
-      });
-    } catch (error) {
-      if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
-    }
+  /** Why a message can't take the comments of its model: the model closed before it went. */
+  #closedModel(chat: Chat, key: string | null): ArcueError {
+    const { name } = this.#context(chat, key);
+    return new ArcueError("conflict", `${name} closed before this message went. Open it to send its comments.`);
   }
 
-  /** Tells the model that the agent's turn is over, while the model is open. */
+  /** Tells the model that the agent works on it for the message, so the versions it writes are the message's change. */
+  #startTurn(chat: Chat, message: ChatUserItem, key: string | null): void {
+    if (chat.closed || key === null) return;
+    const cause: ChatCause = {
+      kind: "chat",
+      chat: chat.id,
+      message: message.id,
+      text: message.text,
+      comments: message.comments,
+      ...(message.round === undefined ? {} : { round: message.round }),
+      provider: chat.provider.id,
+    };
+    chat.turnModels.set(key, cause);
+    this.#options.asset(key)?.startTurn(cause, this.#clock.now());
+  }
+
+  /** Tells the models the agent worked on that its turn is over, where they are open. */
   #endTurn(chat: Chat): void {
-    if (chat.closed) return;
-    try {
-      this.#options.asset(chat.assetId).endTurn();
-    } catch (error) {
-      if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+    if (chat.turnModels.size === 0) return;
+    const models = [...chat.turnModels];
+    chat.turnModels.clear();
+    for (const [key, cause] of models) {
+      try {
+        this.#options.asset(key)?.endTurn(cause.message);
+      } catch (error) {
+        if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+      }
     }
   }
 
@@ -856,14 +1072,14 @@ export class ChatService {
 
   /**
    * Asks the agent in the background, with its quickest model, for a short name for the conversation from its first
-   * message. The chat shows that message as its name until then, and keeps it when the agent can't say.
+   * message. The list shows that message until then, and keeps it when the agent can't say. A name the person gave
+   * meanwhile stays.
    */
-  async #title(chat: Chat): Promise<void> {
+  async #title(chat: Chat, key: string | null): Promise<void> {
     const first = chat.state.items.find((item) => item.kind === "user");
     if (first?.kind !== "user") return;
-    const conversation = chat.conversation;
     const started = this.#clock.now();
-    chat.naming = conversation;
+    chat.naming = true;
     const until = Promise.withResolvers<void>();
     const cancelTimer = this.#clock.setTimer(NAMING_MS, until.resolve);
     const stop = () => {
@@ -872,16 +1088,17 @@ export class ChatService {
     };
     chat.stopNaming = stop;
     try {
-      const asset = this.#options.asset(chat.assetId);
+      const context = this.#context(chat, key);
+      const asset = key === null ? null : this.#options.asset(key);
       const comments = first.comments.flatMap((id) => {
-        const text = asset.commentText(id);
+        const text = asset?.commentText(id);
         return text ? [`- ${text.slice(0, 500)}`] : [];
       });
       const answer = await askOnce(chat.provider, {
-        cwd: asset.location.workspaceRoot ?? dirname(asset.path),
+        cwd: context.cwd,
         instructions: "You name conversations for a list of chats. Reply with the name alone.",
         prompt: [
-          `Name this chat about the 3D model ${asset.name} in 3 to 5 words: what the person wants, in sentence case, without the model's name, quotes or a full stop.`,
+          `Name this chat about the 3D model ${context.name} in 3 to 5 words: what the person wants, in sentence case, without the model's name, quotes or a full stop.`,
           ...(first.text.trim() ? [`Their message: ${first.text.trim().slice(0, 2_000)}`] : []),
           ...(comments.length > 0 ? ["Their comments on the model:", ...comments] : []),
         ].join("\n"),
@@ -889,17 +1106,21 @@ export class ChatService {
         until: until.promise,
       });
       const title = chatTitle(answer);
-      if (title === null || chat.closed || chat.conversation !== conversation || chat.state.title !== null) return;
-      chat.state = { ...chat.state, title };
-      this.#push(chat, { type: "title", title });
-      this.#save(chat);
-      this.#options.log(`Named the chat of ${asset.name} in ${this.#clock.now() - started} ms.`);
+      const store = this.#store;
+      if (title === null || chat.deleted || this.#disposed || store === null || !store.name(chat.id, title)) return;
+      const current = this.#chats.get(chat.id);
+      if (current && current.state.title === null) {
+        current.state = { ...current.state, title };
+        this.#push(current, { type: "title", title });
+      }
+      this.#announce(store, chat.id);
+      this.#options.log(`Named the chat ${chat.id} in ${this.#clock.now() - started} ms.`);
     } catch (error) {
       this.#options.log(`Couldn't name the chat: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       stop();
       if (chat.stopNaming === stop) chat.stopNaming = null;
-      if (chat.naming === conversation) chat.naming = null;
+      chat.naming = false;
     }
   }
 
@@ -920,7 +1141,7 @@ export class ChatService {
   #unsentMessage(chat: Chat, message: Queued & { itemId: string }, error: unknown): "queue" {
     if (chat.inFlight?.itemId === message.itemId) chat.inFlight = null;
     let failed: string;
-    if (chat.closed) failed = `The model closed before ${chat.provider.name} got it.`;
+    if (chat.closed) failed = `Arcue closed before ${chat.provider.name} got it.`;
     else if (error === null) failed = `Stopped before ${chat.provider.name} got it.`;
     else if (error instanceof AgentProblemError) failed = error.problem.message;
     else if (error instanceof ArcueError) failed = error.message;
@@ -929,7 +1150,7 @@ export class ChatService {
       failed = "Arcue couldn't send this message.";
     }
     const item = chat.state.items.find((entry) => entry.id === message.itemId);
-    if (item?.kind === "user") this.#add(chat, { ...item, failed });
+    if (item?.kind === "user") this.#add(chat, { ...item, ...carriedOf(message), failed });
     this.#trace.notice(this.#name(chat), "error", `Not sent: ${failed}`);
     chat.queue.unshift({ ...message, id: this.#id("queued"), failed });
     this.#setState(chat, { status: "idle", startedAt: null, paused: true });
@@ -938,8 +1159,9 @@ export class ChatService {
   }
 
   /** Puts a message the person stopped on its way at the front of the queue, which waits for them. */
-  #hold(chat: Chat, text: string, input: AgentInput | null): "queue" {
-    chat.queue.unshift({ id: this.#id("queued"), text, input });
+  #hold(chat: Chat, message: Queued): "queue" {
+    const { itemId: _itemId, failed: _failed, ...held } = message;
+    chat.queue.unshift({ ...held, id: this.#id("queued") });
     this.#setState(chat, { paused: true });
     this.#save(chat);
     return "queue";
@@ -950,7 +1172,7 @@ export class ChatService {
    * send waits for the person to send it again.
    */
   async #next(chat: Chat): Promise<void> {
-    if (chat.closed || chat.state.paused || chat.thread?.running) return;
+    if (chat.closed || chat.frozen !== null || chat.state.paused || chat.thread?.running) return;
     const index = chat.queue.findIndex((entry) => entry.failed === undefined);
     const [next] = index >= 0 ? chat.queue.splice(index, 1) : [];
     if (!next) return;
@@ -968,27 +1190,28 @@ export class ChatService {
   }
 
   /**
-   * The chat's conversation with the agent, opened again when the agent let go of it. Says so when the agent no longer
-   * had the earlier conversation, and when it may only read.
+   * The chat's conversation with the agent, opened again when the agent let go of it, in the folder of the message's
+   * model. Says so when the agent no longer had the earlier conversation, and when it may only read.
    */
-  async #open(chat: Chat): Promise<AgentThread> {
+  async #open(chat: Chat, key: string | null): Promise<AgentThread> {
     if (chat.thread && !chat.thread.closed) return chat.thread;
     const reopened = chat.thread !== null;
     if (chat.thread) this.#closeThread(chat);
-    const asset = this.#options.asset(chat.assetId);
+    const context = this.#context(chat, key);
     const thread = await chat.provider.openThread({
-      cwd: asset.location.workspaceRoot ?? dirname(asset.path),
+      cwd: context.cwd,
       access: "workspace-write",
       approvals: "auto",
-      instructions: instructions(asset, this.#tools),
+      instructions: instructions(context, this.#tools),
       resume: chat.threadId,
       ...(this.#tools ? { tools: this.#tools } : {}),
     });
-    if (chat.closed) {
+    if (chat.closed || chat.frozen !== null) {
       thread.close();
-      throw new ArcueError("conflict", `${asset.name} closed.`);
+      throw new ArcueError("conflict", chat.frozen ?? "The chat closed.");
     }
     if (chat.thread && !chat.thread.closed && chat.thread !== thread) return chat.thread;
+    chat.cwd = context.cwd;
     const name = chat.provider.name;
     chat.briefing = chat.threadId !== null && thread.id === chat.threadId;
     const lost = chat.threadId !== null && thread.id !== chat.threadId;
@@ -1007,25 +1230,37 @@ export class ChatService {
     }
     chat.thread = thread;
     chat.stopThread = thread.onEvent((event) => this.#onEvent(chat, thread, event));
-    if (lost) chat.handoff = await this.#handoff(chat);
+    if (lost) chat.handoff = this.#handoff(chat);
     return thread;
+  }
+
+  /** What the agent is told about a model: the open asset, else where Arcue last saw it. */
+  #context(chat: Chat, key: string | null): ModelContext {
+    const asset = key === null ? null : this.#options.asset(key);
+    if (asset) return { name: asset.name, path: asset.path, summary: asset.summary, cwd: asset.cwd };
+    const path = key === null ? null : (this.#store?.asset(key)?.path ?? null);
+    return {
+      name: path === null ? "the model" : basename(path),
+      path,
+      summary: null,
+      cwd: chat.cwd ?? (path === null ? this.#options.platform.appDataDir : dirname(path)),
+    };
   }
 
   /**
    * The finished conversation as text for an agent that starts without it, from the blocks the chat holds and, when
    * they say little, a few pages before them.
    */
-  async #handoff(chat: Chat): Promise<string | null> {
+  #handoff(chat: Chat): string | null {
     let items = chat.state.items.filter((item) => chat.logged.has(item.id));
-    let before = chat.state.earlier;
-    const log = chat.log;
-    for (let page = 0; page < HANDOFF_PAGES && before !== null && log !== null; page++) {
+    let before = blockOf(chat.state.earlier ?? "");
+    for (let page = 0; page < HANDOFF_PAGES && before !== null; page++) {
       const text = handoffText(items, chat.provider.name);
       if (text?.startsWith("…")) break;
       try {
-        const earlier = await this.#earlier(chat, before);
+        const earlier = this.#page(chat.id, before);
         items = [...earlier.items, ...items];
-        before = earlier.earlier;
+        before = blockOf(earlier.earlier ?? "");
       } catch {
         break;
       }
@@ -1039,12 +1274,12 @@ export class ChatService {
       case "item":
         if (event.item.kind === "turn") this.#settleSteps(chat);
         this.#add(chat, event.item);
-        this.#trace.item(chat.assetId, this.#name(chat), event.item);
+        this.#trace.item(chat.id, this.#name(chat), event.item);
         this.#updateStatus(chat);
         return;
       case "append":
         this.#push(chat, { type: "append", itemId: event.itemId, text: event.text });
-        this.#trace.text(chat.assetId, this.#name(chat));
+        this.#trace.text(chat.id, this.#name(chat));
         this.#saveSoon(chat);
         return;
       case "retrying":
@@ -1057,7 +1292,7 @@ export class ChatService {
         if (started !== undefined) this.#startedTurn(chat, started, event.turn);
         if (event.late !== undefined) this.#arrived(chat, event.late, event.turn);
         if (chat.state.status === "idle") this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
-        this.#trace.started(chat.assetId, this.#name(chat));
+        this.#trace.started(chat.id, this.#name(chat));
         return;
       }
       case "turn-ended": {
@@ -1068,10 +1303,17 @@ export class ChatService {
           this.#addTraced(chat, this.#notice("info", "Stopped.", null));
         }
         for (const input of [...event.unsent].reverse()) {
-          const shown = input.tag === null ? undefined : chat.steering.get(input.tag);
-          if (shown !== undefined) this.#remove(chat, shown);
+          const steered = input.tag === null ? undefined : chat.steering.get(input.tag);
+          if (steered !== undefined) this.#remove(chat, steered.itemId);
           if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) continue;
-          chat.queue.unshift({ id: this.#id("queued"), text: input.text, input });
+          chat.queue.unshift({
+            id: this.#id("queued"),
+            text: input.text,
+            input,
+            asset: steered?.asset ?? null,
+            comments: steered?.comments ?? [],
+            ...(steered?.round === undefined ? {} : { round: steered.round }),
+          });
         }
         chat.steering.clear();
         const held = event.outcome !== "completed" && event.unsent.length > 0;
@@ -1080,7 +1322,7 @@ export class ChatService {
         this.#logFinished(chat);
         this.#save(chat);
         if (thread.closed || event.problem?.code === "stopped") this.#closeThread(chat);
-        void chat.serial.run(() => this.#next(chat));
+        void this.#run(chat, () => this.#next(chat));
         return;
       }
     }
@@ -1098,7 +1340,7 @@ export class ChatService {
     if (item?.kind === "user") {
       const { failed: _failed, ...sent } = item;
       this.#add(chat, { ...sent, turn });
-      this.#startTurn(chat, sent);
+      this.#startTurn(chat, sent, entry.asset);
     }
     if (!chat.queue.some((waiting) => waiting.failed !== undefined)) chat.state = { ...chat.state, paused: false };
     this.#setState(chat, {});
@@ -1120,11 +1362,11 @@ export class ChatService {
 
   #addTraced(chat: Chat, item: ChatItem): void {
     this.#add(chat, item);
-    this.#trace.item(chat.assetId, this.#name(chat), item);
+    this.#trace.item(chat.id, this.#name(chat), item);
   }
 
   #traceSent(chat: Chat, mode: "turn" | "steer", text: string, comments: number, images?: number): void {
-    this.#trace.sent(chat.assetId, this.#name(chat), {
+    this.#trace.sent(chat.id, this.#name(chat), {
       event: "sent",
       mode,
       chars: text.length,
@@ -1134,13 +1376,16 @@ export class ChatService {
     });
   }
 
-  /** The chat's model by its file name, for the log; its id once the model closed. */
+  /** The model of the chat's latest message by its file name, for the log. */
   #name(chat: Chat): string {
-    try {
-      return this.#options.asset(chat.assetId).name;
-    } catch {
-      return chat.assetId;
+    if (chat.name === null) {
+      try {
+        chat.name = this.#context(chat, chat.lastAsset).name;
+      } catch {
+        return chat.id;
+      }
     }
+    return chat.name;
   }
 
   #updateStatus(chat: Chat): void {
@@ -1189,32 +1434,32 @@ export class ChatService {
     this.#saveSoon(chat);
   }
 
+  /**
+   * Changes the chat's state. A change of status changes how the list shows the chat: it moves up, and once the agent
+   * finished, stopped or asks something, the chat needs the person.
+   */
   #setState(
     chat: Chat,
     patch: Partial<Pick<ChatState, "status" | "startedAt" | "paused" | "loading" | "retrying">>,
   ): void {
+    const before = chat.state.status;
     chat.state = { ...chat.state, ...patch, queue: this.#shownQueue(chat) };
+    if (patch.status !== undefined && patch.status !== before) {
+      const now = this.#clock.now();
+      chat.updatedAt = Math.max(chat.updatedAt, now);
+      chat.listChanged = true;
+      if (patch.status !== "working") chat.needed = now;
+    }
     if (patch.status === "idle") this.#endTurn(chat);
     const { status, startedAt, queue, paused, loading, retrying } = chat.state;
     this.#push(chat, { type: "state", status, startedAt, queue, paused, loading, retrying });
+    if (chat.listChanged) this.#saveSoon(chat);
   }
 
   /** The queue as windows show it, marking messages that carry comments already saved as sent. */
   #shownQueue(chat: Chat): ChatQueued[] {
-    let rounds: ReadonlyMap<number, readonly string[]> | null = null;
-    if (chat.queue.some((entry) => entry.input !== null)) {
-      try {
-        rounds = this.#options.asset(chat.assetId).rounds;
-      } catch {
-        rounds = null;
-      }
-    }
-    return chat.queue.flatMap(({ id, text, input, itemId }) =>
-      itemId !== undefined
-        ? []
-        : input !== null && rounds !== null && commentsOf(input, rounds).length > 0
-          ? [{ id, text, held: true }]
-          : [{ id, text }],
+    return chat.queue.flatMap(({ id, text, input, itemId, comments }) =>
+      itemId !== undefined ? [] : input !== null && comments.length > 0 ? [{ id, text, held: true }] : [{ id, text }],
     );
   }
 
@@ -1224,6 +1469,7 @@ export class ChatService {
    */
   #push(chat: Chat, change: ChatChange): void {
     if (chat.closed) return;
+    if (change.type !== "title" && !chat.following && chat.frozen === null) chat.dirty = true;
     if (change.type === "append") {
       this.#appendText(chat, change.itemId, change.text);
       const last = chat.buffered.at(-1);
@@ -1253,176 +1499,19 @@ export class ChatService {
   #flush(chat: Chat): void {
     chat.cancelFlush?.();
     chat.cancelFlush = null;
-    if (chat.buffered.length === 0) return;
+    if (chat.buffered.length === 0 || chat.closed) return;
     const changes = chat.buffered;
     chat.buffered = [];
-    chat.state = { ...chat.state, version: chat.state.version + 1 };
-    this.#options.emit(chat.assetId, chat.state.version, changes);
+    this.#version++;
+    chat.state = { ...chat.state, version: this.#version };
+    this.#options.changed(chat.id, this.#version, changes);
   }
 
   /**
-   * What `chat.json` keeps, null when there is none. For a file Arcue can't read, or that a newer build wrote, it says
-   * why, and the chat keeps it as it is rather than start over.
-   */
-  async #readFile(chat: Chat): Promise<SavedChat | string | null> {
-    const path = joinPath(this.#locationOf(chat).folder, CHAT_FILE);
-    if ((await this.#options.platform.stat(path))?.kind !== "file") return null;
-    let json: unknown;
-    try {
-      json = JSON.parse(await this.#readText(path));
-    } catch (error) {
-      this.#options.log(`Arcue couldn't read ${path}: ${String(error)}`);
-      return UNREADABLE;
-    }
-    const format = typeof json === "object" && json !== null && "format" in json ? json.format : 0;
-    if (typeof format === "number" && format > CHAT_FORMAT) return NEWER;
-    const parsed = chatFileSchema.safeParse(json);
-    if (parsed.success) return parsed.data;
-    this.#options.log(`Arcue couldn't read ${path}: ${parsed.error.message}`);
-    return UNREADABLE;
-  }
-
-  /** A file's text, read again a few times when it fails, as when another program holds the file for a moment. */
-  async #readText(path: string): Promise<string> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.#options.platform.readText(path);
-      } catch (error) {
-        if (attempt >= READ_TRIES) throw error;
-        this.#options.log(`Arcue couldn't read ${path}, so it tries again: ${String(error)}`);
-        await new Promise<void>((resolve) => this.#clock.setTimer(READ_RETRY_MS * attempt, resolve));
-      }
-    }
-  }
-
-  /** The items of a saved list that this build can read; others are left out. */
-  #items(saved: readonly unknown[], path: string): ChatItem[] {
-    let skipped = 0;
-    const items = saved.flatMap((entry) => {
-      const parsed = chatItemSchema.safeParse(entry);
-      if (parsed.success) return [parsed.data];
-      skipped++;
-      return [];
-    });
-    if (skipped > 0) this.#options.log(`Arcue left out ${skipped} chat items of ${path} it could not read.`);
-    return items;
-  }
-
-  /**
-   * The latest blocks of the log `chat.json` names, as the chat opens with them: the newest file's, and the file's
-   * before it when that has few. Blocks past the count `chat.json` gives were written before it and come again after it.
-   * Throws when a file can't be read.
-   */
-  async #readLatest(
-    chat: Chat,
-    saved: { id: string; blocks: number; files: number[] },
-  ): Promise<{ items: ChatItem[]; earlier: string | null }> {
-    const files = [...new Set(saved.files.filter((start) => start < saved.blocks))].sort((a, b) => a - b);
-    const log = emptyLog(saved.id, saved.blocks);
-    log.files = files;
-    chat.log = log;
-    const last = files.length - 1;
-    const newestStart = files[last];
-    if (newestStart === undefined) {
-      log.blocks = 0;
-      return { items: [], earlier: null };
-    }
-    const newest = await this.#readLog(chat, log, newestStart, saved.blocks, true);
-    log.newest = newest.lines;
-    log.blocks = newestStart + newest.lines.length;
-    let items = newest.items;
-    let first = last;
-    const previous = files[last - 1];
-    if (newest.lines.length < FIRST_BLOCKS && previous !== undefined) {
-      items = [...(await this.#readLog(chat, log, previous, newestStart, true)).items, ...items];
-      first = last - 1;
-    }
-    for (const item of items) chat.logged.add(item.id);
-    const start = files[first];
-    return { items, earlier: first > 0 && start !== undefined ? cursorOf(log.id, start) : null };
-  }
-
-  /**
-   * The blocks of the log file that starts at `start`, up to block `end`: their lines as the file has them, and the items
-   * this build can read. A missing file has none. Throws when the file can't be read, after a few tries with `retry`.
-   */
-  async #readLog(
-    chat: Chat,
-    log: ChatLog,
-    start: number,
-    end: number,
-    retry = false,
-  ): Promise<{ lines: string[]; items: ChatItem[] }> {
-    let text = log.unwritten.get(start);
-    const path = joinPath(this.#locationOf(chat).folder, LOG_FOLDER, logFileName(start));
-    if (text === undefined) {
-      if ((await this.#options.platform.stat(path))?.kind !== "file") {
-        this.#options.log(`Arcue found no ${path}.`);
-        return { lines: [], items: [] };
-      }
-      text = retry ? await this.#readText(path) : await this.#options.platform.readText(path);
-    }
-    const all = text.split(/\r?\n/);
-    if (all.at(-1) === "") all.pop();
-    const lines = all.slice(0, Math.max(0, end - start));
-    const items: ChatItem[] = [];
-    for (const line of lines) {
-      try {
-        const parsed = logLineSchema.safeParse(JSON.parse(line));
-        if (parsed.success) {
-          items.push(...this.#items(parsed.data.items, path));
-          continue;
-        }
-      } catch {}
-      this.#options.log(`Arcue left out a line of ${path} it could not read.`);
-    }
-    return { lines, items };
-  }
-
-  /**
-   * Moves what the conversation finished into the log as one block: the items since the last block, except messages
-   * that never reached the agent, which the queue keeps. A file that is full stays as it is, and the block starts the
-   * next.
-   */
-  #logFinished(chat: Chat): void {
-    const inFlight = chat.inFlight?.itemId;
-    const items = chat.state.items
-      .filter((item) => !chat.logged.has(item.id) && !isUnsent(item) && item.id !== inFlight)
-      .map(finished);
-    if (items.length === 0) return;
-    chat.log ??= emptyLog(randomId(), 0);
-    const log = chat.log;
-    const line = JSON.stringify({ items });
-    const size = log.newest.reduce((total, entry) => total + entry.length + 1, 0);
-    const full = log.newest.length >= FILE_BLOCKS || (log.newest.length > 0 && size + line.length > FILE_BYTES);
-    if (log.files.length === 0 || full) {
-      log.files.push(log.blocks);
-      log.newest = [];
-    }
-    log.newest.push(line);
-    log.blocks++;
-    const start = log.files.at(-1) ?? 0;
-    log.unwritten.set(start, `${log.newest.join("\n")}\n`);
-    for (const item of items) chat.logged.add(item.id);
-  }
-
-  /**
-   * Writes `chat.json` once the conversation settles: soon after a change, and every few seconds while a reply
-   * streams, so a restart keeps what the agent had said.
-   */
-  #saveSoon(chat: Chat): void {
-    if (chat.closed || chat.state.loading || chat.unreadable !== null || chat.saveQueued) return;
-    chat.cancelSave ??= this.#clock.setTimer(chat.state.status === "idle" ? SAVE_MS : STREAMING_SAVE_MS, () => {
-      chat.cancelSave = null;
-      if (!chat.closed) this.#save(chat);
-    });
-  }
-
-  /**
-   * The conversation `chat.json` kept, as it shows after a restart: no request waits for an answer any more, and a turn
+   * The conversation a turn cut off, as it shows after a restart: no request waits for an answer any more, and a turn
    * the restart cut off ends with its steps stopped and a note. The next message reminds the agent what it had said.
    */
-  #settled(chat: Chat, saved: readonly ChatItem[], cutOff: boolean): ChatItem[] {
+  #settledItems(chat: Chat, saved: readonly ChatItem[], cutOff: boolean): ChatItem[] {
     const items = saved.map((item): ChatItem => {
       if (item.kind === "request" && item.state === "pending") return { ...item, state: "expired" };
       if (cutOff && item.kind === "step" && item.state === "running") return { ...item, state: "stopped" };
@@ -1432,167 +1521,299 @@ export class ChatService {
     const start = items.findLastIndex((item) => item.kind === "user" && item.delivery === "turn");
     if (start < 0) return items;
     const reply = items.slice(start + 1);
-    const ended = reply.some(
-      (item) => item.kind === "turn" || (item.kind === "notice" && item.id.startsWith("stopped:")),
-    );
-    if (ended) return items;
+    if (reply.some((item) => item.kind === "turn")) return items;
     const said = reply.flatMap((item) => (item.kind === "agent" ? [item.text] : [])).join("\n\n");
     if (said !== "") chat.cutOff = said.length > CUT_OFF_CHARS ? `…${said.slice(-CUT_OFF_CHARS)}` : said;
     return [...items, this.#notice("info", "Stopped before it finished.", null)];
   }
 
   /**
-   * Writes the chat's files with the chat as it is when the write starts, after the writes before it. A write for a
-   * chat whose model closed still happens, in the review folder the model had, and a chat that opens again waits for
-   * it. A write that fails tries again a few times.
+   * Makes what the conversation finished the next block: the items since the last block, except messages that never
+   * reached the agent, which the queue keeps. The next write adds it, with the head that follows it.
    */
-  #save(chat: Chat): void {
-    chat.cancelSave?.();
-    chat.cancelSave = null;
-    if (chat.unreadable !== null || chat.saveQueued) return;
-    chat.saveQueued = true;
-    const saving = chat.saving
-      .then(() => this.#write(chat))
-      .then(
-        () => {
-          chat.saveFailures = 0;
-        },
-        (error: unknown) => {
-          chat.saveFailures++;
-          this.#options.log(`Arcue couldn't save the chat of ${this.#name(chat)}: ${String(error)}`);
-          if (chat.saveFailures >= SAVE_TRIES || chat.unreadable !== null) {
-            this.#options.onError(error);
-            return;
-          }
-          chat.cancelSave ??= this.#clock.setTimer(SAVE_RETRY_MS * chat.saveFailures, () => {
-            chat.cancelSave = null;
-            this.#save(chat);
-          });
-        },
-      );
-    chat.saving = saving;
-    this.#saves.add(saving);
-    void saving.finally(() => this.#saves.delete(saving));
-    if (chat.closed) this.#closing(saving);
-  }
-
-  /** Resolves once every chat.json write scheduled so far is done. */
-  async idle(): Promise<void> {
-    while (this.#saves.size > 0) await Promise.all([...this.#saves]);
+  #logFinished(chat: Chat): void {
+    const inFlight = chat.inFlight?.itemId;
+    const items = chat.state.items
+      .filter((item) => !chat.logged.has(item.id) && !isUnsent(item) && item.id !== inFlight && !isShownOnly(item))
+      .map(finished);
+    if (items.length === 0) return;
+    chat.blocks.push({ seq: chat.nextSeq++, at: this.#clock.now(), items });
+    for (const item of items) chat.logged.add(item.id);
   }
 
   /**
-   * One write, under the reviews lock: the log files that changed, then `chat.json`, or neither and both removed for an
-   * empty chat. It writes where the review is once the lock is held, so a model renamed meanwhile keeps its chat. When
-   * another core wrote the chat since this one read it, the chat no longer writes.
+   * Writes the chat once the conversation settles: soon after a change, and every few seconds while a reply streams,
+   * so a restart keeps what the agent had said. A change the list shows writes at once.
    */
-  async #write(chat: Chat): Promise<void> {
-    chat.saveQueued = false;
-    if (chat.unreadable !== null) return;
-    const platform = this.#options.platform;
-    const unlock = await lockReviews(platform, this.#locationOf(chat));
-    try {
-      const location = this.#locationOf(chat);
-      chat.location = location;
-      const path = joinPath(location.folder, CHAT_FILE);
-      const folder = joinPath(location.folder, LOG_FOLDER);
-      if (!chat.replace && (await this.#revisionOnDisk(path)) !== chat.revision) {
-        this.#makeUnreadable(chat, CHANGED_ELSEWHERE);
-        return;
-      }
-      const content = this.#content(chat);
-      if (content === null) {
-        if ((await platform.stat(path)) !== null) await removeReviewFile(platform, location, path);
-        if ((await platform.stat(folder)) !== null) await removeReviewFile(platform, location, folder);
-        chat.revision = null;
-        chat.replace = false;
-        return;
-      }
-      const log = chat.log;
-      const files = log === null ? [] : [...log.unwritten];
-      await prepareArcueFolder(platform, location);
-      if (chat.replace && (await platform.stat(folder)) !== null) {
-        await removeReviewFile(platform, location, folder);
-      }
-      for (const [start, text] of files) {
-        await writeReviewFile(platform, location, joinPath(folder, logFileName(start)), text);
-      }
-      const revision = randomId();
-      const file = { format: CHAT_FORMAT, revision, ...content };
-      await writeReviewFile(platform, location, path, `${JSON.stringify(file, null, 2)}\n`);
-      chat.revision = revision;
-      chat.replace = false;
-      for (const [start, text] of files) if (log?.unwritten.get(start) === text) log.unwritten.delete(start);
-    } finally {
-      await unlock();
+  #saveSoon(chat: Chat): void {
+    if (chat.closed || chat.following || chat.frozen !== null || this.#writing.has(chat)) return;
+    if (chat.listChanged) {
+      this.#save(chat);
+      return;
     }
+    chat.cancelSave ??= this.#clock.setTimer(chat.state.status === "idle" ? SAVE_MS : STREAMING_SAVE_MS, () => {
+      chat.cancelSave = null;
+      this.#save(chat);
+    });
   }
 
-  /** The revision of the `chat.json` on disk: null when there is none, "" for one without, "?" for one Arcue can't read. */
-  async #revisionOnDisk(path: string): Promise<string | null> {
-    const platform = this.#options.platform;
-    if ((await platform.stat(path))?.kind !== "file") return null;
-    const text = await platform.readText(path);
-    try {
-      const json: unknown = JSON.parse(text);
-      if (typeof json !== "object" || json === null || !("revision" in json)) return "";
-      return typeof json.revision === "string" ? json.revision : "";
-    } catch {
-      return "?";
-    }
+  /** Writes the chat at the end of the current moment, with every change made until then. */
+  #save(chat: Chat): void {
+    if (chat.closed || chat.following || chat.frozen !== null) return;
+    chat.cancelSave?.();
+    chat.cancelSave = null;
+    this.#writing.add(chat);
+    this.#flushing ??= Promise.resolve().then(() => {
+      this.#flushing = null;
+      for (const waiting of [...this.#writing]) {
+        this.#writing.delete(waiting);
+        if (!waiting.closed) this.#write(waiting);
+      }
+    });
   }
 
-  /** What `chat.json` keeps of the chat now; null for an empty chat, which keeps no files. */
-  #content(chat: Chat): ChatFileContent | null {
+  /**
+   * One write: the finished turns as blocks, the head, how the list shows the chat and the models it worked on, in one
+   * transaction, while the chat's revision is the one this core last read or wrote. Nothing is written for a chat
+   * before its first message. With `ending`, the core lets go of the chat: a turn it ran shows as cut off.
+   */
+  #write(chat: Chat, ending = false): void {
+    const store = this.#store;
+    if (store === null || chat.following || chat.frozen !== null) return;
+    if (!chat.stored && chat.state.items.length === 0 && chat.queue.length === 0 && chat.inFlight === null) return;
+    if (store.readOnly !== null) {
+      this.#freeze(chat, store.readOnly);
+      return;
+    }
+    const now = this.#clock.now();
+    const cutOff = ending && chat.state.status !== "idle";
+    const listed = chat.listChanged || !chat.stored || cutOff;
+    let revision: number | null;
+    try {
+      revision = store.write(chat.id, {
+        revision: chat.revision,
+        head: this.#headText(chat),
+        thread: chat.threadId,
+        status: ending ? "idle" : chat.state.status,
+        now,
+        updatedAt: chat.updatedAt,
+        needed: cutOff ? now : chat.needed,
+        read: chat.read,
+        blocks: chat.blocks.map((block) => ({ seq: block.seq, at: block.at, items: JSON.stringify(block.items) })),
+        models: [...chat.models].map(([asset, at]) => ({ asset, at })),
+        create: chat.stored ? null : { provider: chat.provider.id, preview: chat.preview },
+        listed,
+      });
+    } catch (error) {
+      this.#writeFailed(chat, error);
+      return;
+    }
+    if (revision === null) {
+      this.#conflict(chat);
+      return;
+    }
+    chat.revision = revision;
+    chat.stored = true;
+    chat.dirty = false;
+    chat.saveFailures = 0;
+    chat.blocks = [];
+    chat.models.clear();
+    chat.needed = null;
+    chat.read = null;
+    chat.listChanged = false;
+    if (listed && !chat.deleted) this.#announce(store, chat.id);
+  }
+
+  #writeFailed(chat: Chat, error: unknown): void {
+    chat.saveFailures++;
+    this.#options.log(`Arcue couldn't save the chat ${chat.id}: ${String(error)}`);
+    if (chat.saveFailures >= SAVE_TRIES || chat.closed) {
+      this.#options.onError(error);
+      return;
+    }
+    chat.cancelSave ??= this.#clock.setTimer(SAVE_RETRY_MS * chat.saveFailures, () => {
+      chat.cancelSave = null;
+      this.#save(chat);
+    });
+  }
+
+  /** The head as the database keeps it: the waiting messages, the turn after the last block, and what goes on from it. */
+  #headText(chat: Chat): string {
     const inFlight = chat.inFlight;
     const waiting: Queued[] = inFlight
       ? [{ ...inFlight, failed: `Arcue closed while it sent this message to ${chat.provider.name}.` }, ...chat.queue]
       : chat.queue;
-    const queue = waiting.map(({ id, text, input, itemId, failed }) => ({
-      id,
+    const queue = waiting.map(({ text, input, itemId, failed, asset, comments, round }) => ({
       text,
       input,
       ...(itemId === undefined ? {} : { itemId }),
       ...(failed === undefined ? {} : { failed }),
+      asset,
+      comments,
+      ...(round === undefined ? {} : { round }),
     }));
     const items = chat.state.items.filter(
-      (item) => !chat.logged.has(item.id) && !isUnsent(item) && item.id !== inFlight?.itemId,
+      (item) => !chat.logged.has(item.id) && !isUnsent(item) && item.id !== inFlight?.itemId && !isShownOnly(item),
     );
-    const log = chat.log;
-    if (chat.threadId === null && queue.length === 0 && items.length === 0 && log === null) return null;
-    return {
-      id: chat.id,
-      provider: chat.provider.id,
-      threadId: chat.threadId,
+    const head = {
+      format: CHAT_FORMAT,
       queue,
-      ...(chat.state.status !== "idle" && inFlight === null ? { running: true as const } : {}),
-      ...(chat.state.title === null ? {} : { title: chat.state.title }),
-      ...(log === null ? {} : { log: { id: log.id, blocks: log.blocks, files: log.files } }),
-      ...(chat.cutOff === null ? {} : { cutOff: chat.cutOff }),
       items,
+      ...(chat.state.status !== "idle" && inFlight === null ? { running: true } : {}),
+      ...(chat.state.startedAt === null ? {} : { startedAt: chat.state.startedAt }),
+      ...(chat.cutOff === null ? {} : { cutOff: chat.cutOff }),
+      ...(chat.lastAsset === null ? {} : { asset: chat.lastAsset }),
+      ...(chat.cwd === null ? {} : { cwd: chat.cwd }),
     };
+    return JSON.stringify(head);
   }
 
-  /** Where the chat's files are now: the review folder of its model, or the last one it had once the model closed. */
-  #locationOf(chat: Chat): ReviewLocation {
-    if (chat.closed) return chat.location;
+  /**
+   * Another core wrote the chat since this one read it, while this one had changes of its own: the chat keeps what the
+   * other wrote, this one stops writing and lets go of the agent, and the chat opens again once a window asks for it.
+   */
+  #conflict(chat: Chat): void {
+    if (chat.conflicted) return;
+    this.#options.log(`Another Arcue wrote the chat ${chat.id}, so this one stops writing it.`);
+    chat.conflicted = true;
+    chat.dirty = false;
+    chat.blocks = [];
+    chat.stopNaming?.();
+    this.#closeThread(chat);
+    this.#freeze(chat, CHANGED_ELSEWHERE);
+    if (chat.state.status !== "idle") this.#setState(chat, { status: "idle", startedAt: null });
+  }
+
+  /** Stops the chat taking messages and writing, and says why in a notice that only shows. */
+  #freeze(chat: Chat, text: string, tone: "info" | "warning" = "warning"): void {
+    if (chat.frozen !== null) return;
+    chat.frozen = text;
+    chat.cancelSave?.();
+    chat.cancelSave = null;
+    this.#writing.delete(chat);
+    const items = [...chat.state.items.filter((item) => item.id !== FROZEN_NOTICE), frozenNotice(text, tone)];
+    chat.state = { ...chat.state, items, frozen: text };
+    if (this.#chats.get(chat.id) === chat) this.#push(chat, { type: "reset", state: chat.state });
+  }
+
+  /**
+   * Lets go of the chat in memory. With `write`, what it shows is written first, a running turn as cut off; the agent's
+   * conversation closes, which stops a running turn.
+   */
+  #release(chat: Chat, write: boolean): void {
+    if (chat.closed) return;
+    if (write && (chat.dirty || chat.state.status !== "idle" || this.#writing.has(chat) || chat.blocks.length > 0)) {
+      this.#write(chat, true);
+    }
+    this.#flush(chat);
+    chat.closed = true;
+    this.#writing.delete(chat);
+    chat.cancelSave?.();
+    chat.cancelSave = null;
+    chat.stopNaming?.();
+    this.#endTurn(chat);
+    this.#closeThread(chat);
+    this.#trace.close(chat.id);
+    if (this.#chats.get(chat.id) === chat) this.#chats.delete(chat.id);
+  }
+
+  /** Tells windows how the list shows the chat now, or that it left the list. */
+  #announce(store: ChatStore, chatId: string): void {
+    const summary = store.summary(chatId, this.#staleBefore());
+    if (summary) this.#options.listed(summary);
+    else this.#options.removed(chatId);
+  }
+
+  #staleBefore(): number {
+    return this.#clock.now() - DRIVER_STALE_MS;
+  }
+
+  /** Ends the turns of chats whose core is gone, and tells windows. */
+  #settleStale(store: ChatStore): string[] {
+    if (store.readOnly !== null) return [];
     try {
-      return this.#options.asset(chat.assetId).location;
-    } catch {
-      return chat.location;
+      const settled = store.settle(this.#staleBefore());
+      for (const id of settled) this.#announce(store, id);
+      return settled;
+    } catch (error) {
+      this.#options.log(`Arcue couldn't end the turns of chats whose Arcue stopped: ${String(error)}`);
+      return [];
     }
   }
 
-  /** Stops the chat writing its files, which Arcue couldn't read or another core changed, and says why. */
-  #makeUnreadable(chat: Chat, text: string): void {
-    if (chat.unreadable !== null) return;
-    chat.unreadable = text;
-    chat.cancelSave?.();
-    chat.cancelSave = null;
-    this.#options.log(`The chat of ${this.#name(chat)} no longer saves: ${text}`);
-    const notice: ChatItem = { kind: "notice", id: "arcue:unreadable", tone: "warning", text, problem: null };
-    chat.state = { ...chat.state, items: [...chat.state.items, notice], frozen: text };
-    this.#push(chat, { type: "reset", state: chat.state });
+  /**
+   * Looks every `WATCH_MS` for what other cores changed: tells windows how the list shows their chats, opens again the
+   * chats this core holds that another wrote, and stops a turn whose chat another deleted. Says meanwhile that this core
+   * still drives its chats, and ends the turns of chats whose core is gone.
+   */
+  #watch(): void {
+    const store = this.#store;
+    if (this.#cancelWatch !== null || this.#disposed || store === null) return;
+    try {
+      this.#seenChange = store.latestChange();
+      this.#dataVersion = store.dataVersion();
+    } catch (error) {
+      this.#options.log(`Arcue couldn't read its chats: ${String(error)}`);
+    }
+    const next = () => {
+      this.#cancelWatch = this.#clock.setTimer(WATCH_MS, () => {
+        next();
+        this.#look(store);
+      });
+    };
+    next();
+  }
+
+  #look(store: ChatStore): void {
+    if (this.#disposed) return;
+    try {
+      const now = this.#clock.now();
+      if (store.readOnly === null && now - this.#lastBeat >= BEAT_MS && this.#drives()) {
+        store.beat(now);
+        this.#lastBeat = now;
+      }
+      const settled = this.#settleStale(store);
+      const version = store.dataVersion();
+      if (version === this.#dataVersion && settled.length === 0) return;
+      this.#dataVersion = version;
+      for (;;) {
+        const changes = store.changesSince(this.#seenChange);
+        for (const change of changes) {
+          this.#seenChange = Math.max(this.#seenChange, change.changed);
+          if (change.by !== store.core) this.#announce(store, change.id);
+        }
+        if (changes.length < 500) break;
+      }
+      this.#follow(store);
+    } catch (error) {
+      this.#options.log(`Arcue couldn't look for changes to its chats: ${String(error)}`);
+    }
+  }
+
+  /** Whether this core drives a chat's agent now. */
+  #drives(): boolean {
+    for (const chat of this.#chats.values()) {
+      if (chat.stored && !chat.following && chat.frozen === null && chat.state.status !== "idle") return true;
+    }
+    return false;
+  }
+
+  /** Brings the chats this core holds up to what other cores wrote. */
+  #follow(store: ChatStore): void {
+    const held = [...this.#chats.values()].filter((chat) => chat.stored);
+    if (held.length === 0) return;
+    const checks = store.checks(held.map((chat) => chat.id));
+    for (const chat of held) {
+      const check = checks.get(chat.id);
+      if (check && !chat.closed) this.#sync(chat, check, false);
+    }
+  }
+
+  #run<T>(chat: Chat, task: () => Promise<T>): Promise<T> {
+    chat.tasks++;
+    return chat.serial.run(task).finally(() => {
+      chat.tasks--;
+    });
   }
 }
 
@@ -1623,53 +1844,74 @@ function randomId(): string {
   return [...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** A message the agent never got, which the queue keeps instead of the log. */
+/** A message the agent never got, which the queue keeps instead of the blocks. */
 function isUnsent(item: ChatItem): boolean {
   return item.kind === "user" && item.failed !== undefined;
 }
 
-/** An item as the log keeps it once its turn ended: nothing waits or runs any more. */
+/** The notice that says why a chat takes no messages, which shows and is never written. */
+function isShownOnly(item: ChatItem): boolean {
+  return item.id === FROZEN_NOTICE;
+}
+
+function frozenNotice(text: string, tone: "info" | "warning"): ChatItem {
+  return { kind: "notice", id: FROZEN_NOTICE, tone, text, problem: null };
+}
+
+/** An item as a block keeps it once its turn ended: nothing waits or runs any more. */
 function finished(item: ChatItem): ChatItem {
   if (item.kind === "request" && item.state === "pending") return { ...item, state: "expired" };
   if (item.kind === "step" && item.state === "running") return { ...item, state: "stopped" };
   return item;
 }
 
-function emptyLog(id: string, blocks: number): ChatLog {
-  return { id, blocks, files: [], newest: [], unwritten: new Map() };
+/** The comments a queued message carries, and their round, as its chat item shows them. */
+function carriedOf(entry: { comments: string[]; round?: number }): { comments: string[]; round?: number } {
+  return entry.round === undefined
+    ? { comments: [...entry.comments] }
+    : { comments: [...entry.comments], round: entry.round };
 }
 
-function logFileName(start: number): string {
-  return `${String(start).padStart(6, "0")}.jsonl`;
+/** The items a saved list holds that this build can read; others are left out. */
+function parseItems(saved: readonly unknown[], chatId: string, log: (message: string) => void): ChatItem[] {
+  let skipped = 0;
+  const items = saved.flatMap((entry) => {
+    const parsed = chatItemSchema.safeParse(entry);
+    if (parsed.success) return [parsed.data];
+    skipped++;
+    return [];
+  });
+  if (skipped > 0) log(`Arcue left out ${skipped} items of the chat ${chatId} it could not read.`);
+  return items;
+}
+
+function blockItems(text: string, chatId: string, log: (message: string) => void): ChatItem[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    log(`Arcue left out a turn of the chat ${chatId} it could not read.`);
+    return [];
+  }
+  return Array.isArray(json) ? parseItems(json, chatId, log) : [];
 }
 
 /** A cursor for the part of a conversation before a block. */
-function cursorOf(log: string, block: number): string {
-  return `${log}:${block}`;
+function cursorOf(seq: number): string {
+  return `b${seq}`;
 }
 
-/** The block a cursor points at, or null when it comes from another conversation. */
-function blockOf(cursor: string, log: string): number | null {
-  const match = /^([^:]+):(\d+)$/.exec(cursor);
-  return match?.[1] === log ? Number(match[2]) : null;
-}
-
-function roundOfTag(tag: string | null): number | null {
-  const match = /^arcue:round-(\d+)$/.exec(tag ?? "");
+/** The block a cursor points at, or null for one that is no cursor. */
+function blockOf(cursor: string): number | null {
+  const match = /^b(\d{1,15})$/.exec(cursor);
   return match ? Number(match[1]) : null;
 }
 
-function commentsOf(input: AgentInput, rounds: ReadonlyMap<number, readonly string[]>): string[] {
-  return carriedBy(input.tag, rounds).comments;
-}
-
-/** The comments a message with this tag carries, and the round they were sent in. */
-function carriedBy(
-  tag: string | null,
-  rounds: ReadonlyMap<number, readonly string[]>,
-): { comments: string[]; round?: number } {
-  const round = roundOfTag(tag);
-  return round === null ? { comments: [] } : { comments: [...(rounds.get(round) ?? [])], round };
+/** The start of a chat's first message, or of the first comment it carries when it has no text, for the list. */
+function previewOf(text: string, asset: ChatAsset): string {
+  const first = asset.queued[0];
+  const shown = text.trim() !== "" ? text : first === undefined ? "" : (asset.commentText(first) ?? "");
+  return shown.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS);
 }
 
 /** A name the agent gave, as the chat shows it: its first line without quotes or a full stop; null when none is left. */
@@ -1705,17 +1947,17 @@ export function handoffText(items: readonly ChatItem[], name: string): string | 
 }
 
 /** The instructions again, for a conversation the agent started before they changed. */
-function briefing(asset: ChatAsset, tools: ToolServer | null): string {
-  return `Arcue's notes for this conversation, which replace any it gave before:\n${instructions(asset, tools)}`;
+function briefing(model: ModelContext, tools: ToolServer | null): string {
+  return `Arcue's notes for this conversation, which replace any it gave before:\n${instructions(model, tools)}`;
 }
 
-function instructions(asset: ChatAsset, tools: ToolServer | null): string {
+function instructions(model: ModelContext, tools: ToolServer | null): string {
   return [
     "You are working with the person in Arcue, an app for reviewing 3D models and animations.",
     'They talk to you in Arcue\'s chat, beside the model, so Arcue is where they already are: say "I opened the comparison", not "I opened it in Arcue".',
     "They are artists, not engineers. Tell them what you change on the model and how it looks, in a few plain words. Never name skills, tools, scripts, commands, files or programs such as Blender unless they ask: those are how Arcue works inside.",
-    `They are looking at ${asset.name} (${asset.path}).`,
-    ...(asset.summary ? [asset.summary] : []),
+    model.path === null ? null : `They are looking at ${model.name} (${model.path}).`,
+    model.summary,
     "Arcue adds what the person sees to their messages inside <arcue-review> tags: the clip, frame and camera, or a review round of comments on the model with the vertices, bones, frame and camera they point at, with screenshots attached as images. Rely on these before reading the model file.",
     "Arcue shows the model again whenever its file changes, so the person sees your edits. Comments are anchored to vertex numbers and mesh paths: keep the model's path and each mesh's name and parent, and when a change needs no new geometry, move vertices rather than adding, removing or reordering them.",
     "Don't write in .arcue/ except composition files: Arcue keeps its reviews there.",
@@ -1730,5 +1972,7 @@ function instructions(asset: ChatAsset, tools: ToolServer | null): string {
         ]
       : []),
     "When you need the person to choose or answer something, ask in your reply and end your turn. Never wait or sleep for their answer.",
-  ].join("\n");
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
 }

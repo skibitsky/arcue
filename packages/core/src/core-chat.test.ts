@@ -1,11 +1,9 @@
-import { AgentStartError, CodexProvider, type ToolServer } from "@arcue/agents";
-import { FakeCodex, FakeRpcError } from "@arcue/agents/testing";
-import type { ChatChange, ChatItem, ChatState, EventPayload } from "@arcue/protocol";
+import { FakeRpcError } from "@arcue/agents/testing";
+import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import type { MemoryPlatform } from "./memory-platform";
+import { blockItems, newChatId, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
 import { HELD_VERSIONS } from "./open-asset";
-import type { AgentHost } from "./platform";
 import {
   fakeAsset,
   HERO,
@@ -16,143 +14,35 @@ import {
   openAsset,
   pinComment,
   startTestCore,
-  type TestCore,
 } from "./test-support";
 
-interface ChatTest extends TestCore {
-  assetId: string;
-  fakes: FakeCodex[];
-  /** Whether each start of Codex used Arcue's own sign-in. */
-  starts: boolean[];
-  fake(): FakeCodex;
-  changes: ChatChange[];
-  state(): Promise<ChatState>;
-  settle(): Promise<void>;
-}
-
-async function setup(
-  options: {
-    /** Whether the sign-in Codex's other apps share is signed in; true unless a test says otherwise. */
-    signedIn?: boolean;
-    /** Whether Arcue's own sign-in for Codex is signed in. */
-    ownSignedIn?: boolean;
-    missing?: boolean;
-    readOnlyFolders?: string[];
-    prepare?: (fake: FakeCodex) => void;
-    /** Whether the person set Codex up in Arcue before; true unless a test says otherwise. */
-    connected?: boolean;
-    /** Whether that setup chose Arcue's own sign-in. */
-    ownSignIn?: boolean;
-    tools?: ToolServer;
-    log?: (line: string) => void;
-  } = {},
-): Promise<ChatTest> {
-  const fakes: FakeCodex[] = [];
-  const starts: boolean[] = [];
-  const agents: AgentHost = {
-    createProviders: ({ clock, log }) => [
-      new CodexProvider({
-        clock,
-        log,
-        clientVersion: "0.2.0",
-        ...(options.readOnlyFolders ? { readOnlyFolders: options.readOnlyFolders } : {}),
-        start: async ({ ownSignIn }) => {
-          if (options.missing) throw new AgentStartError("missing", "Codex is not installed.");
-          starts.push(ownSignIn);
-          const fake = new FakeCodex();
-          fake.signedIn = ownSignIn ? (options.ownSignedIn ?? false) : (options.signedIn ?? true);
-          options.prepare?.(fake);
-          fakes.push(fake);
-          return { channel: fake.channel };
-        },
-      }),
-    ],
-    ...(options.tools ? { tools: options.tools } : {}),
-  };
-  const connected = options.connected ?? true;
-  const settings: Record<string, string> = connected
-    ? {
-        "/app-data/settings.json": JSON.stringify({
-          agents: { codex: { connected, ...(options.ownSignIn ? { ownSignIn: true } : {}) } },
-        }),
-      }
-    : {};
-  const test = await startTestCore(
-    { ...heroFiles(), ...settings },
-    { agents, ...(options.log ? { core: { log: options.log } } : {}) },
-  );
-  const assetId = await openAsset(test);
-  const changes: ChatChange[] = [];
-  test.window.client.subscribe("chat.changed", (event: EventPayload<"chat.changed">) => {
-    if (event.assetId === assetId) changes.push(...event.changes);
-  });
-  const settle = async () => {
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-    await test.core.idle();
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-  };
-  return {
-    ...test,
-    assetId,
-    fakes,
-    starts,
-    fake: () => {
-      const last = fakes.at(-1);
-      if (!last) throw new Error("Codex has not started.");
-      return last;
-    },
-    changes,
-    state: () => test.window.client.query("chat.get", { assetId }),
-    settle,
-  };
-}
-
-async function untilIdle(test: ChatTest): Promise<ChatState> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    await test.settle();
-    test.clock.advance(100);
-    const state = await test.state();
-    if (state.status === "idle" && !state.loading) return state;
-  }
-  throw new Error(`The chat did not go idle: ${JSON.stringify(await test.state())}`);
-}
-
-async function untilIdleOf(test: ChatTest, assetId: string): Promise<ChatState> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    await test.settle();
-    test.clock.advance(100);
-    const state = await test.window.client.query("chat.get", { assetId });
-    if (state.status === "idle" && !state.loading) return state;
-  }
-  throw new Error("The chat did not go idle.");
-}
-
-function chunk<T>(list: readonly T[], size: number): T[][] {
-  return Array.from({ length: Math.ceil(list.length / size) }, (_, index) =>
-    list.slice(index * size, (index + 1) * size),
-  );
-}
-
-/** Every item the chat's log keeps, in order, read from its files. */
-async function loggedItems(test: { platform: MemoryPlatform }): Promise<ChatItem[]> {
-  const folder = `${HERO_REVIEW}/chat`;
-  const files = (await test.platform.list(folder)).map((entry) => entry.name).sort();
-  const items: ChatItem[] = [];
-  for (const file of files) {
-    for (const line of (await test.platform.readText(`${folder}/${file}`)).split("\n")) {
-      if (line !== "") items.push(...(JSON.parse(line) as { items: ChatItem[] }).items);
-    }
-  }
-  return items;
-}
+const setup = setupChat;
 
 describe("agents", () => {
-  it("reports no agents where none run, as in a browser", async () => {
-    const test = await startTestCore(heroFiles());
+  it("reports no agents where none run, as in a browser, and has no chats there", async () => {
+    const test = await startTestCore(heroFiles(), { database: true });
     const { providers } = await test.window.client.query("agent.status", {});
     expect(providers).toEqual([]);
     const assetId = await openAsset(test);
-    await expect(test.window.client.query("chat.get", { assetId })).rejects.toMatchObject({ code: "unavailable" });
+    const chatId = newChatId();
+    await expect(test.window.client.query("chat.get", { chatId })).rejects.toMatchObject({ code: "unavailable" });
+    await expect(test.window.client.execute("chat.send", { chatId, assetId, text: "Hi" })).rejects.toMatchObject({
+      code: "unavailable",
+      message: "Agents don't run here. Use the Arcue desktop app to chat.",
+    });
+    expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
+  });
+
+  it("has no chats where the host keeps no database", async () => {
+    const test = await setup({ database: false });
+    await expect(test.state()).rejects.toMatchObject({ code: "unavailable" });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable" });
+    for (const command of ["chat.rename", "chat.delete", "chat.restore", "chat.seen"] as const) {
+      const args = command === "chat.rename" ? { chatId: test.chatId, title: "Name" } : { chatId: test.chatId };
+      await expect(test.window.client.execute(command, args)).rejects.toMatchObject({ code: "unavailable" });
+    }
+    expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
+    expect(test.fakes).toEqual([]);
   });
 
   it("starts Codex only when a window checks it, and tells every window what it found", async () => {
@@ -249,11 +139,11 @@ describe("agents", () => {
       test.window.client.execute("agent.configure", { provider: "codex", model: "o-unknown" }),
     ).rejects.toThrow("doesn't offer");
     await test.window.client.execute("agent.configure", { provider: "codex", model: "gpt-5.5-mini" });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Small one" });
-    await untilIdle(test);
+    await test.send("Small one");
+    await test.untilIdle();
     await test.window.client.execute("agent.configure", { provider: "codex", model: null });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Default one" });
-    await untilIdle(test);
+    await test.send("Default one");
+    await test.untilIdle();
     const [first, second] = test.fake().keptCalls("turn/start");
     expect(first?.params).toMatchObject({ model: "gpt-5.5-mini", effort: "low" });
     expect(second?.params).toMatchObject({ model: "gpt-5.5", effort: "medium" });
@@ -271,20 +161,20 @@ describe("agents", () => {
       test.window.client.execute("agent.configure", { provider: "codex", model: "gpt-5.5-mini", effort: "high" }),
     ).rejects.toThrow("GPT-5.5 mini doesn't offer the effort high");
     await test.window.client.execute("agent.configure", { provider: "codex", effort: "high" });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Think hard" });
-    await untilIdle(test);
+    await test.send("Think hard");
+    await test.untilIdle();
     await test.window.client.execute("agent.configure", { provider: "codex", model: "gpt-5.5-mini" });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Small one" });
-    await untilIdle(test);
+    await test.send("Small one");
+    await test.untilIdle();
     expect((await test.window.client.query("settings.get", {})).agents).toEqual({
       codex: { connected: true, model: "gpt-5.5-mini", effort: "high" },
     });
     await test.window.client.execute("agent.configure", { provider: "codex", model: null });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Back to it" });
-    await untilIdle(test);
+    await test.send("Back to it");
+    await test.untilIdle();
     await test.window.client.execute("agent.configure", { provider: "codex", effort: null });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Default again" });
-    await untilIdle(test);
+    await test.send("Default again");
+    await test.untilIdle();
     expect(
       test
         .fake()
@@ -301,9 +191,7 @@ describe("agents", () => {
 
   it("refuses to chat with an agent the person hasn't set up in Arcue, even when Codex is signed in", async () => {
     const test = await setup({ connected: false });
-    await expect(test.window.client.execute("chat.send", { assetId: test.assetId, text: "Hi" })).rejects.toThrow(
-      "Set up ChatGPT",
-    );
+    await expect(test.send("Hi")).rejects.toThrow("Set up ChatGPT");
     expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toEqual([]);
   });
 });
@@ -314,17 +202,12 @@ describe("chat", () => {
     const { assetId } = test;
     const { commentId: pinned } = await test.core.client.execute("comment.create", pinComment(assetId));
     const { commentId: loose } = await test.core.client.execute("comment.create", looseComment(assetId));
-    expect((await test.state()).loading).toBe(true);
-    await test.settle();
-    expect((await test.state()).loading).toBe(false);
+    expect(await test.state()).toMatchObject({ loading: false, items: [], title: null });
+    expect(storedChat(test.sql(), test.chatId)).toBeNull();
 
-    const sent = await test.window.client.execute("chat.send", {
-      assetId,
-      text: "Fix these two",
-      itemId: "arcue:user:shown-1",
-    });
+    const sent = await test.send("Fix these two", { itemId: "arcue:user:shown-1" });
     expect(sent).toEqual({ delivered: "turn" });
-    const state = await untilIdle(test);
+    const state = await test.untilIdle();
 
     const review = await test.core.client.query("review.get", { assetId });
     expect(review.queue).toEqual([]);
@@ -353,20 +236,23 @@ describe("chat", () => {
       { kind: "agent", id: "turn-2/turn-2-reply", text: "Hello there" },
       { kind: "turn", id: "turn-2/turn", outcome: "completed", durationMs: 1000 },
     ]);
-    const chatFile = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
-    expect(chatFile).toEqual({
-      format: CHAT_FORMAT,
-      id: expect.stringMatching(/^chat_[0-9a-z]{26}$/),
-      revision: expect.any(String),
+    const stored = storedChat(test.sql(), test.chatId);
+    expect(stored?.row).toMatchObject({
       provider: "codex",
-      threadId: "thread-1",
-      queue: [],
-      log: { id: expect.any(String), blocks: 1, files: [0] },
-      items: [],
+      agent_thread: "thread-1",
+      status: "idle",
+      driver: null,
+      preview: "Fix these two",
     });
-    expect(await test.platform.readText(`${HERO_REVIEW}/chat/000000.jsonl`)).toBe(
-      `${JSON.stringify({ items: state.items })}\n`,
-    );
+    expect(stored?.head).toEqual({
+      format: CHAT_FORMAT,
+      queue: [],
+      items: [],
+      asset: expect.any(String),
+      cwd: "/work/game",
+    });
+    expect(stored?.blocks).toEqual([state.items]);
+    await expect(test.platform.exists(`${HERO_REVIEW}/chat.json`)).resolves.toBe(false);
   });
 
   it("compares the agent's change with the version the person had when they wrote, however often it saved", async () => {
@@ -381,15 +267,15 @@ describe("chat", () => {
       return (await test.core.client.execute("asset.reload", { assetId })).version;
     };
     const before = await save(0.05);
-    await test.window.client.execute("chat.send", { assetId, text: "Make it taller" });
-    await untilIdle(test);
+    await test.send("Make it taller");
+    await test.untilIdle();
     const saves = [];
     for (let step = 1; step <= HELD_VERSIONS + 1; step++) saves.push(await save(step / 10));
     expect((await summary())?.baseline).toBe(before);
     expect((await summary())?.earlierVersions).toContain(before);
 
-    await test.window.client.execute("chat.send", { assetId, text: "A bit more" });
-    await untilIdle(test);
+    await test.send("A bit more");
+    await test.untilIdle();
     await save(1);
     expect((await summary())?.baseline).toBe(saves.at(-1));
   });
@@ -407,8 +293,8 @@ describe("chat", () => {
     });
     const { assetId } = test;
     await test.core.client.execute("comment.create", pinComment(assetId));
-    await test.window.client.execute("chat.send", { assetId, text: "Make it wider" });
-    await untilIdle(test);
+    await test.send("Make it wider");
+    await test.untilIdle();
     await test.settle();
     expect((await test.state()).title).toBe("Wider thumb pose");
     expect(test.changes).toContainEqual({ type: "title", title: "Wider thumb pose" });
@@ -420,26 +306,25 @@ describe("chat", () => {
     expect(naming).toMatchObject({ model: "gpt-5.5-mini", effort: "low" });
     expect(test.fake().calls("thread/start").at(-1)?.params).toMatchObject({ ephemeral: true });
 
-    await test.window.client.execute("chat.send", { assetId, text: "And taller" });
-    await untilIdle(test);
+    await test.send("And taller");
+    await test.untilIdle();
     await test.settle();
     expect(asked).toHaveLength(1);
-    const chatFile = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
-    expect(chatFile.title).toBe("Wider thumb pose");
+    expect(storedChat(test.sql(), test.chatId)?.row.title).toBe("Wider thumb pose");
+    expect(test.listed.at(-1)).toMatchObject({ id: test.chatId, title: "Wider thumb pose" });
 
     await test.window.client.execute("asset.close", { assetId });
     const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
-    expect((await test.window.client.query("chat.get", { assetId: reopened })).title).toBe("Wider thumb pose");
+    expect((await test.state()).title).toBe("Wider thumb pose");
 
-    await test.window.client.execute("chat.clear", { assetId: reopened });
-    expect((await test.window.client.query("chat.get", { assetId: reopened })).title).toBeNull();
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "Shorter horns" });
-    await untilIdleOf(test, reopened);
+    const next = newChatId();
+    expect((await test.state(next)).title).toBeNull();
+    await test.send("Shorter horns", { chatId: next, assetId: reopened });
+    await test.untilIdle(next);
     await test.settle();
     expect(asked).toHaveLength(2);
     expect(asked[1]).toContain("Their message: Shorter horns");
+    expect((await test.state()).title).toBe("Wider thumb pose");
   });
 
   it("tells Codex about the model, and what the person looks at when a message carries no comments", async () => {
@@ -458,8 +343,8 @@ describe("chat", () => {
         outlineOpen: false,
       },
     });
-    await test.window.client.execute("chat.send", { assetId, text: "What is this?" });
-    await untilIdle(test);
+    await test.send("What is this?");
+    await test.untilIdle();
     const thread = test.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(thread).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "auto_review" });
     expect(thread.developerInstructions).toContain("The model has 1 mesh");
@@ -480,8 +365,8 @@ describe("chat", () => {
       guide: "arcue-app",
     };
     const test = await setup({ tools });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Hi" });
-    await untilIdle(test);
+    await test.send("Hi");
+    await test.untilIdle();
     const thread = test.fake().keptCalls("thread/start")[0]?.params as {
       developerInstructions: string;
       config: { mcp_servers: Record<string, { command: string; disabled_tools: string[] }> };
@@ -492,8 +377,8 @@ describe("chat", () => {
     expect(thread.developerInstructions).toContain("call open_model with compare: true");
 
     const without = await setup();
-    await without.window.client.execute("chat.send", { assetId: without.assetId, text: "Hi" });
-    await untilIdle(without);
+    await without.send("Hi");
+    await without.untilIdle();
     const plain = without.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(plain).not.toHaveProperty("config");
     expect(plain.developerInstructions).not.toContain("MCP server");
@@ -515,8 +400,8 @@ describe("chat", () => {
           turn.complete();
         }),
     });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Smaller head" });
-    await untilIdle(test);
+    await test.send("Smaller head");
+    await test.untilIdle();
     const records = lines
       .filter((line) => line.startsWith("chat-trace "))
       .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>);
@@ -542,7 +427,7 @@ describe("chat", () => {
         };
       },
     });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "go" });
+    await test.send("go");
     await test.settle();
     expect(test.changes.filter((change) => change.type === "append")).toEqual([]);
     test.clock.advance(100);
@@ -565,7 +450,7 @@ describe("chat", () => {
     });
     const events: EventPayload<"chat.changed">[] = [];
     test.window.client.subscribe("chat.changed", (event: EventPayload<"chat.changed">) => events.push(event));
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "go" });
+    await test.send("go");
     await test.settle();
     const read = await test.state();
     expect(read.items.at(-1)).toEqual({ kind: "agent", id: "turn-2/m", text: "first " });
@@ -580,7 +465,7 @@ describe("chat", () => {
 
   it("refuses an empty message", async () => {
     const test = await setup();
-    await expect(test.window.client.execute("chat.send", { assetId: test.assetId, text: "  " })).rejects.toMatchObject({
+    await expect(test.send("  ")).rejects.toMatchObject({
       code: "invalid-input",
     });
   });
@@ -590,12 +475,10 @@ describe("chat", () => {
     await test.window.client.execute("agent.check", { provider: "codex" });
     await test.settle();
     await test.core.client.execute("comment.create", pinComment(test.assetId));
-    await expect(test.window.client.execute("chat.send", { assetId: test.assetId, text: "Fix" })).rejects.toMatchObject(
-      {
-        code: "unavailable",
-        message: "Sign in to ChatGPT to chat.",
-      },
-    );
+    await expect(test.send("Fix")).rejects.toMatchObject({
+      code: "unavailable",
+      message: "Sign in to ChatGPT to chat.",
+    });
     const review = await test.core.client.query("review.get", { assetId: test.assetId });
     expect(review.queue).toHaveLength(1);
     expect(review.rounds).toEqual([]);
@@ -606,7 +489,7 @@ describe("chat", () => {
     await test.window.client.execute("agent.check", { provider: "codex" });
     await test.settle();
     expect((await test.window.client.query("agent.status", {})).providers[0]?.state).toBe("missing");
-    await expect(test.window.client.execute("chat.send", { assetId: test.assetId, text: "Hi" })).rejects.toMatchObject({
+    await expect(test.send("Hi")).rejects.toMatchObject({
       code: "unavailable",
       message: "Install ChatGPT to chat.",
     });
@@ -621,14 +504,13 @@ describe("chat", () => {
         };
       },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
     expect((await test.state()).status).toBe("working");
-    expect(await test.window.client.execute("chat.send", { assetId, text: "Also the tail" })).toEqual({
+    expect(await test.send("Also the tail")).toEqual({
       delivered: "steer",
     });
-    expect(await test.window.client.execute("chat.send", { assetId, text: "Then the head", when: "queue" })).toEqual({
+    expect(await test.send("Then the head", { when: "queue" })).toEqual({
       delivered: "queue",
     });
     let state = await test.state();
@@ -648,16 +530,15 @@ describe("chat", () => {
 
   it("holds the queue after a stop until the person resumes it", async () => {
     const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    await test.window.client.execute("chat.send", { assetId, text: "Later", when: "queue" });
-    await test.window.client.execute("chat.stop", { assetId });
+    await test.send("Later", { when: "queue" });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
     await test.settle();
     let state = await test.state();
     expect(state).toMatchObject({ status: "idle", paused: true, queue: [{ text: "Later" }] });
     expect(state.items.at(-1)).toMatchObject({ kind: "notice", tone: "info", text: "Stopped." });
-    await test.window.client.execute("chat.resume", { assetId });
+    await test.window.client.execute("chat.resume", { chatId: test.chatId });
     await test.settle();
     state = await test.state();
     expect(state).toMatchObject({ status: "working", paused: false, queue: [] });
@@ -665,12 +546,11 @@ describe("chat", () => {
 
   it("removes a queued message", async () => {
     const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    await test.window.client.execute("chat.send", { assetId, text: "Never mind", when: "queue" });
+    await test.send("Never mind", { when: "queue" });
     const [queued] = (await test.state()).queue;
-    expect(await test.window.client.execute("chat.unqueue", { assetId, id: queued?.id ?? "" })).toEqual({
+    expect(await test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: queued?.id ?? "" })).toEqual({
       queued: { id: queued?.id, text: "Never mind" },
     });
     expect((await test.state()).queue).toEqual([]);
@@ -686,23 +566,22 @@ describe("chat", () => {
         };
       },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Widen" });
+    await test.send("Widen");
     await test.settle();
     const state = await test.state();
     expect(state.status).toBe("waiting");
     const request = state.items.find((item) => item.kind === "request");
     expect(request).toMatchObject({ request: "edit", detail: "Write the FBX", state: "pending" });
     await test.window.client.execute("chat.answer", {
-      assetId,
+      chatId: test.chatId,
       itemId: request?.id ?? "",
       answer: { type: "decision", decision: "accept" },
     });
-    await untilIdle(test);
+    await test.untilIdle();
     expect(answer).toEqual({ decision: "accept" });
     await expect(
       test.window.client.execute("chat.answer", {
-        assetId,
+        chatId: test.chatId,
         itemId: request?.id ?? "",
         answer: { type: "decision", decision: "accept" },
       }),
@@ -716,8 +595,8 @@ describe("chat", () => {
           turn.complete("failed", { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded" });
       },
     });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "go" });
-    const state = await untilIdle(test);
+    await test.send("go");
+    const state = await test.untilIdle();
     expect(state.items.at(-1)).toMatchObject({
       kind: "notice",
       tone: "error",
@@ -726,74 +605,65 @@ describe("chat", () => {
     });
   });
 
-  it("shows the conversation it kept when the model opens again, before the agent starts, and goes on with it", async () => {
+  it("keeps the conversation when its model closes, and goes on with it on the model that opens again", async () => {
     const test = await setup();
-    const { assetId } = test;
-    await test.core.client.execute("comment.create", pinComment(assetId));
-    await test.window.client.execute("chat.send", { assetId, text: "Fix it" });
-    const before = await untilIdle(test);
-    await test.window.client.execute("asset.close", { assetId });
-    const fake = test.fake();
-    const resumes = fake.calls("thread/resume").length;
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
+    await test.send("One");
+    const before = await test.untilIdle();
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
     await test.settle();
-    const loaded = await test.window.client.query("chat.get", { assetId: reopened });
+    expect(await test.state()).toMatchObject({ status: "idle", items: before.items });
+    const reopened = await openAsset(test);
+    await test.send("Two", { assetId: reopened });
+    const after = await test.untilIdle();
+    expect(userTexts(after.items)).toEqual(["One", "Two"]);
+    expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
+    expect(test.fake().calls("thread/resume")).toHaveLength(0);
+  });
+
+  it("shows the conversation it kept after a restart before the agent starts, and goes on with it", async () => {
+    const test = await setup();
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("Fix it");
+    const before = await test.untilIdle();
+    const later = await restartChat(test);
+    const resumes = () => test.fakes.flatMap((fake) => fake.calls("thread/resume")).length;
+    const loaded = await later.state();
     expect(loaded.loading).toBe(false);
     expect(loaded.items).toEqual(before.items);
-    expect(fake.calls("thread/resume")).toHaveLength(resumes);
+    expect(resumes()).toBe(0);
 
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "And the tail" });
-    const after = await untilIdleOf(test, reopened);
-    expect(fake.calls("thread/resume").at(-1)?.params).toMatchObject({ threadId: "thread-1" });
+    await later.send("And the tail");
+    const after = await later.untilIdle();
+    expect(test.fake().calls("thread/resume").at(-1)?.params).toMatchObject({ threadId: "thread-1" });
     expect(after.items.slice(0, before.items.length)).toEqual(before.items);
     expect(after.items.at(-3)).toMatchObject({ kind: "user", text: "And the tail" });
   });
 
-  it("reads the conversation back from the agent for a chat an earlier build kept, with each message's comments", async () => {
-    const test = await setup();
-    const { assetId } = test;
-    const { commentId } = await test.core.client.execute("comment.create", pinComment(assetId));
-    await test.window.client.execute("chat.send", { assetId, text: "Fix it" });
-    await untilIdle(test);
-    await test.window.client.execute("asset.close", { assetId });
+  it("leaves the chat files an earlier build kept beside the review as they are", async () => {
+    const earlier = JSON.stringify({ format: 3, provider: "codex", threadId: "thread-7", queue: [], items: [] });
+    const test = await setup({
+      files: { [`${HERO_REVIEW}/chat.json`]: earlier, [`${HERO_REVIEW}/chat/000000.jsonl`]: "{}\n" },
+    });
+    await test.send("Fix it");
+    await test.untilIdle();
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
     await test.settle();
-    const path = `${HERO_REVIEW}/chat.json`;
-    const { items: _items, log: _log, ...earlier } = JSON.parse(await test.platform.readText(path));
-    await test.platform.writeFile(path, JSON.stringify(earlier));
-    await test.platform.remove(`${HERO_REVIEW}/chat`);
-    const fake = test.fake();
-    const reopened = await openAsset(test);
-    const state = await test.window.client.query("chat.get", { assetId: reopened });
-    expect(state.loading).toBe(true);
-    await test.settle();
-    const loaded = await test.window.client.query("chat.get", { assetId: reopened });
-    expect(loaded.loading).toBe(false);
-    expect(loaded.items).toEqual([
-      { kind: "user", id: "turn-2/turn-2-user", text: "Fix it", comments: [commentId], round: 1, delivery: "turn" },
-      { kind: "agent", id: "turn-2/turn-2-reply", text: "Hello there" },
-      { kind: "turn", id: "turn-2/turn", outcome: "completed", durationMs: 1000 },
-    ]);
-    expect(fake.calls("thread/resume")[0]?.params).toMatchObject({ threadId: "thread-1" });
-    expect(JSON.parse(await test.platform.readText(path)).items).toEqual([]);
-    expect(await loggedItems(test)).toEqual(loaded.items);
+    expect(await test.platform.readText(`${HERO_REVIEW}/chat.json`)).toBe(earlier);
+    expect(await test.platform.readText(`${HERO_REVIEW}/chat/000000.jsonl`)).toBe("{}\n");
+    expect((await test.window.client.query("chat.list", {})).chats.map((chat) => chat.id)).toEqual([test.chatId]);
   });
 
   it("gives a conversation it opens again the current instructions with the next message only", async () => {
     const test = await setup();
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "One" });
-    await untilIdle(test);
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
+    await test.send("One");
+    await test.untilIdle();
+    const later = await restartChat(test);
     for (const text of ["Two", "Three"]) {
-      await test.window.client.execute("chat.send", { assetId: reopened, text });
-      await untilIdleOf(test, reopened);
+      await later.send(text);
+      await later.untilIdle();
     }
-    const contexts = test
-      .fake()
-      .keptCalls("turn/start")
+    const contexts = test.fakes
+      .flatMap((fake) => fake.keptCalls("turn/start"))
       .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "");
     expect(contexts.map((context) => context.includes("Arcue's notes for this conversation"))).toEqual([
       false,
@@ -803,81 +673,88 @@ describe("chat", () => {
     expect(contexts[1]).toContain("The model has 1 mesh");
   });
 
-  it("keeps a reply that closing the model cut off, and tells the agent what it had said", async () => {
+  it("keeps a reply that quitting cut off, and tells the agent what it had said", async () => {
+    let hold = true;
     const test = await setup({
       prepare: (fake) =>
         (fake.onTurn = (turn) => {
+          if (!hold) return turn.complete();
           turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "" }, "started");
           turn.delta(`${turn.turnId}-reply`, "1. Basalt is volcanic.");
           return new Promise(() => undefined);
         }),
     });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Facts" });
+    await test.send("Facts");
     await test.settle();
     test.clock.advance(200);
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
     await test.settle();
-    const saved = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
-    expect(saved.running).toBe(true);
-    expect(saved.items.at(-1)).toEqual({ kind: "agent", id: "turn-2/turn-2-reply", text: "1. Basalt is volcanic." });
+    hold = false;
+    const later = await restartChat(test);
+    const saved = storedChat(test.sql(), test.chatId);
+    expect(saved?.head.running).toBe(true);
+    expect(saved?.head.items.at(-1)).toEqual({
+      kind: "agent",
+      id: "turn-2/turn-2-reply",
+      text: "1. Basalt is volcanic.",
+    });
+    expect((await later.window.client.query("chat.list", {})).chats).toMatchObject([
+      { id: test.chatId, status: "idle", unread: true },
+    ]);
 
-    const fake = test.fake();
-    fake.onTurn = (turn) => turn.complete();
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
     const shown = (items: readonly ChatItem[]) => items.map((item) => (item.kind === "notice" ? item.text : item.kind));
-    const loaded = await test.window.client.query("chat.get", { assetId: reopened });
-    expect(shown(loaded.items)).toEqual(["user", "agent", "Stopped before it finished."]);
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "Go on" });
-    await untilIdleOf(test, reopened);
-    const next = fake.keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
+    expect(shown((await later.state()).items)).toEqual(["user", "agent", "Stopped before it finished."]);
+    await later.send("Go on");
+    await later.untilIdle();
+    const next = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
     expect(next.input[1]?.text).toContain("It had said:\n1. Basalt is volcanic.");
     await test.settle();
-    const after = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
-    expect(after.running).toBeUndefined();
+    expect(storedChat(test.sql(), test.chatId)?.head).not.toHaveProperty("running");
 
-    await test.window.client.execute("asset.close", { assetId: reopened });
-    const again = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: again });
-    await test.settle();
-    const later = await test.window.client.query("chat.get", { assetId: again });
-    expect(shown(later.items)).toEqual(["user", "agent", "Stopped before it finished.", "user", "turn"]);
+    const again = await restartChat(test, later);
+    expect(shown((await again.state()).items)).toEqual([
+      "user",
+      "agent",
+      "Stopped before it finished.",
+      "user",
+      "turn",
+    ]);
   });
 
-  it("stops a running turn when its model closes", async () => {
+  it("keeps a running turn going when its model closes, and stops it when Arcue quits", async () => {
     const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
     await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.settle();
+    expect(test.fake().calls("turn/interrupt")).toHaveLength(0);
+    expect((await test.state()).status).toBe("working");
+    test.core.dispose();
     await test.settle();
     expect(test.fake().calls("turn/interrupt")).toHaveLength(1);
   });
 
-  it("clears the chat and starts a new conversation with the next message", async () => {
+  it("starts a new conversation in a new chat, and keeps the earlier chat", async () => {
     const test = await setup();
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "One" });
-    await untilIdle(test);
-    await test.window.client.execute("chat.clear", { assetId });
-    expect((await test.state()).items).toEqual([]);
-    await expect(test.platform.exists(`${HERO_REVIEW}/chat.json`)).resolves.toBe(false);
-    await test.window.client.execute("chat.send", { assetId, text: "Two" });
-    await untilIdle(test);
+    await test.send("One");
+    await test.untilIdle();
+    const other = newChatId();
+    await test.send("Two", { chatId: other });
+    const state = await test.untilIdle(other);
+    expect(userTexts(state.items)).toEqual(["Two"]);
+    expect(userTexts((await test.state()).items)).toEqual(["One"]);
     expect(test.fake().keptCalls("thread/start")).toHaveLength(2);
   });
 
   it("fails the running turn when Codex stops, and starts it again for the next message", async () => {
     const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
     test.fake().crash(null, "panicked");
     await test.settle();
     const state = await test.state();
     expect(state.status).toBe("idle");
     expect(state.items.at(-1)).toMatchObject({ kind: "notice", tone: "error", problem: { code: "stopped" } });
-    await test.window.client.execute("chat.send", { assetId, text: "Again" });
+    await test.send("Again");
     await test.settle();
     expect(test.fakes).toHaveLength(2);
     expect(test.fakes[1]?.calls("thread/resume")[0]?.params).toMatchObject({ threadId: "thread-1" });
@@ -904,9 +781,7 @@ describe("chat", () => {
     });
     const { assetId } = test;
     const { commentId } = await test.core.client.execute("comment.create", pinComment(assetId));
-    await expect(
-      test.window.client.execute("chat.send", { assetId, text: "Widen", itemId: "arcue:user:widen" }),
-    ).resolves.toEqual({ delivered: "turn" });
+    await expect(test.send("Widen", { itemId: "arcue:user:widen" })).resolves.toEqual({ delivered: "turn" });
     let state = await test.state();
     expect(state.status).toBe("working");
     expect(state.items).toEqual([
@@ -914,7 +789,7 @@ describe("chat", () => {
     ]);
     await test.settle();
     release();
-    state = await untilIdle(test);
+    state = await test.untilIdle();
     expect(state.items).toEqual([
       {
         kind: "user",
@@ -927,20 +802,19 @@ describe("chat", () => {
       },
     ]);
     expect(state).toMatchObject({ status: "idle", paused: true, queue: [] });
-    await expect(test.window.client.execute("chat.unqueue", { assetId, id: "arcue:user:widen" })).rejects.toThrow(
-      "Send it instead",
-    );
-    const chatFile = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
-    expect(chatFile.queue).toMatchObject([{ text: "Widen", itemId: "arcue:user:widen" }]);
-    const turnStarts = () => test.fakes.flatMap((fake) => fake.keptCalls("turn/start")).length;
     await expect(
-      test.window.client.execute("chat.send", { assetId, text: "Widen", itemId: "arcue:user:widen" }),
-    ).resolves.toEqual({ delivered: "queue" });
-    await test.window.client.execute("chat.resume", { assetId });
+      test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: "arcue:user:widen" }),
+    ).rejects.toThrow("Send it instead");
+    expect(storedChat(test.sql(), test.chatId)?.head.queue).toMatchObject([
+      { text: "Widen", itemId: "arcue:user:widen" },
+    ]);
+    const turnStarts = () => test.fakes.flatMap((fake) => fake.keptCalls("turn/start")).length;
+    await expect(test.send("Widen", { itemId: "arcue:user:widen" })).resolves.toEqual({ delivered: "queue" });
+    await test.window.client.execute("chat.resume", { chatId: test.chatId });
     await test.settle();
     expect(turnStarts()).toBe(1);
-    await test.window.client.execute("chat.resume", { assetId, itemId: "arcue:user:widen" });
-    await untilIdle(test);
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:widen" });
+    await test.untilIdle();
     const sent = test.fakes[1]?.keptCalls("turn/start")[0]?.params as { input: { type: string; text?: string }[] };
     expect(sent.input.map((part) => part.text ?? "").join("\n")).toContain("<arcue-review>");
     state = await test.state();
@@ -956,10 +830,8 @@ describe("chat", () => {
         turn: "turn-2",
       },
     ]);
-    await expect(
-      test.window.client.execute("chat.send", { assetId, text: "Widen", itemId: "arcue:user:widen" }),
-    ).resolves.toEqual({ delivered: "turn" });
-    await untilIdle(test);
+    await expect(test.send("Widen", { itemId: "arcue:user:widen" })).resolves.toEqual({ delivered: "turn" });
+    await test.untilIdle();
     expect(turnStarts()).toBe(2);
   });
 
@@ -970,12 +842,11 @@ describe("chat", () => {
         fake.refuseTurn = () => (refuse ? new FakeRpcError(-32600, "refused") : null);
       },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Taller", itemId: "arcue:user:taller" });
-    await untilIdle(test);
+    await test.send("Taller", { itemId: "arcue:user:taller" });
+    await test.untilIdle();
     refuse = false;
-    await test.window.client.execute("chat.send", { assetId, text: "Wider", itemId: "arcue:user:wider" });
-    await untilIdle(test);
+    await test.send("Wider", { itemId: "arcue:user:wider" });
+    await test.untilIdle();
     const texts = () =>
       test
         .fake()
@@ -988,8 +859,8 @@ describe("chat", () => {
       { id: "arcue:user:wider" },
     ]);
     expect(state.items.find((item) => item.id === "arcue:user:wider")).not.toHaveProperty("failed");
-    await test.window.client.execute("chat.resume", { assetId, itemId: "arcue:user:taller" });
-    await untilIdle(test);
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:taller" });
+    await test.untilIdle();
     expect(texts()).toEqual(["Taller", "Wider", "Taller"]);
     expect((await test.state()).items.filter((item) => item.kind === "user").map((item) => item.id)).toEqual([
       "arcue:user:wider",
@@ -1001,44 +872,30 @@ describe("chat", () => {
     const test = await setup({
       prepare: (fake) => fake.handle("turn/start", () => Promise.reject(new Error("refused"))),
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Hello", itemId: "arcue:user:hello" });
+    await test.send("Hello", { itemId: "arcue:user:hello" });
     await test.settle();
     expect((await test.state()).items.at(-1)).toMatchObject({ id: "arcue:user:hello", failed: expect.any(String) });
-    await test.window.client.execute("asset.close", { assetId });
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
-    const state = await test.window.client.query("chat.get", { assetId: reopened });
+    const later = await restartChat(test);
+    const state = await later.state();
     expect(state.items.at(-1)).toMatchObject({ kind: "user", id: "arcue:user:hello", text: "Hello" });
     expect(state).toMatchObject({ paused: true, queue: [] });
-    await test.window.client.execute("chat.unqueue", { assetId: reopened, id: "arcue:user:hello" });
-    expect(await test.window.client.query("chat.get", { assetId: reopened })).toMatchObject({
-      paused: false,
-      queue: [],
-      items: [],
-    });
+    await later.window.client.execute("chat.unqueue", { chatId: test.chatId, id: "arcue:user:hello" });
+    expect(await later.state()).toMatchObject({ paused: false, queue: [], items: [] });
   });
 
-  it("keeps waiting messages when the model closes, and holds them when it opens again", async () => {
+  it("keeps waiting messages after a restart, and holds them until the person goes on", async () => {
     const test = await setup({ prepare: (fake) => (fake.onTurn = () => undefined) });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    await test.window.client.execute("chat.send", { assetId, text: "Later", when: "queue" });
+    await test.send("Later", { when: "queue" });
     await test.settle();
-    await test.window.client.execute("asset.close", { assetId });
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
-    const state = await test.window.client.query("chat.get", { assetId: reopened });
-    expect(state).toMatchObject({ paused: true, queue: [{ text: "Later" }], loading: false });
-    await test.window.client.execute("chat.resume", { assetId: reopened });
+    const later = await restartChat(test);
+    expect(await later.state()).toMatchObject({ paused: true, queue: [{ text: "Later" }], loading: false });
+    await later.window.client.execute("chat.resume", { chatId: test.chatId });
     await test.settle();
     expect(
-      test
-        .fake()
-        .keptCalls("turn/start")
+      test.fakes
+        .flatMap((fake) => fake.keptCalls("turn/start"))
         .map((call) => (call.params as { input: { text: string }[] }).input[0]?.text),
     ).toEqual(["Start", "Later"]);
   });
@@ -1050,13 +907,12 @@ describe("chat", () => {
         fake.steerArrives = false;
       },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    expect(await test.window.client.execute("chat.send", { assetId, text: "Also the tail" })).toEqual({
+    expect(await test.send("Also the tail")).toEqual({
       delivered: "steer",
     });
-    await test.window.client.execute("chat.stop", { assetId });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
     await test.settle();
     expect(await test.state()).toMatchObject({ status: "idle", paused: true, queue: [{ text: "Also the tail" }] });
   });
@@ -1073,12 +929,11 @@ describe("chat", () => {
             }),
         ),
     });
-    const { assetId } = test;
-    await expect(test.window.client.execute("chat.send", { assetId, text: "Go" })).resolves.toEqual({
+    await expect(test.send("Go")).resolves.toEqual({
       delivered: "turn",
     });
     await test.settle();
-    await test.window.client.execute("chat.stop", { assetId });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
     release();
     await test.settle();
     const state = await test.state();
@@ -1087,145 +942,113 @@ describe("chat", () => {
     expect(test.fake().keptCalls("turn/start")).toHaveLength(0);
   });
 
-  it("keeps a chat.json it cannot read as it is, and says so, until the person starts a new chat", async () => {
+  it("keeps a chat it cannot read as it is, and says so, until the person starts a new chat", async () => {
     const test = await setup();
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
-    await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, "{ not json");
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
-    expect(await test.window.client.query("chat.get", { assetId: reopened })).toMatchObject({
-      loading: false,
-      items: [{ kind: "notice", tone: "warning", text: expect.stringContaining("couldn't read this chat") }],
-      queue: [],
+    await test.send("One");
+    await test.untilIdle();
+    const later = await restartChat(test);
+    test.sql().run("UPDATE chat SET head = ? WHERE id = ?", ["{ not json", test.chatId]);
+    const state = await later.state();
+    expect(state).toMatchObject({ loading: false, queue: [] });
+    expect(userTexts(state.items)).toEqual(["One"]);
+    expect(state.items.at(-1)).toMatchObject({
+      kind: "notice",
+      tone: "warning",
+      text: expect.stringContaining("couldn't read this chat"),
     });
-    await expect(test.window.client.execute("chat.send", { assetId: reopened, text: "Hi" })).rejects.toThrow(
-      "couldn't read this chat",
-    );
+    await expect(later.send("Hi")).rejects.toThrow("couldn't read this chat");
     test.clock.advance(10_000);
     await test.settle();
-    expect(await test.platform.readText(`${HERO_REVIEW}/chat.json`)).toBe("{ not json");
+    expect(test.sql().get("SELECT head FROM chat WHERE id = ?", [test.chatId])?.head).toBe("{ not json");
 
-    await test.window.client.execute("chat.clear", { assetId: reopened });
-    await expect(test.window.client.execute("chat.send", { assetId: reopened, text: "Hi" })).resolves.toEqual({
-      delivered: "turn",
-    });
-    await untilIdleOf(test, reopened);
-    expect(JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`))).toMatchObject({ format: CHAT_FORMAT });
+    const other = newChatId();
+    await expect(later.send("Hi", { chatId: other })).resolves.toEqual({ delivered: "turn" });
+    expect(userTexts((await later.untilIdle(other)).items)).toEqual(["Hi"]);
+  });
+
+  it("keeps a chat whose earlier turns it cannot read, and shows the rest", async () => {
+    const test = await setup();
+    for (const text of ["One", "Two"]) {
+      await test.send(text);
+      await test.untilIdle();
+    }
+    const later = await restartChat(test);
+    test.sql().run("UPDATE chat_block SET items = ? WHERE chat_id = ? AND seq = 0", ["[{", test.chatId]);
+    expect(userTexts((await later.state()).items)).toEqual(["Two"]);
+    await later.send("Three");
+    expect(userTexts((await later.untilIdle()).items)).toEqual(["Two", "Three"]);
   });
 
   it("keeps a chat a newer Arcue saved as it is, and asks to update", async () => {
     const test = await setup();
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
-    const newer = JSON.stringify({
-      format: CHAT_FORMAT + 1,
-      provider: "codex",
-      threadId: "thread-7",
-      queue: [],
-      items: [],
+    await test.send("One");
+    await test.untilIdle();
+    const later = await restartChat(test);
+    const newer = JSON.stringify({ format: CHAT_FORMAT + 1, queue: [], items: [] });
+    test.sql().run("UPDATE chat SET head = ? WHERE id = ?", [newer, test.chatId]);
+    const state = await later.state();
+    expect(state.frozen).toContain("newer version of Arcue");
+    expect(state.items.at(-1)).toMatchObject({
+      kind: "notice",
+      text: expect.stringContaining("newer version of Arcue"),
     });
-    await test.platform.writeFile(`${HERO_REVIEW}/chat.json`, newer);
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
+    await expect(later.send("Hi")).rejects.toThrow("newer version of Arcue");
+    test.clock.advance(10_000);
     await test.settle();
-    expect(await test.window.client.query("chat.get", { assetId: reopened })).toMatchObject({
-      items: [{ kind: "notice", text: expect.stringContaining("newer version of Arcue") }],
-      frozen: expect.stringContaining("newer version of Arcue"),
-    });
-    await expect(test.window.client.execute("chat.send", { assetId: reopened, text: "Hi" })).rejects.toThrow(
-      "newer version of Arcue",
-    );
-    expect(await test.platform.readText(`${HERO_REVIEW}/chat.json`)).toBe(newer);
+    expect(test.sql().get("SELECT head FROM chat WHERE id = ?", [test.chatId])?.head).toBe(newer);
   });
 
-  it("opens a long chat with its latest turns, and reads the earlier ones a file at a time", async () => {
+  it("opens a long chat with its latest turns, and reads the earlier ones a page at a time", async () => {
     const test = await setup();
     for (let turn = 1; turn <= 40; turn++) {
-      await test.window.client.execute("chat.send", { assetId: test.assetId, text: `Message ${turn}` });
-      await untilIdle(test);
+      await test.send(`Message ${turn}`);
+      await test.untilIdle();
     }
     const whole = (await test.state()).items;
     expect(whole).toHaveLength(120);
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
     await test.settle();
-    expect((await test.platform.list(`${HERO_REVIEW}/chat`)).map((entry) => entry.name)).toEqual([
-      "000000.jsonl",
-      "000016.jsonl",
-      "000032.jsonl",
-    ]);
-    expect(JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`))).toMatchObject({
-      log: { blocks: 40 },
-      items: [],
-    });
-    expect(await loggedItems(test)).toEqual(whole);
+    const stored = storedChat(test.sql(), test.chatId);
+    expect(stored?.blocks).toHaveLength(40);
+    expect(stored?.head.items).toEqual([]);
+    expect(stored?.blocks.flat()).toEqual(whole);
 
-    const reopened = await openAsset(test);
-    const latest = await untilIdleOf(test, reopened);
-    expect(latest.items).toEqual(whole.slice(-24));
-    expect(test.fake().calls("thread/resume")).toHaveLength(0);
+    const later = await restartChat(test);
+    const latest = await later.state();
+    expect(latest.items).toEqual(whole.slice(-42));
     const pages: ChatItem[][] = [];
     let before = latest.earlier;
     while (before !== null) {
-      const page = await test.window.client.query("chat.earlier", { assetId: reopened, before });
+      const page = await later.window.client.query("chat.earlier", { chatId: test.chatId, before });
       pages.unshift(page.items);
       before = page.earlier;
     }
-    expect(pages.map((page) => page.length)).toEqual([48, 48]);
+    expect(pages.map((page) => page.length)).toEqual([36, 42]);
     expect([...pages.flat(), ...latest.items]).toEqual(whole);
 
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "Message 41" });
-    await untilIdleOf(test, reopened);
+    await later.send("Message 41");
+    await later.untilIdle();
     await test.settle();
-    expect((await loggedItems(test)).length).toBe(123);
-    const firstFile = chunk(pages[0] ?? [], 3).map((items) => JSON.stringify({ items }));
-    expect(await test.platform.readText(`${HERO_REVIEW}/chat/000000.jsonl`)).toBe(`${firstFile.join("\n")}\n`);
-
-    const cursor = (await test.window.client.query("chat.get", { assetId: reopened })).earlier;
-    await test.window.client.execute("chat.clear", { assetId: reopened });
-    await test.settle();
-    await expect(test.platform.exists(`${HERO_REVIEW}/chat`)).resolves.toBe(false);
+    expect(blockItems(test.sql(), test.chatId)).toHaveLength(123);
+    const again = await later.window.client.query("chat.earlier", {
+      chatId: test.chatId,
+      before: latest.earlier ?? "",
+    });
+    expect(again.items).toEqual(pages[1]);
     await expect(
-      test.window.client.query("chat.earlier", { assetId: reopened, before: cursor ?? "" }),
+      later.window.client.query("chat.earlier", { chatId: newChatId(), before: latest.earlier ?? "" }),
     ).resolves.toEqual({ items: [], earlier: null });
-  });
-
-  it("leaves out turns a log file has past the count chat.json gives, as when Arcue closed between the two", async () => {
-    const test = await setup();
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "One" });
-    await untilIdle(test);
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
-    await test.settle();
-    const file = `${HERO_REVIEW}/chat/000000.jsonl`;
-    const stray = { kind: "agent", id: "stray", text: "Never counted" };
-    await test.platform.writeFile(file, `${await test.platform.readText(file)}${JSON.stringify({ items: [stray] })}\n`);
-    const reopened = await openAsset(test);
-    const state = await untilIdleOf(test, reopened);
-    expect(state.items.map((item) => item.id)).not.toContain("stray");
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "Two" });
-    await untilIdleOf(test, reopened);
-    await test.settle();
-    const logged = await loggedItems(test);
-    expect(logged.map((item) => item.id)).not.toContain("stray");
-    expect(logged.filter((item) => item.kind === "user").map((item) => item.kind === "user" && item.text)).toEqual([
-      "One",
-      "Two",
-    ]);
   });
 
   it("says so when Codex no longer has the earlier conversation", async () => {
     const test = await setup();
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "One" });
-    await untilIdle(test);
-    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.send("One");
+    await test.untilIdle();
     test.fake().threads.delete("thread-1");
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
-    const state = await test.window.client.query("chat.get", { assetId: reopened });
-    expect(state.items.map((item) => item.kind)).toEqual(["user", "agent", "turn"]);
+    const later = await restartChat(test);
+    expect((await later.state()).items.map((item) => item.kind)).toEqual(["user", "agent", "turn"]);
 
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "Two" });
-    const after = await untilIdleOf(test, reopened);
+    await later.send("Two");
+    const after = await later.untilIdle();
     expect(after.items.map((item) => item.kind)).toEqual(["user", "agent", "turn", "user", "notice", "agent", "turn"]);
     expect(after.items[4]).toMatchObject({
       text: "ChatGPT no longer had the earlier conversation, so a new one starts from the messages.",
@@ -1239,8 +1062,8 @@ describe("chat", () => {
 
   it("tells the person when Codex can only read where the model is", async () => {
     const test = await setup({ readOnlyFolders: ["/work/game"] });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Fix" });
-    const state = await untilIdle(test);
+    await test.send("Fix");
+    const state = await test.untilIdle();
     expect(test.fake().keptCalls("thread/start")[0]?.params).toMatchObject({ sandbox: "read-only" });
     expect(state.items.slice(0, 2)).toMatchObject([
       { kind: "user", text: "Fix" },
@@ -1259,23 +1082,22 @@ describe("chat", () => {
         };
       },
     });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Build" });
+    await test.send("Build");
     await test.settle();
     expect((await test.state()).items.find((item) => item.kind === "step")).toMatchObject({ state: "running" });
-    await test.window.client.execute("chat.stop", { assetId: test.assetId });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
     await test.settle();
     expect((await test.state()).items.find((item) => item.kind === "step")).toMatchObject({ state: "stopped" });
   });
 
   it("opens the conversation again after Codex let go of it", async () => {
     const test = await setup();
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "One" });
-    await untilIdle(test);
+    await test.send("One");
+    await test.untilIdle();
     test.fake().notify("thread/closed", { threadId: "thread-1" });
     await test.settle();
-    await test.window.client.execute("chat.send", { assetId, text: "Two" });
-    await untilIdle(test);
+    await test.send("Two");
+    await test.untilIdle();
     expect(test.fake().calls("thread/resume")[0]?.params).toMatchObject({ threadId: "thread-1" });
     expect(test.fakes).toHaveLength(1);
   });

@@ -44,9 +44,11 @@ import {
 } from "@arcue/protocol";
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
-import { blockedBy, ChatService, type SentRound } from "./chat";
+import { standInAssetKey } from "./asset-key";
+import { blockedBy, type ChatAsset, ChatService, type SentRound } from "./chat";
 import { describeModel, describeView } from "./chat-context";
-import { CommentIds } from "./comment-ids";
+import { ChatStore } from "./chat-store";
+import { CommentIds, Ulids } from "./comment-ids";
 import {
   hasExtension,
   isConventionAnimation,
@@ -265,6 +267,10 @@ export class ArcueCore {
   readonly #chats: ChatService;
   /** Arcue's own database, where the host keeps one; null in a browser. */
   #database: ArcueDatabase | null = null;
+  /** The chats of the database, as this core reads and writes them. */
+  #chatStore: ChatStore | null = null;
+  /** The permanent id of each open asset, once something asked for it. */
+  readonly #assetKeys = new WeakMap<OpenAsset, string>();
   readonly #history: VersionHistory;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
@@ -316,6 +322,7 @@ export class ArcueCore {
     }
     this.#chats = new ChatService({
       platform: options.platform,
+      store: () => this.#chatStore,
       providers: [...this.#providers.values()],
       log,
       connected: (provider) => this.#settings.current.agents?.[provider.id]?.connected === true,
@@ -324,21 +331,18 @@ export class ArcueCore {
         const { model, effort } = agentChoice(provider.status, this.#settings.current.agents?.[provider.id]);
         return { ...(model ? { model: model.id } : {}), ...(effort ? { effort: effort.id } : {}) };
       },
-      asset: (assetId) => {
+      open: (assetId) => {
         const asset = this.#asset(assetId);
-        const review = asset.session.review;
-        return {
-          path: asset.path,
-          name: asset.name,
-          location: asset.session.location,
-          queued: review.queue,
-          commentText: (commentId) => review.comments.find((comment) => comment.id === commentId)?.text ?? null,
-          startTurn: (cause) => asset.startTurn(cause, this.#platform.clock.now()),
-          endTurn: () => asset.endTurn(this.#platform.clock.now()),
-          rounds: new Map(review.rounds.map((round) => [round.number, round.comments])),
-          summary: asset.scene ? describeModel(asset.scene) : null,
-          view: describeView(asset.scene, asset.viewState),
-        };
+        return { key: this.#assetKey(assetId), asset: this.#chatAsset(asset) };
+      },
+      asset: (key) => {
+        for (const asset of this.#assets.values()) {
+          if (asset.ending) continue;
+          try {
+            if (this.#assetKey(asset.id) === key) return this.#chatAsset(asset);
+          } catch {}
+        }
+        return null;
       },
       sendRound: (assetId) => {
         const asset = this.#asset(assetId);
@@ -348,7 +352,9 @@ export class ArcueCore {
           return sent;
         });
       },
-      emit: (assetId, version, changes) => this.registry.emit("chat.changed", { assetId, version, changes }),
+      changed: (chatId, version, changes) => this.registry.emit("chat.changed", { chatId, version, changes }),
+      listed: (chat) => this.registry.emit("chat.listed", { chat }),
+      removed: (chatId) => this.registry.emit("chat.removed", { chatId }),
       onError: (error) => this.#onError(error),
     });
     this.#registerHandlers();
@@ -428,6 +434,7 @@ export class ArcueCore {
     }
     this.#assets.clear();
     this.#settings.dispose();
+    this.#chatStore = null;
     this.#database?.close();
     this.#database = null;
     for (const unregister of this.#unregister.splice(0)) unregister();
@@ -439,6 +446,40 @@ export class ArcueCore {
     if (!open) return;
     const clock = this.#platform.clock;
     this.#database = ArcueDatabase.open(open.call(this.#platform), { log: this.#log, now: () => clock.now() });
+    this.#chatStore = new ChatStore(this.#database, new Ulids("core_").next(clock.now()));
+  }
+
+  /**
+   * The permanent id of an open asset, which chats name their models by.
+   * STAND-IN: step 1's permanent asset id replaces `standInAssetKey` here.
+   */
+  #assetKey(assetId: string): string {
+    const asset = this.#asset(assetId);
+    const known = this.#assetKeys.get(asset);
+    if (known !== undefined) return known;
+    const database = this.#database;
+    if (database === null) throw new ArcueError("unavailable", "Arcue keeps no data for chats here.");
+    const key = standInAssetKey(database, asset.path, asset.session.location.workspaceRoot, this.#platform.clock.now());
+    this.#assetKeys.set(asset, key);
+    return key;
+  }
+
+  /** What a chat needs to know about an open asset. */
+  #chatAsset(asset: OpenAsset): ChatAsset {
+    const review = asset.session.review;
+    const clock = this.#platform.clock;
+    return {
+      id: asset.id,
+      path: asset.path,
+      name: asset.name,
+      cwd: asset.session.location.workspaceRoot ?? dirname(asset.path),
+      queued: review.queue,
+      commentText: (commentId) => review.comments.find((comment) => comment.id === commentId)?.text ?? null,
+      startTurn: (cause, startedAt) => asset.startTurn(cause, startedAt),
+      endTurn: (message) => asset.endTurn(message, clock.now()),
+      summary: asset.scene ? describeModel(asset.scene) : null,
+      view: describeView(asset.scene, asset.viewState),
+    };
   }
 
   #registerHandlers(): void {
@@ -571,14 +612,20 @@ export class ArcueCore {
       registry.handleCommand("agent.restart", async (args) => {
         await this.#agent(args.provider, (provider) => provider.restart());
       }),
-      registry.handleQuery("chat.get", (args) => this.#chats.get(args.assetId)),
-      registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.assetId, args.before)),
-      registry.handleCommand("chat.send", (args) => this.#chats.send(args.assetId, args.text, args.when, args.itemId)),
-      registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.assetId)),
-      registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.assetId, args.itemId)),
-      registry.handleCommand("chat.unqueue", (args) => ({ queued: this.#chats.unqueue(args.assetId, args.id) })),
-      registry.handleCommand("chat.answer", (args) => this.#chats.answer(args.assetId, args.itemId, args.answer)),
-      registry.handleCommand("chat.clear", (args) => this.#chats.clear(args.assetId)),
+      registry.handleQuery("chat.get", (args) => this.#chats.get(args.chatId)),
+      registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.chatId, args.before)),
+      registry.handleQuery("chat.list", (args) => this.#chats.list(args)),
+      registry.handleCommand("chat.send", (args) =>
+        this.#chats.send(args.chatId, args.assetId, args.text, args.when, args.itemId),
+      ),
+      registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.chatId)),
+      registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.chatId, args.itemId)),
+      registry.handleCommand("chat.unqueue", (args) => ({ queued: this.#chats.unqueue(args.chatId, args.id) })),
+      registry.handleCommand("chat.answer", (args) => this.#chats.answer(args.chatId, args.itemId, args.answer)),
+      registry.handleCommand("chat.rename", (args) => this.#chats.rename(args.chatId, args.title)),
+      registry.handleCommand("chat.delete", (args) => this.#chats.delete(args.chatId)),
+      registry.handleCommand("chat.restore", (args) => this.#chats.restore(args.chatId)),
+      registry.handleCommand("chat.seen", (args) => this.#chats.seen(args.chatId)),
       registry.handleQuery("asset.list", () => ({ assets: [...this.#assets.values()].map((asset) => asset.summary) })),
       registry.handleQuery("review.get", (args) => this.#asset(args.assetId).session.review),
       registry.handleQuery("review.candidates", (args) => ({ candidates: this.#asset(args.assetId).candidates })),
@@ -1157,6 +1204,7 @@ export class ArcueCore {
       throw error;
     }
     asset.opened = true;
+    this.#chats.assetOpened(asset.id);
     this.registry.emit("asset.opened", { asset: asset.summary });
     if (asset.closing) throw new ArcueError("conflict", `${asset.name} was closed as it opened.`);
     if (earlier.moved !== null) {
@@ -1386,7 +1434,6 @@ export class ArcueCore {
 
   #stop(asset: OpenAsset): void {
     asset.closed = true;
-    this.#chats.close(asset.id);
     for (const stop of asset.stopWatching.splice(0)) stop();
     for (const stop of asset.compositionWatchers.values()) stop();
     asset.compositionWatchers.clear();

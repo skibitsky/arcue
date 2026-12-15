@@ -1,11 +1,10 @@
-import { CodexProvider } from "@arcue/agents";
-import { FakeCodex, type TurnScript } from "@arcue/agents/testing";
+import type { TurnScript } from "@arcue/agents/testing";
 import type { ChangeEntry, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
+import { type ChatTest, setupChat } from "./chat-test-support";
 import { ArcueCore } from "./core";
 import { OBJECT_GRACE_MS, sha256Of } from "./objects";
 import { HELD_VERSIONS } from "./open-asset";
-import type { AgentHost } from "./platform";
 import {
   type FakeAssetSpec,
   FakeWindow,
@@ -186,55 +185,13 @@ describe("the change history", () => {
   });
 });
 
-interface ChatTest extends TestCore {
-  assetId: string;
-  fake(): FakeCodex;
-}
-
-async function chatSetup(onTurn: (turn: TurnScript) => void | Promise<void>): Promise<ChatTest> {
-  const fakes: FakeCodex[] = [];
-  const agents: AgentHost = {
-    createProviders: ({ clock, log }) => [
-      new CodexProvider({
-        clock,
-        log,
-        clientVersion: "0.2.0",
-        start: async () => {
-          const fake = new FakeCodex();
-          fake.signedIn = true;
-          fake.onTurn = onTurn;
-          fake.onEphemeralTurn = () => undefined;
-          fakes.push(fake);
-          return { channel: fake.channel };
-        },
-      }),
-    ],
-  };
-  const test = await startTestCore(
-    { ...heroFiles(), "/app-data/settings.json": JSON.stringify({ agents: { codex: { connected: true } } }) },
-    { agents },
-  );
-  const assetId = await openAsset(test);
-  return {
-    ...test,
-    assetId,
-    fake: () => {
-      const fake = fakes.at(-1);
-      if (!fake) throw new Error("Codex has not started.");
-      return fake;
+function chatSetup(onTurn: (turn: TurnScript) => void | Promise<void>): Promise<ChatTest> {
+  return setupChat({
+    prepare: (fake) => {
+      fake.onTurn = onTurn;
+      fake.onEphemeralTurn = () => undefined;
     },
-  };
-}
-
-async function idle(test: ChatTest): Promise<void> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-    await test.core.idle();
-    test.clock.advance(100);
-    const state = await test.window.client.query("chat.get", { assetId: test.assetId });
-    if (state.status === "idle" && !state.loading) return;
-  }
-  throw new Error("The chat did not go idle.");
+  });
 }
 
 async function untilTurn(test: ChatTest): Promise<void> {
@@ -256,13 +213,12 @@ describe("changes an agent makes", () => {
     await test.core.client.execute("comment.create", looseComment(assetId));
     await test.core.idle();
     const original = (await changes(test, assetId)).changes[0]?.to;
-    await test.window.client.execute("chat.send", { assetId, text: "Make it taller", itemId: "arcue:user:taller" });
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
     await untilTurn(test);
     await exportVersion(test, assetId, raised(0.1));
     const last = await exportVersion(test, assetId, raised(0.2));
     finish();
-    await idle(test);
-    const chat = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`)) as { id: string };
+    await test.untilIdle();
     const list = (await changes(test, assetId)).changes;
     expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({
@@ -270,7 +226,7 @@ describe("changes an agent makes", () => {
       to: last,
       cause: {
         kind: "chat",
-        chat: chat.id,
+        chat: test.chatId,
         message: "arcue:user:taller",
         text: "Make it taller",
         round: 1,
@@ -288,8 +244,8 @@ describe("changes an agent makes", () => {
     const test = await chatSetup((turn) => turn.complete());
     const { assetId } = test;
     await test.core.idle();
-    await test.window.client.execute("chat.send", { assetId, text: "Try a pose", itemId: "arcue:user:pose" });
-    await idle(test);
+    await test.send("Try a pose", { itemId: "arcue:user:pose" });
+    await test.untilIdle();
     await exportVersion(test, assetId, raised(0.1));
     const list = (await changes(test, assetId)).changes;
     expect(list.map((change) => change.cause.kind)).toEqual(["chat", "opened"]);
@@ -297,5 +253,31 @@ describe("changes an agent makes", () => {
     await exportVersion(test, assetId, heroSpec);
     expect(events).toEqual([null]);
     expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual(["opened"]);
+  });
+  it("names the change of a turn that went on while its model was closed after the message, once the model opens", async () => {
+    let finish: () => void = () => undefined;
+    const test = await chatSetup((turn) => {
+      finish = () => turn.complete();
+    });
+    await test.core.idle();
+    const original = (await changes(test, test.assetId)).changes[0]?.to;
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
+    await untilTurn(test);
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.core.idle();
+    await test.platform.writeFile(HERO, fakeAsset(raised(0.1)));
+    const reopened = await openAsset(test);
+    await test.core.idle();
+    const last = await exportVersion(test, reopened, raised(0.2));
+    expect((await test.state()).status).toBe("working");
+    finish();
+    await test.untilIdle();
+    const list = (await changes(test, reopened)).changes;
+    expect(list.map((change) => change.cause.kind)).toEqual(["chat", "opened"]);
+    expect(list[0]).toMatchObject({
+      from: original,
+      to: last,
+      cause: { kind: "chat", chat: test.chatId, message: "arcue:user:taller", text: "Make it taller" },
+    });
   });
 });

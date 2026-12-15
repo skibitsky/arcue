@@ -1,0 +1,170 @@
+import type { TurnScript } from "@arcue/agents/testing";
+import type { ChatChange } from "@arcue/protocol";
+import { describe, expect, it } from "vitest";
+import { DRIVER_STALE_MS } from "./chat";
+import { pump, restartChat, secondChatCore, setupChat, storedChat, userTexts } from "./chat-test-support";
+
+const BUSY = "This chat is working in another Arcue. You can write here once it's done.";
+
+describe("a chat in two cores", () => {
+  it("shows a chat the other core drives as it goes, takes nothing for it, and goes on with it after", async () => {
+    let finish: (() => void) | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          if (finish !== null) return turn.complete();
+          turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "" }, "started");
+          turn.delta(`${turn.turnId}-reply`, "Working on it");
+          finish = () => {
+            turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "Done" });
+            turn.complete();
+          };
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    test.clock.advance(3_000);
+    await test.settle();
+    const second = await secondChatCore(test);
+    const changes: ChatChange[] = [];
+    second.window.client.subscribe("chat.changed", (event) => changes.push(...event.changes));
+    const following = await second.state();
+    expect(following).toMatchObject({ status: "working", frozen: BUSY });
+    expect(following.items.slice(0, 2)).toMatchObject([
+      { kind: "user", text: "Start" },
+      { kind: "agent", text: "Working on it" },
+    ]);
+    await expect(second.send("Me too")).rejects.toThrow(BUSY);
+    await expect(second.window.client.execute("chat.stop", { chatId: test.chatId })).rejects.toThrow(BUSY);
+    expect(storedChat(test.sql(), test.chatId)?.head.queue).toEqual([]);
+
+    (finish as (() => void) | null)?.();
+    const done = await test.untilIdle();
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(changes.some((change) => change.type === "reset")).toBe(true);
+    const after = await second.state();
+    expect(after).toMatchObject({ status: "idle", frozen: null });
+    expect(after.items).toEqual(done.items);
+
+    await second.send("Next");
+    await second.untilIdle();
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(userTexts((await test.state()).items)).toEqual(["Start", "Next"]);
+    expect(test.fakes.flatMap((fake) => fake.keptCalls("thread/start"))).toHaveLength(1);
+  });
+
+  it("keeps what another core wrote, and stops saving the chat that would replace it", async () => {
+    let finish: (() => void) | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          if (finish !== null) return turn.complete();
+          turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "" }, "started");
+          finish = () => {
+            turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "Mine" });
+            turn.complete();
+          };
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    const elsewhere = JSON.stringify({ format: 1, queue: [], items: [] });
+    test
+      .sql()
+      .run("UPDATE chat SET head = ?, revision = revision + 1, status = 'idle', driver = NULL WHERE id = ?", [
+        elsewhere,
+        test.chatId,
+      ]);
+    (finish as (() => void) | null)?.();
+    await pump(test);
+    const shown = test.changes.flatMap((change) => (change.type === "reset" ? [change.state] : [])).at(-1);
+    expect(shown).toMatchObject({
+      status: "idle",
+      frozen: "This chat changed in another Arcue. Open it again to go on.",
+    });
+    expect(shown?.items.at(-1)).toMatchObject({ kind: "notice", tone: "warning" });
+    expect(storedChat(test.sql(), test.chatId)).toMatchObject({ head: { items: [] }, blocks: [] });
+    await expect(test.send("Again")).rejects.toThrow("changed in another Arcue");
+    test.clock.advance(10_000);
+    await test.settle();
+    expect(storedChat(test.sql(), test.chatId)).toMatchObject({ head: { items: [] }, blocks: [] });
+
+    const reopened = await test.state();
+    expect(reopened).toMatchObject({ frozen: null, items: [] });
+    await test.send("Again");
+    expect(userTexts((await test.untilIdle()).items)).toEqual(["Again"]);
+  });
+
+  it("stops the turn of a chat that another core deleted", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("Start");
+    await test.settle();
+    const second = await secondChatCore(test);
+    await second.window.client.execute("chat.delete", { chatId: test.chatId });
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(test.fakes[0]?.calls("turn/interrupt")).toHaveLength(1);
+    expect(test.removed).toEqual([test.chatId]);
+    await expect(test.send("More")).rejects.toThrow("This chat was deleted.");
+    await second.window.client.execute("chat.restore", { chatId: test.chatId });
+    test.clock.advance(1_000);
+    await test.settle();
+    expect(test.listed.at(-1)).toMatchObject({ id: test.chatId, status: "idle" });
+  });
+
+  it("shows a chat whose core died while it worked as working for a while, then as stopped and unread", async () => {
+    let turn: TurnScript | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (script) => {
+          if (turn !== null) return script.complete();
+          turn = script;
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+          script.delta(`${script.turnId}-reply`, "Half of it");
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    test.clock.advance(3_000);
+    await test.settle();
+    expect(turn).not.toBeNull();
+    const later = await restartChat(test, test, { crash: true });
+    const listed = async () => (await later.window.client.query("chat.list", {})).chats[0];
+    expect(await listed()).toMatchObject({ status: "working", unread: false });
+    expect(await later.state()).toMatchObject({ status: "working", frozen: BUSY });
+
+    test.clock.advance(DRIVER_STALE_MS);
+    await test.settle();
+    expect(await listed()).toMatchObject({ status: "idle", unread: true });
+    const state = await later.state();
+    expect(state).toMatchObject({ status: "idle", frozen: null });
+    expect(state.items.map((item) => (item.kind === "notice" ? item.text : item.kind))).toEqual([
+      "user",
+      "agent",
+      "Stopped before it finished.",
+    ]);
+    await later.send("Go on");
+    await later.untilIdle();
+    const sent = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
+    expect(sent.input[1]?.text).toContain("It had said:\nHalf of it");
+  });
+
+  it("keeps saying it drives a long turn, so the other core never takes it for dead", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("Start");
+    await test.settle();
+    const second = await secondChatCore(test);
+    for (let step = 0; step < 12; step++) {
+      test.clock.advance(DRIVER_STALE_MS / 4);
+      await test.settle();
+    }
+    expect((await second.window.client.query("chat.list", {})).chats[0]).toMatchObject({ status: "working" });
+    expect(await second.state()).toMatchObject({ status: "working", frozen: BUSY });
+    expect((await test.state()).status).toBe("working");
+  });
+});
