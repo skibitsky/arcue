@@ -178,6 +178,31 @@ describe("a model's look in chats", () => {
     expect(second).not.toContain("What changed");
   });
 
+  it("is not asked for while the agent's plan has used up its usage until a time still to come", async () => {
+    for (const [resetsAt, asked] of [
+      [1_800_003_600, 0],
+      [1_700_000_000, 1],
+    ] as const) {
+      const agent = looks();
+      const test = await setupChat({
+        prepare: (fake) => {
+          agent.prepare(fake);
+          fake.handle("account/rateLimits/read", () => ({
+            rateLimits: { limitId: "codex", primary: { usedPercent: 100, windowDurationMins: 300, resetsAt } },
+            rateLimitsByLimitId: null,
+          }));
+        },
+      });
+      drawing(test.window);
+      await test.window.client.execute("agent.check", { provider: "codex" });
+      await test.settle();
+      await test.send("Shorter horns");
+      await test.untilIdle();
+      await test.settle();
+      expect(agent.asked).toHaveLength(asked);
+    }
+  });
+
   it("is read from the database by another core and after a restart, which ask for none", async () => {
     const agent = looks();
     const test = await setupChat({ prepare: agent.prepare });

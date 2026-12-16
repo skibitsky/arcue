@@ -22,6 +22,11 @@ export const LOOK_CHARS = 400;
 export const LOOKS_FOLDER = "looks";
 /** How long a look may take, its screenshots and the agent's answer together. */
 export const LOOK_MS = 120_000;
+/**
+ * How long a core's claim on writing a model's look keeps other cores from asking for it, when the core stops without
+ * giving it up: longer than a look and the agent's stop take.
+ */
+export const CLAIM_MS = LOOK_MS + 60_000;
 /** How soon a look that failed may be tried again, doubled after each failure up to `MAX_RETRY_MS`. */
 export const RETRY_MS = 5_000;
 const MAX_RETRY_MS = 10 * 60_000;
@@ -73,13 +78,15 @@ export interface ModelLooksOptions {
  * A model's look: two or three sentences on what it depicts, its style and the parts a person would name, which the
  * agent's quickest model writes at low effort from three screenshots in a conversation it does not keep. It is kept in
  * the model's `asset` row with the fingerprint of what it saw, shared by every chat and both cores, and written again
- * when that changes. A look is written at most once at a time for a model in a core; when two cores write one, the
- * first write wins and the other core takes it. Without a database, a window that shows the model, or an agent that
- * lists such a model and effort, there is no look.
+ * when that changes. A core claims a look in the row before it asks, so one core at a time asks for a model's look;
+ * should two write one, the first write wins and the other core takes it. Without a database, a window that shows the
+ * model, or an agent that lists such a model and effort, there is no look.
  */
 export class ModelLooks {
   readonly #options: ModelLooksOptions;
   readonly #folders = new Ulids("look_");
+  /** This core's name in the claims it makes on looks. */
+  readonly #claimant: string;
   /** The look this core wrote or took last for each key, which stays when the database holds another core's. */
   readonly #kept = new Map<string, { fingerprint: string; look: string }>();
   /** The fingerprint each key's look is being written for. */
@@ -97,6 +104,7 @@ export class ModelLooks {
 
   constructor(options: ModelLooksOptions) {
     this.#options = options;
+    this.#claimant = new Ulids("looks_").next(options.platform.clock.now());
   }
 
   /** The look of the meshes the scene has, as this core or another wrote it, or null while there is none. */
@@ -133,6 +141,7 @@ export class ModelLooks {
       if (agent.status.models.length === 0) this.#untilListed(agent, target);
       return;
     }
+    if (!this.#claim(target.key, fingerprint)) return;
     this.#writing.set(target.key, fingerprint);
     void this.#write(target, fingerprint, agent, { model, effort }).finally(() => {
       this.#writing.delete(target.key);
@@ -218,8 +227,49 @@ export class ModelLooks {
       cancelTimer();
       this.#stops.delete(until.resolve);
       until.resolve();
+      this.#release(target.key);
       await platform.remove(folder).catch(() => undefined);
     }
+  }
+
+  /**
+   * Claims the writing of the key's look in its row, unless another core's claim on it holds or the row has a look of
+   * these meshes. False without a row or a writable database.
+   */
+  #claim(key: string, fingerprint: string): boolean {
+    const database = this.#writable();
+    if (database === null) return false;
+    const now = this.#options.platform.clock.now();
+    try {
+      const row = database.get("SELECT look_claim, look_claim_until FROM asset WHERE id = ?", [key]);
+      if (row === undefined) return false;
+      const until = typeof row.look_claim_until === "number" ? row.look_claim_until : 0;
+      if (row.look_claim !== null && row.look_claim !== this.#claimant && until > now) return false;
+      return database.transaction(
+        (db) =>
+          db.run(
+            `UPDATE asset SET look_claim = ?, look_claim_until = ?
+             WHERE id = ? AND (look_claim IS NULL OR look_claim = ? OR look_claim_until <= ?)
+             AND NOT (look_version IS ? AND look IS NOT NULL)`,
+            [this.#claimant, now + CLAIM_MS, key, this.#claimant, now, fingerprint],
+          ).changes === 1,
+      );
+    } catch (error) {
+      this.#options.log(`Couldn't claim a model's look: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
+  /** Gives up this core's claim on the key's look; one that can't be given up runs out. */
+  #release(key: string): void {
+    try {
+      this.#writable()?.transaction((db) =>
+        db.run("UPDATE asset SET look_claim = NULL, look_claim_until = NULL WHERE id = ? AND look_claim = ?", [
+          key,
+          this.#claimant,
+        ]),
+      );
+    } catch {}
   }
 
   /**

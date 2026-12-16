@@ -6,6 +6,7 @@ import { ArcueDatabase } from "./database";
 import { ManualClock } from "./manual-clock";
 import { MemoryPlatform } from "./memory-platform";
 import {
+  CLAIM_MS,
   LOOK_CHARS,
   LOOK_MS,
   LOOK_SIZE,
@@ -283,6 +284,40 @@ describe("a model's look", () => {
     expect(test.row()?.version).toBe(meshFingerprint(reshaped));
   });
 
+  it("is asked for by one core at a time, until a core that stopped asking gave up its claim or it ran out", async () => {
+    const test = setup();
+    await test.provider.check();
+    const second = test.start();
+    const turns: TurnScript[] = [];
+    test.answers.push((turn) => {
+      turns.push(turn);
+    });
+    test.first.looks.want(test.target());
+    second.looks.want(test.target());
+    await test.settle();
+    expect(test.asked).toHaveLength(1);
+    turns[0]?.item({ type: "agentMessage", id: "first", text: "The first core's look." });
+    turns[0]?.complete();
+    await test.settle();
+    expect(second.looks.look(KEY, fakeScene(heroSpec))).toBe("The first core's look.");
+    expect(test.first.database.get("SELECT look_claim FROM asset WHERE id = ?", [KEY])).toEqual({ look_claim: null });
+
+    const reshaped = fakeScene({ ...heroSpec, meshes: [{ name: "Body", grid: 4 }] });
+    const claim = (until: number) =>
+      test.first.database.transaction((db) =>
+        db.run("UPDATE asset SET look_claim = 'looks_stopped', look_claim_until = ?", [until]),
+      );
+    claim(test.clock.now() + CLAIM_MS);
+    second.looks.want(test.target(reshaped));
+    await test.settle();
+    expect(test.asked).toHaveLength(1);
+    test.clock.advance(CLAIM_MS);
+    second.looks.want(test.target(reshaped));
+    await test.settle();
+    expect(test.asked).toHaveLength(2);
+    expect(second.looks.look(KEY, reshaped)).toBe(LOOK);
+  });
+
   it("takes the look of the core that wrote first when two cores write one for the same meshes", async () => {
     const test = setup();
     await test.provider.check();
@@ -293,6 +328,8 @@ describe("a model's look", () => {
     };
     test.answers.push(held, held);
     test.first.looks.want(test.target());
+    await test.settle();
+    test.first.database.transaction((db) => db.run("UPDATE asset SET look_claim_until = 0"));
     second.looks.want(test.target());
     await test.settle();
     expect(turns).toHaveLength(2);
@@ -319,6 +356,7 @@ describe("a model's look", () => {
     });
     test.first.looks.want(test.target());
     await test.settle();
+    test.first.database.transaction((db) => db.run("UPDATE asset SET look_claim_until = 0"));
     const reshaped = fakeScene({ ...heroSpec, meshes: [{ name: "Body", grid: 4 }] });
     second.looks.want(test.target(reshaped));
     await test.settle();

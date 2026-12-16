@@ -579,11 +579,16 @@ export class ArcueCore {
     };
   }
 
-  /** The agent that writes models' looks: the one new chats use, while the person set it up and it can chat. */
+  /**
+   * The agent that writes models' looks: the one new chats use, while the person set it up, it can chat and its plan's
+   * usage has not run out.
+   */
   #lookAgent(): AgentProvider | null {
     const [provider] = this.#providers.values();
     if (!provider || this.#settings.current.agents?.[provider.id]?.connected !== true) return null;
-    return blockedBy(provider.status, provider.name) === null ? provider : null;
+    const { status } = provider;
+    if (blockedBy(status, provider.name) !== null || usedUp(status, this.#platform.clock.now())) return null;
+    return provider;
   }
 
   /** Starts writing the look of an open model with a key in the background, while a window shows its version. */
@@ -2996,6 +3001,13 @@ function buffersIn(value: unknown): ArrayBuffer[] {
 function localClockTime(epochMs: number): string {
   const date = new Date(epochMs);
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Whether the agent's plan ran out of usage until a time still to come, or until a time it didn't say. */
+function usedUp(status: AgentStatus, now: number): boolean {
+  const until = (resetsAt: number | null) => resetsAt === null || resetsAt > now;
+  if (status.problem?.code === "limit" && until(status.problem.resetsAt)) return true;
+  return status.usage?.windows.some((window) => window.usedPercent >= 100 && until(window.resetsAt)) ?? false;
 }
 
 /** Where the agent stands once it runs: started again after it gave up, and downloaded when missing or outdated. */

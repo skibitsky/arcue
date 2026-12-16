@@ -90,6 +90,11 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
       CREATE INDEX asset_alias_to ON asset_alias (to_id);
     `),
+  (db) =>
+    db.exec(`
+      ALTER TABLE asset ADD COLUMN look_claim TEXT;
+      ALTER TABLE asset ADD COLUMN look_claim_until INTEGER;
+    `),
 ];
 
 /** Why a database takes no writes, as a write that it refuses says to the person. */
