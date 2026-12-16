@@ -898,7 +898,7 @@ describe("Workspace", () => {
     expect(screen.queryByRole("note", { name: /comment:/ })).toBeNull();
   });
 
-  it("keeps no comments panel where the agent chat runs, and shows sent rounds in the chat's History", async () => {
+  it("keeps no comments panel where the agent chat runs, and shows sent rounds in the chat's comment history", async () => {
     const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     await act(async () => {
       await session.copyPrompt();
@@ -907,7 +907,8 @@ describe("Workspace", () => {
     const user = userEvent.setup();
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
-    await user.click(within(chat).getByRole("button", { name: "History" }));
+    await user.click(within(chat).getByRole("button", { name: "Comment history" }));
+    expect(chat.querySelector(".chat-title")?.textContent).toBe("Comment history");
     expect(within(chat).queryByRole("button", { name: /Copy prompt/ })).toBeNull();
     await user.click(within(chat).getAllByRole("button", { name: "Mark resolved" })[0] as HTMLElement);
     await act(() => flush());
@@ -917,7 +918,7 @@ describe("Workspace", () => {
     expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
   });
 
-  it("lists the model's changes in the chat's History, with the comments a message carried, and compares with one", async () => {
+  it("lists the model's changes in the chat's comment history, with the comments a message carried, and compares with one", async () => {
     const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const original = session.state.get().version;
     await act(async () => {
@@ -941,7 +942,7 @@ describe("Workspace", () => {
     });
     const user = userEvent.setup();
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
-    await user.click(within(chat).getByRole("button", { name: "History" }));
+    await user.click(within(chat).getByRole("button", { name: "Comment history" }));
     const list = within(within(chat).getByRole("list", { name: "Changes" }));
     const rows = list.getAllByRole("listitem").filter((row) => row.classList.contains("ch"));
     expect(rows.map((row) => row.querySelector(".ch-title")?.textContent)).toEqual([

@@ -473,6 +473,23 @@ describe("screenshots", () => {
     expect([fake.renderer.width, fake.renderer.height]).toEqual([400, 300]);
     expect(tintAlpha(0)).toBe(0);
   });
+
+  it("encodes the PNG at once, without waiting for the page to be idle, which a hidden page reaches a second late", async () => {
+    await view.setScene(stripScene());
+    runFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(() => undefined);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+    expect(await view.screenshot({ width: 64, height: 48 })).toEqual(
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+  });
+
+  it("says when the browser could not encode the screenshot", async () => {
+    await view.setScene(stripScene());
+    runFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:,");
+    await expect(view.screenshot({ width: 64, height: 48 })).rejects.toMatchObject({ code: "internal" });
+  });
 });
 
 describe("ghosts", () => {
@@ -574,7 +591,7 @@ describe("ghosts", () => {
     view.setGhosts(DEFAULT_GHOSTS);
     runFrames();
     const drawn = watchGhosts();
-    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,");
     await view.screenshot({ width: 64, height: 48, time, ghosts: { after: 1 } });
     expect(drawn).toEqual([1, 0]);
   });

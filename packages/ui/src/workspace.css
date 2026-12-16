@@ -3665,7 +3665,7 @@ button.slot-pick:hover .nm {
   box-sizing: border-box;
   border: 1.5px solid var(--line-strong);
   border-top-color: var(--text);
-  animation: cm-spin 0.8s linear infinite;
+  animation: cm-spin 0.9s linear infinite;
 }
 
 .chat-body {
@@ -3724,11 +3724,6 @@ button.slot-pick:hover .nm {
   overflow-wrap: anywhere;
 }
 
-.cm-user.is-steer {
-  border: 1px dashed var(--line-strong);
-  background: transparent;
-}
-
 .cm-user p {
   margin: 0;
   white-space: pre-wrap;
@@ -3739,7 +3734,8 @@ button.slot-pick:hover .nm {
   font-style: italic;
 }
 
-.cm-meta {
+.cm-turn {
+  margin: 0;
   color: var(--text-faint);
   font-size: var(--text-sm);
 }
@@ -4330,7 +4326,7 @@ button.slot-pick:hover .nm {
   border: 1.5px solid var(--line-strong);
   border-top-color: var(--text);
   border-radius: 50%;
-  animation: cm-spin 0.8s linear infinite;
+  animation: cm-spin 0.9s linear infinite;
 }
 
 /* Buttons */

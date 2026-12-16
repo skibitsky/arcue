@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
 import { handleCopyKey, handleShortcut, isChatKey } from "../shortcuts";
 import { watchSlowness } from "../slowness";
+import { keepSpinnersInStep } from "../spinners";
 import type { AssetSession } from "../store/asset-session";
 import { useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
@@ -85,6 +86,8 @@ export function Workspace(props: WorkspaceProps) {
   useEffect(() => store.start(), [store]);
 
   useEffect(() => watchSlowness((slow) => store.reportSlow(slow)), [store]);
+
+  useEffect(() => keepSpinnersInStep(document), []);
 
   useEffect(() => {
     const onFocus = () => store.reportFocus();
