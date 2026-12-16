@@ -45,6 +45,33 @@ export interface AgentHost {
   createProviders(context: { clock: Clock; log(message: string): void }): AgentProvider[];
   /** Arcue's own tools, which chats give their agent, or null when this host has none to give. */
   readonly tools?: ToolServer | null;
+  /** Finds Blender on this computer for chats' agents, or null when this host doesn't look. */
+  readonly blender?: BlenderHost | null;
+}
+
+/** A Blender on this computer: the program an agent runs, as the operating system writes its path, and its version. */
+export interface BlenderInstall {
+  path: string;
+  /** Such as "4.2.3", or "4.2" when only the version's folder tells it. */
+  version: string;
+}
+
+/** Knows where Blender is on this computer. */
+export interface BlenderHost {
+  /** Starts looking for Blender in the background, unless it has already. */
+  find(): void;
+  /**
+   * Every Blender known now, newest first, each checked to still be there; null while the first search runs and no
+   * earlier one is remembered. One that is gone or changed starts a search in the background.
+   */
+  installs(): Promise<readonly BlenderInstall[] | null>;
+  /**
+   * Keeps a Blender that an agent found, after checking by its files, without running it, that it is Blender. Rejects
+   * "invalid-input" when it isn't, or when it is in one of the `outside` folders, which agents change files in.
+   */
+  remember(path: string, outside: readonly string[]): Promise<BlenderInstall>;
+  /** Stops writing what it finds until `find` is called again, as when the core stops. */
+  dispose?(): void;
 }
 
 /** A value SQLite keeps in a column or binds to a `?` parameter. */

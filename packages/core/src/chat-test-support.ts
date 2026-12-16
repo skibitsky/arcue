@@ -4,7 +4,7 @@ import type { ChatChange, ChatItem, ChatState, ChatSummary, EventPayload } from 
 import { onTestFinished } from "vitest";
 import { Ulids } from "./comment-ids";
 import type { ArcueCore } from "./core";
-import type { AgentHost, Database } from "./platform";
+import type { AgentHost, BlenderHost, Database } from "./platform";
 import { openTestDatabase } from "./test-database";
 import {
   type FakeWindow,
@@ -37,6 +37,8 @@ export interface ChatSetup {
   /** Whether that setup chose Arcue's own sign-in. */
   ownSignIn?: boolean;
   tools?: ToolServer;
+  /** Where the host finds Blender, when it looks. */
+  blender?: BlenderHost;
   log?: (line: string) => void;
   /** Whether the cores keep a database, or how they open it; true unless a test says otherwise. */
   database?: boolean | ((path: string) => Database);
@@ -102,6 +104,7 @@ export async function setupChat(options: ChatSetup = {}): Promise<ChatTest> {
       }),
     ],
     ...(options.tools ? { tools: options.tools } : {}),
+    ...(options.blender ? { blender: options.blender } : {}),
   };
   const connected = options.connected ?? true;
   const settings: Record<string, string> = connected

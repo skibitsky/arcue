@@ -1,5 +1,7 @@
 export type { AgentCommand, NodeAgentHostOptions } from "./agent-process";
 export { codexCommand, findCodex, NodeAgentHost } from "./agent-process";
+export type { BlenderSearch, FoundBlender, NodeBlenderHostOptions, ProgramRunner } from "./blender";
+export { findBlenders, NodeBlenderHost } from "./blender";
 export type { BridgeServer, BridgeServerOptions } from "./bridge-server";
 export { startBridgeServer } from "./bridge-server";
 export { type Fetch, installCodex, installedCodex } from "./codex-install";

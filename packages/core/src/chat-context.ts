@@ -309,3 +309,12 @@ function clipsChange(before: ModelFacts["clips"], after: ModelFacts["clips"]): s
   if (whole) for (const name of earlier.keys()) if (!later.has(name)) parts.push(`removed ${quotedName(name)}`);
   return parts.length === 0 ? null : parts.join("; ");
 }
+
+/** The Blenders Arcue found on this computer, newest first, by version and path; or that it found none. */
+export function describeBlenders(installs: readonly { path: string; version: string }[]): string {
+  const listed = installs
+    .filter(({ version }) => /^\d+\.\d+(\.\d+)?$/.test(version))
+    .map(({ path, version }) => `${version} at ${quotedPath(path)}`);
+  if (listed.length === 0) return "Arcue found no Blender on this computer.";
+  return `Blender on this computer: ${listed.join(", ")}.`;
+}

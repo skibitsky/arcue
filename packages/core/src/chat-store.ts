@@ -425,6 +425,14 @@ export class ChatStore {
     return row ? { path: text(row.path), root: maybeText(row.root) } : null;
   }
 
+  /** Where Arcue last saw each model with a permanent id, and the root of its repository there. */
+  assets(): { path: string; root: string | null }[] {
+    return this.#db.all("SELECT path, root FROM asset", []).map((row) => ({
+      path: text(row.path),
+      root: maybeText(row.root),
+    }));
+  }
+
   /** The keys that models' keys among `ids` were handed over to, by the key handed over. */
   aliases(ids: readonly string[]): Map<string, string> {
     const found = new Map<string, string>();
