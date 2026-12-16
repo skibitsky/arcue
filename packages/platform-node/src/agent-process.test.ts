@@ -363,7 +363,7 @@ describe("NodeAgentHost", () => {
         cwd: process.cwd(),
         access: "workspace-write",
         approvals: "ask",
-        instructions: "",
+        instructions: () => "",
         resume: null,
       });
       const events: ThreadEvent[] = [];

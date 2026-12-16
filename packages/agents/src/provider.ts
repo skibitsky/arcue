@@ -114,6 +114,7 @@ export interface HistoryEntry {
 
 /** One conversation with an agent. */
 export interface AgentThread {
+  readonly tools: ToolServer | null;
   readonly id: string;
   /** True while a turn runs. */
   readonly running: boolean;
@@ -169,8 +170,8 @@ export interface ThreadOptions {
    * "ask" asks the person, and "never" refuses it.
    */
   approvals: "auto" | "ask" | "never";
-  /** What the agent should know about Arcue and the model, added to its own instructions. */
-  instructions: string;
+  /** Instructions for the configuration the agent is actually being given, including retries without tools. */
+  instructions(tools: ToolServer | null): string;
   /** A conversation to continue, by the id an earlier `AgentThread` had; a new one starts when it is gone. */
   resume: string | null;
   /** A conversation the agent does not keep, such as a workflow's. */
@@ -276,7 +277,7 @@ export async function askOnce(
     cwd: options.cwd,
     access: options.access ?? "read-only",
     approvals: "never",
-    instructions: options.instructions,
+    instructions: () => options.instructions,
     resume: null,
     ephemeral: true,
   });

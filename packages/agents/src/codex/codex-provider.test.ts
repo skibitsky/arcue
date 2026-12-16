@@ -2146,7 +2146,7 @@ function threadOptions(): ThreadOptions {
     cwd: "/work/game",
     access: "workspace-write",
     approvals: "ask",
-    instructions: "Review Hero.fbx.",
+    instructions: () => "Review Hero.fbx.",
     resume: null,
   };
 }

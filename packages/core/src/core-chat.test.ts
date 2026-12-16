@@ -501,6 +501,35 @@ describe("chat", () => {
     }
   });
 
+  it("removes unavailable tools from new and resumed instructions, including the first message after restart", async () => {
+    const test = await setup({
+      tools: { name: "arcue", command: "arcue", args: ["mcp"], env: {}, hidden: ["send_round"], guide: "arcue-app" },
+      prepare: (fake) => {
+        fake.beforeAnswer = (method, params) => {
+          if ((method === "thread/start" || method === "thread/resume") && params.config)
+            throw new FakeRpcError(-32600, "Invalid mcp_servers.arcue settings");
+          return undefined;
+        };
+      },
+    });
+    for (const method of ["thread/start", "thread/resume"]) {
+      const current = method === "thread/start" ? test : await restartChat(test);
+      await current.send("Look again");
+      const state = await current.untilIdle();
+      const calls = test
+        .fake()
+        .keptCalls(method)
+        .map((call) => JSON.stringify(call.params));
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toContain("call open_model");
+      expect(calls[1]).not.toMatch(/mcp_servers|open_model|remember_blender|arcue-app/);
+      expect(JSON.stringify(test.fake().keptCalls("turn/start"))).not.toMatch(/open_model|remember_blender|arcue-app/);
+      expect(state.items).toContainEqual(
+        expect.objectContaining({ kind: "notice", tone: "warning", text: expect.stringContaining("3D view") }),
+      );
+    }
+  });
+
   it("logs each turn with its timings: the message, the first text, every step and how the turn ended", async () => {
     const lines: string[] = [];
     const test = await setup({

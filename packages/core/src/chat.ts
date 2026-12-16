@@ -1351,7 +1351,7 @@ export class ChatService {
     let news = await this.#news(chat, thread, key, carried.comments, turn);
     const withNotes = (told: Told): AgentInput => {
       const notes = [
-        chat.briefing ? briefing(this.#tools, this.#settingsPath) : null,
+        chat.briefing ? briefing(thread.tools, this.#settingsPath) : null,
         chat.handoff === null
           ? null
           : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
@@ -2020,7 +2020,7 @@ export class ChatService {
       cwd: folders.cwd,
       access: folders.access,
       approvals: "auto",
-      instructions: instructions(this.#tools, this.#settingsPath),
+      instructions: (tools) => instructions(tools, this.#settingsPath),
       resume,
       ...(this.#tools ? { tools: this.#tools } : {}),
     });
@@ -2040,6 +2040,12 @@ export class ChatService {
           `${chat.provider.name} no longer had the earlier conversation, so a new one starts from the messages.`,
           null,
         ),
+      );
+    }
+    if (this.#tools && !thread.tools) {
+      this.#addTraced(
+        chat,
+        this.#notice("warning", `${chat.provider.name} can still chat but can't use the 3D view right now.`, null),
       );
     }
     chat.thread = thread;

@@ -7,6 +7,7 @@ import {
   type HistoryEntry,
   type ThreadAccess,
   type ThreadEvent,
+  type ToolServer,
   type TurnFolders,
 } from "../provider";
 import {
@@ -123,7 +124,8 @@ export class CodexThread implements AgentThread {
   #turnId: string | null = null;
   /** When the running turn started, on the host's clock. */
   #turnStartedAt: number | null = null;
-  readonly #tools: ToolTitles;
+  readonly #titles: ToolTitles;
+  readonly tools: ToolServer | null;
   /** The start whose turn Codex has yet to confirm, so a late answer to an earlier start changes nothing. */
   #starting: symbol | null = null;
   #stopWanted = false;
@@ -144,14 +146,15 @@ export class CodexThread implements AgentThread {
     host: ThreadHost,
     access: ThreadAccess,
     cwd: string | null = null,
-    tools: ToolTitles = {},
+    tools: ToolServer | null = null,
     sandbox: ThreadSandbox = { kind: "fixed" },
   ) {
     this.id = id;
     this.#host = host;
     this.#access = access;
     this.#cwd = cwd;
-    this.#tools = tools;
+    this.tools = tools;
+    this.#titles = tools?.titles ? { [tools.name]: tools.titles } : {};
     this.#sandbox = sandbox;
   }
 
@@ -195,7 +198,7 @@ export class CodexThread implements AgentThread {
       for (const value of turn.items ?? []) {
         const parsed = rawItem.safeParse(value);
         if (!parsed.success) continue;
-        const entry = historyEntry(parsed.data, turn.id, ended, this.#tools);
+        const entry = historyEntry(parsed.data, turn.id, ended, this.#titles);
         if (entry) entries.push(entry);
       }
       const outcome = turnOutcome(turn.status);
@@ -472,7 +475,7 @@ export class CodexThread implements AgentThread {
           return;
         }
         if (raw.type === "fileChange") this.#changes.set(raw.id, changedPaths(raw));
-        const item = chatItemOf(raw, this.#tools);
+        const item = chatItemOf(raw, this.#titles);
         if (!item) return;
         const shown = { ...item, id };
         this.#startedOnly.delete(id);
