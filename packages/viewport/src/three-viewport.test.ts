@@ -9,10 +9,10 @@ import type {
   SurfaceAnchor,
 } from "@arcue/scene";
 import { defaultPartView, diffScenes } from "@arcue/scene";
+import { stripScene } from "@arcue/scene/testing";
 import { type Material, Mesh, type Object3D, Points } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
-import { stripScene } from "./math/test-fixture";
 import { cameraSide } from "./math/view-side";
 import { layoutOf, layoutTree, paneSplits } from "./pane-tree";
 import { Model } from "./render/model";

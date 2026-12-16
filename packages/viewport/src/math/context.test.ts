@@ -1,9 +1,15 @@
 import type { RegionAnchor, SceneDescription, SurfaceAnchor } from "@arcue/scene";
+import {
+  jointMatrices,
+  meshSkinMatrices,
+  poseAt,
+  posedVertex,
+  representativeVertices,
+  worldMatrices,
+} from "@arcue/scene";
+import { stripScene } from "@arcue/scene/testing";
 import { describe, expect, it } from "vitest";
 import { AnchorError, anchorContext, anchorVertices, boneShares, nearestAncestorBone, rankBones } from "./context";
-import { poseAt, worldMatrices } from "./pose";
-import { jointMatrices, meshSkinMatrices, posedVertex, representativeVertices } from "./skinning";
-import { stripScene } from "./test-fixture";
 
 const wholeStrip: RegionAnchor = { kind: "region", mesh: "Strip", triangles: [[0, 3]], vertices: [[0, 5]] };
 

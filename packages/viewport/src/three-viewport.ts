@@ -11,7 +11,20 @@ import type {
 } from "@arcue/protocol";
 import { ArcueError, DEFAULT_GHOSTS, MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
-import { defaultPartView, frameToSeconds, lastFrame, secondsToFrame, viewLabel, visibleMeshes } from "@arcue/scene";
+import {
+  clampToClip,
+  defaultPartView,
+  frameToSeconds,
+  jointMatrices,
+  lastFrame,
+  meshSkinMatrices,
+  poseAt,
+  posedVertex,
+  secondsToFrame,
+  viewLabel,
+  visibleMeshes,
+  worldMatrices,
+} from "@arcue/scene";
 import type { Vector3 } from "three";
 import { Emitter } from "./events";
 import type { StrokeMode } from "./interaction/paint";
@@ -31,8 +44,6 @@ import {
   resolveTimeSelection,
   shownTime,
 } from "./math/playback";
-import { clampToClip, poseAt, worldMatrices } from "./math/pose";
-import { jointMatrices, meshSkinMatrices, posedVertex } from "./math/skinning";
 import { cameraSide, sideCamera, type ViewSide } from "./math/view-side";
 import { DividerHandles, type LineMove } from "./overlay/dividers";
 import { installStyles } from "./overlay/styles";

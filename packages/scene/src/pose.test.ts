@@ -1,5 +1,5 @@
-import type { Track } from "@arcue/scene";
 import { describe, expect, it } from "vitest";
+import type { Track } from "./clip";
 import { createPose, keyIndexAt, poseAt, sampleTrack, worldMatrices } from "./pose";
 import { stripScene } from "./test-fixture";
 

@@ -1,6 +1,6 @@
+import { stripScene } from "@arcue/scene/testing";
 import { describe, expect, it } from "vitest";
 import { findTriangle, forEachNeighbor, regionAnchor, regionTriangles, triangleAdjacency } from "./regions";
-import { stripScene } from "./test-fixture";
 
 function strip() {
   const mesh = stripScene().meshes[0];

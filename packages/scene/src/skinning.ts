@@ -1,5 +1,6 @@
-import type { Mesh, Skeleton } from "@arcue/scene";
 import { IDENTITY, multiplyInto, transformPointInto } from "./mat4";
+import type { Mesh } from "./mesh";
+import type { Skeleton } from "./skeleton";
 
 /** Each joint's world matrix times its inverse bind matrix, 16 values per joint. */
 export function jointMatrices(skeleton: Skeleton, worlds: Float64Array, out?: Float64Array): Float64Array {
