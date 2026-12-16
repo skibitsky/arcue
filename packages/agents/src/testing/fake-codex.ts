@@ -63,6 +63,12 @@ interface StoredTurn {
 export class FakeCodex {
   signedIn = false;
   version = "0.177.4";
+  /** The system Codex says it runs on, as `initialize` reports it. */
+  platformOs: "linux" | "macos" | "windows" = "linux";
+  /** What `windowsSandbox/readiness` answers; setup that succeeds makes it "ready". */
+  windowsSandbox: "ready" | "notConfigured" | "updateRequired" = "notConfigured";
+  /** How `windowsSandbox/setupStart` ends, as `windowsSandbox/setupCompleted` reports it; null leaves it running. */
+  windowsSetup: { success: boolean; error: string | null } | null = { success: true, error: null };
   /** Whether a steered message shows in the turn, as Codex shows one once it takes it. */
   steerArrives = true;
   /** The model and effort set in the person's own Codex settings, which `config/read` reports. */
@@ -127,6 +133,12 @@ export class FakeCodex {
     },
     close: () => this.crash(0, ""),
   };
+
+  /** Ends a Windows sandbox setup as Codex does, with `windowsSandbox/setupCompleted`. */
+  finishWindowsSetup(success: boolean, error: string | null = null): void {
+    if (success) this.windowsSandbox = "ready";
+    this.notify("windowsSandbox/setupCompleted", { mode: "elevated", success, error });
+  }
 
   get activeTurn(): { threadId: string; turnId: string } | null {
     return this.#active;
@@ -195,9 +207,16 @@ export class FakeCodex {
         return {
           userAgent: `arcue/${this.version} (Test 1.0; x86_64) test (arcue; 0.0.0)`,
           codexHome: "/home/test/.codex",
-          platformFamily: "unix",
-          platformOs: "linux",
+          platformFamily: this.platformOs === "windows" ? "windows" : "unix",
+          platformOs: this.platformOs,
         };
+      case "windowsSandbox/readiness":
+        return { status: this.windowsSandbox };
+      case "windowsSandbox/setupStart": {
+        const ending = this.windowsSetup;
+        if (ending) later(() => this.finishWindowsSetup(ending.success, ending.error));
+        return { started: true };
+      }
       case "account/read":
         return {
           account: this.signedIn
