@@ -254,6 +254,35 @@ describe("the queue", () => {
     });
   });
 
+  it("sends a message with its text when another chat took the model's comments at the same moment", async () => {
+    const held: (() => void)[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method, params) => {
+          if (method !== "thread/start" || params.ephemeral === true) return undefined;
+          const { promise, resolve } = Promise.withResolvers<void>();
+          held.push(resolve);
+          return promise;
+        };
+      },
+    });
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    const other = newChatId();
+    const first = test.send("Fix the thumb");
+    const second = test.send("Fix the tail", { chatId: other });
+    for (let attempt = 0; attempt < 50 && held.length < 2; attempt++) await test.settle();
+    expect(held).toHaveLength(2);
+    for (const release of held) release();
+    expect([await first, await second]).toEqual([{ delivered: "turn" }, { delivered: "turn" }]);
+    const users = [await test.untilIdle(), await test.untilIdle(other)].map((state) =>
+      state.items.find((item) => item.kind === "user"),
+    );
+    for (const user of users) expect(user).not.toHaveProperty("failed");
+    expect(users.map((user) => (user?.kind === "user" ? user.comments : null)).sort()).toEqual([[], [commentId]]);
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
+  });
+
   it("keeps a message with no text whose comments another chat sent first, with why, and sends no turn for it", async () => {
     const opened = Promise.withResolvers<void>();
     let held = false;

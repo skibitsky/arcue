@@ -82,8 +82,11 @@ export interface ChatServiceOptions {
   open(assetId: string): Promise<{ key: string; asset: ChatAsset }>;
   /** The open asset with the permanent id, or null while none is open. */
   asset(key: string): ChatAsset | null;
-  /** Saves the asset's queued comments as a round, as copying a prompt does. */
-  sendRound(assetId: string): Promise<SentRound>;
+  /**
+   * Saves the asset's queued comments as a round, as copying a prompt does; null when none are queued by then, as when
+   * another chat took them.
+   */
+  sendRound(assetId: string): Promise<SentRound | null>;
   changed(chatId: string, version: number, changes: ChatChange[]): void;
   listed(chat: ChatSummary): void;
   removed(chatId: string): void;
@@ -1055,8 +1058,8 @@ export class ChatService {
       let round: SentRound | null = null;
       try {
         if (asset !== null && asset.queued.length > 0) round = await this.#options.sendRound(asset.id);
-        else if (asset === null && text.trim() === "") throw this.#closedModel(chat, message.asset);
-        else if (text.trim() === "") throw new ArcueError("invalid-input", EMPTY);
+        if (round === null && asset === null && text.trim() === "") throw this.#closedModel(chat, message.asset);
+        if (round === null && text.trim() === "") throw new ArcueError("invalid-input", EMPTY);
       } catch (error) {
         const why =
           error instanceof ArcueError && error.code === "not-found" ? this.#closedModel(chat, message.asset) : error;
