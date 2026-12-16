@@ -1357,6 +1357,23 @@ describe("a chat across models", () => {
     expect(store.state.get().chat.id).toBe(chatSeed(1).id);
   });
 
+  it("shows a tab the person opens again while a chat's model they moved on from is on its way", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [BEETLE_MODEL] })],
+    });
+    await flush();
+    const open = client.execute.bind(client);
+    holdCommand(client, "asset.open");
+    store.openChat(chatSeed(1).id);
+    store.openNewTab();
+    const { assetId } = await open("asset.open", { path: BEETLE_PATH });
+    expect(store.state.get().active).not.toBe(assetId);
+    store.activate(session.assetId);
+    await open("asset.open", { path: BEETLE_PATH });
+    expect(store.state.get().active).toBe(assetId);
+  });
+
   it("brings a chat's model forward once it opens after the person went to the list and back, or asked again", async () => {
     const { store, client, session } = await openStone({
       agents: [CODEX],

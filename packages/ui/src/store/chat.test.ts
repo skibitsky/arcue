@@ -401,6 +401,15 @@ describe("ChatSession sending", () => {
     sends[1]?.settle("turn");
     expect(await answered).toBe(true);
     expect(session.state.get().outgoing).toBeNull();
+
+    const early = session.send(HERO, "Make it lighter");
+    const last = session.state.get().outgoing;
+    if (!last) throw new Error("Nothing was sent.");
+    sends[2]?.settle("turn");
+    expect(await early).toBe(true);
+    expect(session.state.get().outgoing).toBe(last);
+    session.apply(4, [{ type: "item", item: last.item }]);
+    expect(session.state.get().outgoing).toBeNull();
   });
 
   it("takes the message back with why when the core refuses it, and shows none for one that waits in the queue", async () => {

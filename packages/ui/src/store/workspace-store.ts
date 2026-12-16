@@ -667,7 +667,7 @@ export class WorkspaceStore {
   /**
    * Brings the chat's model forward, so the next message is about it: the tab that shows it, by key or else by path, or
    * a new tab, quietly when the file is gone. A new tab takes the active tab as it lands only while the chat still
-   * shows and the person stayed on the tab they were on; otherwise it opens behind it, and the chat sends again.
+   * shows and the person stayed on the tab they were on; otherwise it opens behind it.
    */
   #bringForward(chatId: string): void {
     const model = this.#modelOfChat(chatId);
@@ -951,7 +951,7 @@ export class WorkspaceStore {
   showAsset(args: CommandArgs<"view.showAsset">): void {
     const { assetId, path } = args;
     let session = this.#sessions.get(assetId);
-    const behind = this.#landsBehind(path);
+    const behind = session === undefined && this.#landsBehind(path);
     let focus = !behind;
     if (!session) {
       const summary = this.#summaries.get(assetId) ?? {
