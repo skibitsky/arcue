@@ -43,7 +43,7 @@ export class Reanchorer {
   readonly #files: ReadonlySet<string | null>;
   readonly #threshold: number;
   readonly #triangles = new Map<number, Uint32Array>();
-  readonly #vertices = new Map<number, VertexIndex>();
+  readonly #vertices = new Map<number, { onSurface?: Uint8Array; index?: VertexIndex }>();
   readonly #versionPaths = new Map<string, ReadonlySet<string>>();
   readonly #movedAncestors = new Map<string, ReadonlyMap<string, string>>();
 
@@ -239,14 +239,25 @@ export class Reanchorer {
     let best: { entry: MeshAtPath; kept: Set<number>; total: number } | null = null;
     for (const entry of candidates) {
       let vertices = this.#vertices.get(entry.index);
-      if (!vertices && comment.anchorRestPositions.length >= INDEX_MIN_QUERIES) {
-        vertices = new VertexIndex(entry.mesh.restPositions);
+      if (!vertices) {
+        const { indices, sourceVertex, sourceVertexCount } = entry.mesh;
+        const mask = new Uint8Array(sourceVertexCount);
+        for (let corner = 0; corner < indices.length; corner++) {
+          const source = sourceVertex[indices[corner] ?? -1];
+          if (source !== undefined) mask[source] = 1;
+        }
+        vertices = mask.includes(0) ? { onSurface: mask } : {};
         this.#vertices.set(entry.index, vertices);
+      }
+      if (!vertices.index && comment.anchorRestPositions.length >= INDEX_MIN_QUERIES) {
+        vertices.index = new VertexIndex(entry.mesh.restPositions, vertices.onSurface);
       }
       const kept = new Set<number>();
       let total = 0;
       for (const position of comment.anchorRestPositions) {
-        const found = vertices ? vertices.nearest(position) : nearestVertex(entry.mesh.restPositions, position);
+        const found = vertices.index
+          ? vertices.index.nearest(position)
+          : nearestVertex(entry.mesh.restPositions, position, vertices.onSurface);
         if (!found || found.distance > this.#threshold) continue;
         kept.add(found.vertex);
         total += found.distance;

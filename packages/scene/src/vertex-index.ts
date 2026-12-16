@@ -19,10 +19,12 @@ export class VertexIndex {
   readonly #vertices: Uint32Array;
   readonly #root: VertexNode | null;
 
-  constructor(positions: Float32Array) {
+  /** Like `nearestVertex`, skips any zeroes in the optional mask. */
+  constructor(positions: Float32Array, mask?: Uint8Array) {
     this.#positions = positions;
     const vertices: number[] = [];
     for (let vertex = 0; vertex * 3 + 2 < positions.length; vertex++) {
+      if (mask && !mask[vertex]) continue;
       if ([0, 1, 2].every((axis) => Number.isFinite(positions[vertex * 3 + axis]))) vertices.push(vertex);
     }
     this.#vertices = Uint32Array.from(vertices);
