@@ -4,7 +4,8 @@ import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
 import type { Database, Platform } from "./platform";
 import { driveThere } from "./relink";
-import type { MovedKeys } from "./review-move";
+import type { MovedKeys, ReviewMove } from "./review-move";
+import { moveReview } from "./review-move";
 import type { ReviewChange, ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { loadReview, modelPathOf, reviewLocationIn } from "./review-store";
@@ -23,6 +24,9 @@ interface Outcome {
 
 /** How many times a key's row is checked again when another core moved it between the check and the write. */
 const ATTEMPTS = 3;
+
+/** How long a row says its review is being moved, unless the move records where it went sooner. */
+const MOVING_MS = 60_000;
 
 /**
  * Gives models permanent keys, "asset_" and a lowercase ULID, which their review.json keeps, and keeps the `asset`
@@ -74,13 +78,22 @@ export class AssetKeys {
   }
 
   /**
-   * Records a move of a review folder to `to`, which the caller made with `moveReview` and holds the reviews lock of:
-   * the kept key's row follows the review from where it was, and a key whose review the move replaced is handed over
-   * to the kept key. A row that another core changed meanwhile, or that names another folder holding the key or one
-   * that can't be checked, stays for the model's next record to settle. It never rejects; a write that fails is
-   * reported.
+   * Moves a review folder with `moveReview`, under the reviews lock the caller holds, and records where it went. While
+   * it moves, the row at its old place says so, so another core that finds that folder gone meanwhile never takes the
+   * key for a copy of the review elsewhere.
    */
-  async moved(to: ReviewLocation, keys: MovedKeys): Promise<void> {
+  async moveReview(move: ReviewMove): Promise<void> {
+    this.#markMoving(spotOf(move.from));
+    await this.#moved(move.to, await moveReview(this.#platform, move));
+  }
+
+  /**
+   * Records a move of a review folder to `to`: the kept key's row follows the review from where it was, and a key
+   * whose review the move replaced is handed over to the kept key. A row that another core changed meanwhile, or that
+   * names another folder holding the key or one that can't be checked, stays for the model's next record to settle.
+   * It never rejects; a write that fails is reported.
+   */
+  async #moved(to: ReviewLocation, keys: MovedKeys): Promise<void> {
     const { key, replaced } = keys;
     const database = this.#writable();
     if (key === undefined || database === null) return;
@@ -93,7 +106,7 @@ export class AssetKeys {
       return;
     }
     if (seen !== undefined && !sameSpot(seen, here)) {
-      const claim = await this.#claim(key, seen, to);
+      const claim = await this.#claim(key, seen, to, false);
       if (claim === "copy" || claim === "unknown") return;
     }
     this.#move(key, seen, here, replaced);
@@ -107,7 +120,7 @@ export class AssetKeys {
     if (database === null) return { next: null, result: settled(key) };
     const seen = seenAt(database, key);
     if (seen !== undefined && !sameSpot(seen, here)) {
-      const claim = await this.#claim(key, seen, location);
+      const claim = await this.#claim(key, seen, location, true);
       if (claim === "copy" || claim === "unknown") return this.#withNewKey(review, here);
     }
     const outcome: Outcome = { key, settled: false };
@@ -126,9 +139,15 @@ export class AssetKeys {
   /**
    * Whether the review folder the row names, where the model was seen last, still claims the key: "free" when it is
    * gone or holds another key, "same" when it is this review folder under another path, "copy" when it is another
-   * folder with the key, so this one is the copy, and "unknown" when it can't be read or its drive is not connected.
+   * folder with the key, so this one is the copy, and "unknown" when it can't be read or its drive is not connected,
+   * or, `mindingMoves`, when it is gone while another core moves it.
    */
-  async #claim(key: string, seen: Spot, here: ReviewLocation): Promise<"free" | "same" | "copy" | "unknown"> {
+  async #claim(
+    key: string,
+    seen: Spot,
+    here: ReviewLocation,
+    mindingMoves: boolean,
+  ): Promise<"free" | "same" | "copy" | "unknown"> {
     const there = reviewLocationIn(this.#platform.appDataDir, seen.root, seen.path);
     if (there === null) return "free";
     if (there.folder === here.folder) return "same";
@@ -136,10 +155,34 @@ export class AssetKeys {
       if (!(await driveThere(this.#platform, seen.path))) return "unknown";
       if (await this.#platform.sameFile?.(there.folder, here.folder)) return "same";
       const { review, text } = await loadReview(this.#platform, there);
+      if (text === null && mindingMoves && this.#beingMoved(key)) return "unknown";
       return text === null || review.asset.key !== key ? "free" : "copy";
     } catch {
       return "unknown";
     }
+  }
+
+  /** Marks the row at a review's place as moving, so that a check finding the folder gone meanwhile waits for it. */
+  #markMoving(from: Spot): void {
+    const database = this.#writable();
+    if (database === null) return;
+    try {
+      database.transaction((db) =>
+        db.run("UPDATE asset SET moving_until = ? WHERE path = ? AND root IS ?", [
+          this.#platform.clock.now() + MOVING_MS,
+          from.path,
+          from.root,
+        ]),
+      );
+    } catch (error) {
+      this.#failed(database, error);
+    }
+  }
+
+  /** Whether a core is moving the key's review now, as its row says. */
+  #beingMoved(key: string): boolean {
+    const until = this.#writable()?.get("SELECT moving_until FROM asset WHERE id = ?", [key])?.moving_until;
+    return until !== undefined && until !== null && Number(until) > this.#platform.clock.now();
   }
 
   #recordedHere(key: string, here: Spot): boolean {
@@ -194,7 +237,12 @@ export class AssetKeys {
             seenAtTime,
           ]);
         } else {
-          db.run("UPDATE asset SET path = ?, root = ?, seen_at = ? WHERE id = ?", [to.path, to.root, seenAtTime, key]);
+          db.run("UPDATE asset SET path = ?, root = ?, seen_at = ?, moving_until = NULL WHERE id = ?", [
+            to.path,
+            to.root,
+            seenAtTime,
+            key,
+          ]);
         }
         if (replaced !== undefined) {
           const place = seenAt(db, replaced);

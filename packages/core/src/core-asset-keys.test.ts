@@ -479,6 +479,76 @@ describe("two review folders with one key", () => {
     expect([...test.errors, ...second.errors]).toEqual([]);
   });
 
+  it("leave the key with the original while it is renamed, though a copy in another repository opens meanwhile", async () => {
+    const props = "/work/props";
+    const copy = `${props}/Hero.fbx`;
+    const copyReview = `${props}/.arcue/reviews/Hero.fbx`;
+    const test = await startTestCore(
+      { ...heroFiles(), [`${props}/.git/HEAD`]: "ref: refs/heads/main" },
+      { database: true },
+    );
+    const { assetId, key } = await keyed(test);
+    await test.core.client.execute("comment.create", pinComment(assetId));
+    await test.platform.writeFile(copy, await test.platform.readFile(HERO));
+    await test.platform.writeFile(
+      `${copyReview}/review.json`,
+      await test.platform.readText(`${HERO_REVIEW}/review.json`),
+    );
+    const second = await startSecondCore(test);
+    const moved = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    test.platform.beforeWrite = async (path, _op, actor) => {
+      if (actor !== "core-1" || path !== `${STRIKER_REVIEW}/review.json`) return;
+      test.platform.beforeWrite = null;
+      moved.resolve();
+      await release.promise;
+    };
+
+    const renamed = test.window.client.execute("asset.rename", { assetId, name: "Striker.fbx" });
+    await moved.promise;
+    expect(await test.platform.exists(`${HERO_REVIEW}/review.json`)).toBe(false);
+    const { assetId: copied } = await second.window.client.execute("asset.open", { path: copy });
+    await second.core.idle();
+    const copyKey = await second.core.assetKey(copied);
+    release.resolve();
+    await renamed;
+    await test.core.idle();
+
+    expect(copyKey).toMatch(KEY);
+    expect(copyKey).not.toBe(key);
+    await expect(test.core.assetKey(assetId)).resolves.toBe(key);
+    await expect(savedKey(test, STRIKER_REVIEW)).resolves.toBe(key);
+    expect(rows(test).map((row) => [row.path, row.id])).toEqual([
+      [STRIKER, key],
+      [copy, copyKey],
+    ]);
+    expect([...test.errors, ...second.errors]).toEqual([]);
+  });
+
+  it("pass to a review whose original went, once a move another core never recorded is a minute old", async () => {
+    const moved = "/work/props/Hero.fbx";
+    const test = await startTestCore(
+      { ...heroFiles(), "/work/props/.git/HEAD": "ref: refs/heads/main" },
+      { database: true },
+    );
+    const { assetId, key } = await keyed(test);
+    await test.core.client.execute("asset.close", { assetId });
+    withConnection(test, (db) => db.run("UPDATE asset SET moving_until = ?", [test.clock.now() + 60_000]));
+    await test.platform.writeFile(moved, await test.platform.readFile(HERO));
+    await test.platform.writeFile(
+      "/work/props/.arcue/reviews/Hero.fbx/review.json",
+      await test.platform.readText(`${HERO_REVIEW}/review.json`),
+    );
+    await test.platform.remove(`${HERO_REVIEW}/review.json`);
+    await test.platform.remove(HERO);
+    test.clock.advance(60_001);
+
+    const { key: kept } = await keyed(test, moved);
+    expect(kept).toBe(key);
+    expect(rows(test).map((row) => [row.path, row.id])).toEqual([[moved, key]]);
+    expect(test.errors).toEqual([]);
+  });
+
   it("are checked again when another core records the key between this core's check and its write", async () => {
     let meanwhile: (() => void) | null = null;
     const test = await startTestCore(heroFiles(), {
