@@ -269,15 +269,48 @@ describe("ChatPanel", () => {
       asked.push(name);
       return execute(name, args);
     };
-    await user.click(within(chat).getByRole("button", { name: "Continue" }));
-    expect(within(chat).getByRole("status").textContent).toBe("Click Yes in the Windows prompt");
+    await user.click(within(chat).getByRole("button", { name: "Allow in Windows" }));
+    expect(within(chat).getByRole("status").textContent).toBe("Allow it in the Windows prompt");
     expect(asked).toEqual(["agent.setUpWindowsSandbox"]);
+    await act(() => flush());
+    expect(document.activeElement).toBe(within(chat).getByRole("button", { name: "Not now" }));
 
     act(() => client.simulateAgent({ ...CODEX, windowsSandbox: "failed" }));
     await act(() => flush());
-    expect(within(chat).getByRole("alert").textContent).toBe("Windows didn't finish setting it up.");
+    expect(within(chat).getByRole("alert").textContent).toBe("Windows didn't finish the setup.");
     await user.click(within(chat).getByRole("button", { name: "Not now" }));
     expect(asked).toEqual(["agent.setUpWindowsSandbox", "agent.skipWindowsSandbox"]);
+    expect(within(chat).queryByText(/Windows asks once/)).toBeNull();
+  });
+
+  it("says why the setup didn't start when the core refuses it", async () => {
+    const { client, chat } = await renderStone({
+      agents: [{ ...CODEX, windowsSandbox: "needed" }],
+      settings: CONNECTED,
+    });
+    const execute = client.execute.bind(client);
+    client.execute = async <Name extends CommandName>(name: Name, args: CommandInput<Name>) => {
+      if (name === "agent.setUpWindowsSandbox") throw new Error("ChatGPT couldn't start the Windows setup.");
+      return execute(name, args);
+    };
+    await userEvent.setup().click(within(chat).getByRole("button", { name: "Allow in Windows" }));
+    await act(() => flush());
+    expect(within(chat).getByRole("alert").textContent).toBe("ChatGPT couldn't start the Windows setup.");
+    expect(within(chat).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("shows what fixes a failed agent rather than the Windows setup it still waits for", async () => {
+    const { chat } = await renderStone({
+      agents: [
+        {
+          ...CODEX,
+          state: "failed",
+          windowsSandbox: "needed",
+          problem: { code: "stopped", message: "ChatGPT stopped several times.", resetsAt: null },
+        },
+      ],
+      settings: CONNECTED,
+    });
     expect(within(chat).queryByText(/Windows asks once/)).toBeNull();
   });
 
