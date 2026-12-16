@@ -7,10 +7,10 @@ import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { connectToCore, isRunning, readBridgeInfo } from "@arcue/platform-node";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import { writeLastCoreFile } from "@arcue/platform-node/test";
 import { LAST_CORE_FILE } from "@arcue/protocol";
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
-import { outsideSessions } from "./session-view";
 import { registerPid } from "./test-pids";
 
 const processRun = inject("processRun");
@@ -30,7 +30,7 @@ interface Result {
 
 /** The test's environment for arcue: its own data folder, and no agent session's variables. */
 function env(more: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return outsideSessions({ ...process.env, ARCUE_USER_DATA: userData, ...more });
+  return { ...arcueTestEnv(userData), ...more };
 }
 
 /** Runs the built arcue as a person's terminal or an agent's shell does, collecting its output until it exits. */

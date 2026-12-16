@@ -3,6 +3,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import { MCP_VIEW_META_KEY, MCP_VIEW_URI, roundDataSchema } from "@arcue/protocol";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -10,7 +11,6 @@ import type { McpUiHostCapabilities, McpUiResourceMeta } from "@modelcontextprot
 import type { Frame, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
-import { outsideSessions } from "../src/session-view.ts";
 import type { HostEvent } from "./mcp-host";
 
 const BUILT = fileURLToPath(new URL("../dist-local", import.meta.url));
@@ -128,10 +128,7 @@ test.beforeAll(async () => {
   mkdirSync(join(project, ".git"), { recursive: true });
   copyFileSync(SAMPLE, join(project, "stone-striker.fbx"));
   data = join(temp, "data");
-  env = Object.fromEntries(
-    Object.entries(outsideSessions(process.env)).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
-  env.ARCUE_USER_DATA = data;
+  env = arcueTestEnv(data);
 
   const built = await build({
     configFile: false,

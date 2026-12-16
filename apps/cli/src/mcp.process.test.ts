@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { connectToCore } from "@arcue/platform-node";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import { writeLastCoreFile } from "@arcue/platform-node/test";
 import type { CommandInput, CoreClient } from "@arcue/protocol";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterEach, beforeEach, describe, expect, inject, it } from "vitest";
 import { CARD_META_KEY, CARD_URI } from "./card-data";
-import { outsideSessions, sessionView } from "./session-view";
+import { sessionView } from "./session-view";
 import { registerPid } from "./test-pids";
 
 const processRun = inject("processRun");
@@ -38,7 +39,7 @@ interface ToolResult {
 
 /** The test's environment for arcue: its own data folder, and no agent session's variables. */
 function env(): NodeJS.ProcessEnv {
-  return outsideSessions({ ...process.env, ARCUE_USER_DATA: userData });
+  return arcueTestEnv(userData);
 }
 
 async function freePort(): Promise<number> {

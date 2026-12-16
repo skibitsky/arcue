@@ -15,12 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import type { LaunchInfo } from "@arcue/protocol";
 import { BRIDGE_INFO_FILE, LAUNCH_INFO_FILE, roundDataSchema } from "@arcue/protocol";
 import type { WorkspaceWindow } from "@arcue/ui";
 import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { outsideSessions } from "../src/session-view.ts";
 
 declare global {
   interface Window {
@@ -175,7 +175,7 @@ test.beforeAll(async () => {
   mkdirSync(join(project, ".git"), { recursive: true });
   model = copyModel("stone-striker.fbx");
   data = join(temp, "data");
-  env = { ...outsideSessions(process.env), ARCUE_USER_DATA: data };
+  env = arcueTestEnv(data);
   try {
     await detach();
   } catch (error) {

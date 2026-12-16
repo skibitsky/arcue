@@ -15,10 +15,10 @@ import {
   startBridgeServer,
   startNodeImportWorker,
 } from "@arcue/platform-node";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import type { CommandInput, CoreClient, CoreKind, ReviewFile } from "@arcue/protocol";
 import { compositionFileSchema, LOCKS_FOLDER, lockRecordSchema, reviewFileSchema } from "@arcue/protocol";
 import { afterEach, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
-import { outsideSessions } from "./session-view";
 import { buildFixture } from "./test-build";
 import { registerPid } from "./test-pids";
 
@@ -52,7 +52,7 @@ let holder: ChildProcess | null;
 
 /** The test's environment for arcue: its own data folder, and no agent session's variables. */
 function env(): NodeJS.ProcessEnv {
-  return outsideSessions({ ...process.env, ARCUE_USER_DATA: userData });
+  return arcueTestEnv(userData);
 }
 
 /** Runs the built arcue as a person's terminal does, collecting its output until it exits. */

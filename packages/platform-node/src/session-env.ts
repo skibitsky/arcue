@@ -16,3 +16,18 @@ export function outsideSessions(env: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   for (const name of SESSION_VARIABLES) delete copy[name];
   return copy;
 }
+
+/** A test process gets its own Arcue data, no provider overrides and no conflicting terminal color options. */
+export function arcueTestEnv(userData: string, given: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const clean = outsideSessions(given);
+  const vars = Object.entries(clean).filter(
+    (entry): entry is [string, string] =>
+      entry[1] !== undefined && !/^(?:ARCUE_|CODEX_|FAKE_CODEX_|ELECTRON_RUN_AS_NODE$|FORCE_COLOR$)/i.test(entry[0]),
+  );
+  return {
+    ...Object.fromEntries(vars),
+    ARCUE_USER_DATA: userData,
+    ARCUE_UPDATE_URL: "off",
+    ARCUE_DISABLE_BLENDER: "1",
+  };
+}
