@@ -136,7 +136,12 @@ export const turnsListResult = z.looseObject({
 
 export const threadScoped = z.looseObject({ threadId: z.string() });
 
-export const toolsStatus = z.looseObject({ name: z.string(), status: z.string(), error: optionalText });
+export const toolsStatus = z.looseObject({
+  name: z.string(),
+  status: z.string(),
+  error: optionalText,
+  threadId: optionalText,
+});
 
 export const commandApproval = z.looseObject({
   threadId: z.string(),

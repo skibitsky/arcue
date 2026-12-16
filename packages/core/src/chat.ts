@@ -266,6 +266,7 @@ interface Steered {
 /** What a message tells the agent besides the person's text, and what the chat keeps of it once the agent took it. */
 interface Told {
   notes: string[];
+  tools: ToolServer | null;
   briefed: { key: string; value: Briefed } | null;
   open: { conversation: string; models: string };
   /** The name of the model another chat works on too, which the person hears of once the agent took the message. */
@@ -1350,8 +1351,9 @@ export class ChatService {
     }
     let news = await this.#news(chat, thread, key, carried.comments, turn);
     const withNotes = (told: Told): AgentInput => {
+      told.tools = thread.tools;
       const notes = [
-        chat.briefing ? briefing(thread.tools, this.#settingsPath) : null,
+        chat.briefing ? briefing(told.tools, this.#settingsPath) : null,
         chat.handoff === null
           ? null
           : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
@@ -1577,7 +1579,14 @@ export class ChatService {
     if (models !== toldModels && (others.length > 0 || toldModels !== "")) notes.push(describeOpen(others));
     const blender = await this.#blenderNews(chat, conversation);
     if (blender !== null) notes.push(blender.text);
-    const told: Told = { notes, briefed: null, open: { conversation, models }, shared: null, blender };
+    const told: Told = {
+      notes,
+      tools: thread.tools,
+      briefed: null,
+      open: { conversation, models },
+      shared: null,
+      blender,
+    };
     const name = asset?.name ?? model?.name ?? null;
     if (key !== null && name !== null && (turn || (!chat.sharedTold && !chat.turnModels.has(key)))) {
       if (this.#workingElsewhere(chat, key)) {
@@ -1741,7 +1750,7 @@ export class ChatService {
     }
     chat.openTold = told.open;
     if (told.blender !== null) chat.blenderTold = told.blender;
-    chat.briefing = false;
+    chat.briefing = told.tools !== chat.thread?.tools;
     chat.handoff = null;
     chat.cutOff = null;
   }
@@ -2046,11 +2055,9 @@ export class ChatService {
         ),
       );
     }
-    if (this.#tools && !thread.tools) {
-      this.#addTraced(
-        chat,
-        this.#notice("warning", `${chat.provider.name} can still chat but can't use the 3D view right now.`, null),
-      );
+    if (!thread.tools && (this.#tools || this.#options.platform.agents?.tools === null)) {
+      if (this.#tools) chat.briefing = true;
+      this.#toolsUnavailable(chat);
     }
     chat.thread = thread;
     chat.stopThread = thread.onEvent((event) => this.#onEvent(chat, thread, event));
@@ -2112,9 +2119,20 @@ export class ChatService {
     return handoffText(items, chat.provider.name);
   }
 
+  #toolsUnavailable(chat: Chat): void {
+    this.#addTraced(
+      chat,
+      this.#notice("warning", `${chat.provider.name} can still chat but can't use the 3D view right now.`, null),
+    );
+  }
+
   #onEvent(chat: Chat, thread: AgentThread, event: ThreadEvent): void {
     if (chat.thread !== thread || chat.closed) return;
     switch (event.type) {
+      case "tools-changed":
+        chat.briefing = true;
+        if (!thread.tools) this.#toolsUnavailable(chat);
+        return;
       case "item":
         if (event.item.kind === "turn") this.#settleSteps(chat);
         this.#add(chat, event.item);

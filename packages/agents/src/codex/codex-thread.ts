@@ -125,7 +125,8 @@ export class CodexThread implements AgentThread {
   /** When the running turn started, on the host's clock. */
   #turnStartedAt: number | null = null;
   readonly #titles: ToolTitles;
-  readonly tools: ToolServer | null;
+  readonly server: ToolServer | null;
+  #toolsAvailable = true;
   /** A turn/started notification also confirms the start if the RPC reply is late or lost. */
   #starting: PromiseWithResolvers<void> | null = null;
   #stopWanted = false;
@@ -153,9 +154,19 @@ export class CodexThread implements AgentThread {
     this.#host = host;
     this.#access = access;
     this.#cwd = cwd;
-    this.tools = tools;
+    this.server = tools;
     this.#titles = tools?.titles ? { [tools.name]: tools.titles } : {};
     this.#sandbox = sandbox;
+  }
+
+  get tools(): ToolServer | null {
+    return this.#toolsAvailable ? this.server : null;
+  }
+
+  setToolsAvailable(available: boolean): void {
+    if (!this.server || this.#toolsAvailable === available) return;
+    this.#toolsAvailable = available;
+    this.#emit({ type: "tools-changed" });
   }
 
   get access(): ThreadAccess {

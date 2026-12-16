@@ -72,6 +72,7 @@ export interface CodexProviderOptions {
 interface Session {
   rpc: JsonRpcConnection;
   threads: Map<string, CodexThread>;
+  startingTools: Set<{ name: string; available: boolean; scoped: Map<string, boolean> }>;
   /** Conversations being continued, by id, so callers that continue one at the same time share its thread. */
   resuming: Map<string, Promise<CodexThread>>;
   closed: ChannelClosed | null;
@@ -390,6 +391,10 @@ export class CodexProvider implements AgentProvider {
       ...(options.tools ? { config: toolsConfig(options.tools, options.cwd) } : {}),
     };
     let opened: ReturnType<typeof threadResult.parse>;
+    const startup = options.tools
+      ? { name: options.tools.name, available: true, scoped: new Map<string, boolean>() }
+      : null;
+    if (startup) session.startingTools.add(startup);
     try {
       const resumed = options.resume === null ? null : await this.#resume(session, options.resume, settings);
       opened = resumed ?? (await this.#start(session, settings, options.ephemeral ?? false));
@@ -402,6 +407,8 @@ export class CodexProvider implements AgentProvider {
       }
       if (error instanceof AgentProblemError) throw error;
       throw new AgentProblemError(requestProblem(error));
+    } finally {
+      if (startup) session.startingTools.delete(startup);
     }
     if (this.#session !== session) throw new AgentProblemError(problem("stopped"));
     const applied = opened.sandbox?.type === "readOnly" ? "read-only" : access;
@@ -413,6 +420,7 @@ export class CodexProvider implements AgentProvider {
       options.tools ?? null,
       sandboxOf(access, opened.sandbox ?? null),
     );
+    if (startup) thread.setToolsAvailable(startup.scoped.get(thread.id) ?? startup.available);
     session.threads.set(thread.id, thread);
     return thread;
   }
@@ -591,6 +599,7 @@ export class CodexProvider implements AgentProvider {
         onLostNotification: (method) => this.#lost(session, method),
       }),
       threads: new Map(),
+      startingTools: new Set(),
       resuming: new Map(),
       closed: null,
       active: clock.monotonicMs(),
@@ -893,9 +902,22 @@ export class CodexProvider implements AgentProvider {
         return;
       case "mcpServer/startupStatus/updated": {
         const parsed = toolsStatus.safeParse(params);
-        if (parsed.success && parsed.data.status === "failed") {
-          this.#log(`Codex could not start the tools "${parsed.data.name}": ${parsed.data.error ?? "no reason given"}`);
+        if (!parsed.success) return;
+        const { name, status, error, threadId } = parsed.data;
+        if (status !== "failed" && status !== "ready") return;
+        const available = status === "ready";
+        if (!available) this.#log(`Codex could not start the tools "${name}": ${error ?? "no reason given"}`);
+        const starting = [...session.startingTools].filter((start) => start.name === name);
+        if (threadId) {
+          const thread = session.threads.get(threadId);
+          if (thread?.server?.name === name) thread.setToolsAvailable(available);
+          else for (const entry of starting) entry.scoped.set(threadId, available);
+          return;
         }
+        const matching = [...session.threads.values()].filter((thread) => thread.server?.name === name);
+        if (starting.length + matching.length !== 1) return;
+        if (starting[0]) starting[0].available = available;
+        else matching[0]?.setToolsAvailable(available);
         return;
       }
       default: {

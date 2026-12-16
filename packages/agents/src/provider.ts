@@ -91,6 +91,7 @@ export interface TurnFolders {
  */
 export type ThreadEvent =
   | { type: "item"; item: ChatItem }
+  | { type: "tools-changed" }
   | { type: "append"; itemId: string; text: string }
   /**
    * A turn started, with the agent's id for it. `late` names the message, by its tag, whose start the agent answered too
