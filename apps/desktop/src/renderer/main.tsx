@@ -6,7 +6,7 @@ import "./desktop.css";
 import type { CoreChannel, CoreClient } from "@arcue/protocol";
 import { portEndpoint } from "@arcue/protocol";
 import type { WorkspaceStore } from "@arcue/ui";
-import { inTextField, Workspace } from "@arcue/ui";
+import { handlingMessage, inTextField, Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -23,11 +23,29 @@ declare global {
   }
 }
 
+/**
+ * The window's channel to the core, which runs in a utility process. Electron delivers a message whose buffers a window
+ * transfers to that process as null, so the window copies them, as a screenshot's picture.
+ */
 function onPort(listener: (channel: CoreChannel) => void): () => void {
   const onMessage = (event: MessageEvent) => {
     const [port] = event.ports;
     if (event.source !== window || event.data !== CORE_PORT_MESSAGE || !port) return;
-    listener({ ...portEndpoint(port), close: () => port.close() });
+    const endpoint = portEndpoint(port);
+    listener({
+      ...endpoint,
+      listen: (handle) =>
+        endpoint.listen((message) => {
+          const done = handlingMessage(message);
+          try {
+            handle(message);
+          } finally {
+            done();
+          }
+        }),
+      post: (message) => endpoint.post(message, []),
+      close: () => port.close(),
+    });
   };
   window.addEventListener("message", onMessage);
   return () => window.removeEventListener("message", onMessage);

@@ -17,8 +17,10 @@ import type { TextureSlot } from "@arcue/scene";
 import { fileNameOf, materialSlots, missingSlots } from "@arcue/scene";
 import type { ImageUrls } from "../image-urls";
 import { objectUrls } from "../image-urls";
+import type { SlowMoment } from "../slowness";
 import type { RoundSender, SessionHost, ToastInput } from "./asset-session";
 import { AssetSession, messageOf, NEW_COMMENT_OVERLAY } from "./asset-session";
+import { AgentsStore, ChatSession } from "./chat";
 import { Store } from "./observable";
 import { OpeningTab } from "./opening-tab";
 import type { DropChoice, DropPrompt, DroppedModel, FileHost } from "./view-files";
@@ -44,6 +46,9 @@ export interface CopySheet {
   prompt: string;
 }
 
+/** The pages of the settings dialog. */
+export type SettingsPage = "general" | "agents";
+
 export interface WorkspaceState {
   tabs: readonly TabEntry[];
   active: string | null;
@@ -54,6 +59,10 @@ export interface WorkspaceState {
   settings: Settings | null;
   /** A model dropped on a model's tab, waiting for "New tab" or "Add to view". */
   dropPrompt: DropPrompt | null;
+  /** Whether the chat beside the window shows, where agents run. */
+  chatOpen: boolean;
+  /** The page of the settings dialog while it is open. */
+  settingsPage: SettingsPage | null;
 }
 
 export interface WorkspaceStoreOptions {
@@ -67,6 +76,11 @@ export interface WorkspaceStoreOptions {
   sendRound?: RoundSender;
   /** Makes the addresses of screenshots and texture previews. Defaults to object URLs. */
   imageUrls?: ImageUrls;
+  /**
+   * Opens an agent's page in the person's browser, such as its sign-in. Defaults to a new browser tab. Returns false
+   * when the browser refused to open it.
+   */
+  openUrl?: (url: string) => boolean;
 }
 
 /** The commands with runsIn "view", which the core routes to the window that shows the asset. */
@@ -105,11 +119,28 @@ type ViewHandlers = {
 
 const TOAST_MS = 3200;
 const PANE_COUNTS: Record<ViewLayout, number> = { single: 1, columns: 2, rows: 2, quad: 4 };
+/** Windows this narrow show the chat over the model rather than beside it, as `workspace.css` lays them out. */
+const NARROW_WINDOW = "(max-width: 760px)";
+
+/** Whether the window is too narrow to show the chat beside the model, so it starts hidden. */
+function narrowWindow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(NARROW_WINDOW).matches
+    : false;
+}
 
 const defaultTimer = (delayMs: number, callback: () => void) => {
   const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
 };
+
+function browserOpen(url: string): boolean {
+  if (typeof window === "undefined") return false;
+  const opened = window.open(url, "_blank");
+  if (opened === null) return false;
+  opened.opener = null;
+  return true;
+}
 
 async function browserClipboard(text: string): Promise<void> {
   if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("No clipboard.");
@@ -124,7 +155,9 @@ export class WorkspaceStore {
   readonly client: CoreClient;
   readonly imageUrls: ImageUrls;
   readonly state: Store<WorkspaceState>;
+  readonly agents: AgentsStore;
   readonly #sessions = new Map<string, AssetSession>();
+  readonly #chats = new Map<string, ChatSession>();
   readonly #summaries = new Map<string, AssetSummary>();
   readonly #openings = new Map<string, OpeningTab>();
   /** The opening tabs that asset tabs took the place of, by asset id. */
@@ -155,7 +188,10 @@ export class WorkspaceStore {
       connection: options.client.connectionState,
       settings: null,
       dropPrompt: null,
+      chatOpen: !narrowWindow(),
+      settingsPage: null,
     });
+    this.agents = new AgentsStore(options.client, options.openUrl ?? browserOpen);
     this.#host = {
       client: this.client,
       notify: (toast) => this.notify(toast),
@@ -189,6 +225,10 @@ export class WorkspaceStore {
       client.subscribe("review.relinked", ({ assetId, from, automatic }) => this.#onRelinked(assetId, from, automatic)),
       client.subscribe("review.offered", ({ assetId, candidate }) => this.#sessions.get(assetId)?.setOffer(candidate)),
       client.subscribe("settings.changed", ({ settings }) => this.state.patch({ settings })),
+      client.subscribe("chat.changed", ({ assetId, version, changes }) =>
+        this.#chats.get(assetId)?.apply(version, changes),
+      ),
+      this.agents.start(),
       client.onConnectionChange((connection) => this.#onConnection(connection)),
     ];
     this.#stop = () => {
@@ -201,6 +241,28 @@ export class WorkspaceStore {
 
   session(assetId: string): AssetSession | null {
     return this.#sessions.get(assetId) ?? null;
+  }
+
+  /** The asset's chat, which reads itself from the core once something shows it. */
+  chat(assetId: string): ChatSession {
+    let chat = this.#chats.get(assetId);
+    if (!chat) {
+      chat = new ChatSession(assetId, this.client);
+      this.#chats.set(assetId, chat);
+    }
+    return chat;
+  }
+
+  openSettings(page: SettingsPage): void {
+    this.state.patch({ settingsPage: page });
+  }
+
+  closeSettings(): void {
+    this.state.patch({ settingsPage: null });
+  }
+
+  toggleChat(): void {
+    this.state.patch({ chatOpen: !this.state.get().chatOpen });
   }
 
   activeSession(): AssetSession | null {
@@ -218,11 +280,13 @@ export class WorkspaceStore {
   /** Reads everything again after the connection to the core comes back, since events may have been missed. */
   async resync(): Promise<void> {
     await this.loadSettings();
+    await this.agents.load();
     await Promise.all(
       [...this.#sessions.values()].map(async (session) => {
         if (!(await session.refresh())) this.#removeAsset(session.assetId);
       }),
     );
+    await Promise.all([...this.#chats.values()].map((chat) => chat.reload()));
   }
 
   /** An asset took over an earlier review. A relink nobody asked for gets a toast that names the earlier file. */
@@ -239,11 +303,12 @@ export class WorkspaceStore {
   }
 
   /**
-   * Forgets the summaries of every asset the core announced. Call it when the window may reach a new core, which
-   * numbers its assets from a1 again, so a new tab never starts with another asset's name.
+   * Forgets the summaries and chats of every asset the core announced. Call it when the window may reach a new core,
+   * which numbers its assets from a1 again, so a new tab never starts with another asset's name or chat.
    */
   forgetSummaries(): void {
     this.#summaries.clear();
+    this.#chats.clear();
   }
 
   activate(id: string): void {
@@ -291,6 +356,7 @@ export class WorkspaceStore {
     const state = session?.viewState() ?? null;
     session?.dispose();
     this.#sessions.delete(assetId);
+    this.#chats.delete(assetId);
     this.#openedFrom.delete(assetId);
     this.#removeTab(assetId);
     return state;
@@ -306,6 +372,7 @@ export class WorkspaceStore {
   }
 
   #removeAsset(assetId: string): void {
+    this.#chats.delete(assetId);
     const session = this.#sessions.get(assetId);
     if (session) {
       void session.reportState();
@@ -907,6 +974,11 @@ export class WorkspaceStore {
   /** Tells the core this window has focus, so new assets open here. */
   reportFocus(): void {
     this.client.execute("view.reportFocus", {}).catch(() => {});
+  }
+
+  /** Tells the core what the person may have felt as slow, for its log. */
+  reportSlow(slow: SlowMoment[]): void {
+    this.client.execute("view.reportSlow", { slow }).catch(() => {});
   }
 
   dispose(): void {

@@ -340,6 +340,7 @@ async function mcp(
   await serveMcp({
     userData: userDataDir(env),
     view: sessionView(env, command.view),
+    ...(command.core ? { core: command.core } : {}),
     cwd,
     importWorkerEntry: options.importWorkerEntry ?? bundledImportWorker,
     startServe,
@@ -383,6 +384,7 @@ async function serve(
     port: command.port ?? DEFAULT_SERVE_PORT,
     idleStopMs: command.idleStopMs,
     build: build ?? undefined,
+    agents: env.ARCUE_AGENTS === "1",
     onError: (error) => output.err(`${error instanceof Error ? error.message : String(error)}\n`),
     onWaitingForWindow: (url) => output.err(`Waiting for a browser to open ${url}.\n`),
   });

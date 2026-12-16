@@ -1,0 +1,565 @@
+import type {
+  AgentProviderId,
+  AgentStatus,
+  ChatAnswer,
+  ChatChange,
+  ChatItem,
+  ChatState,
+  CoreClient,
+} from "@arcue/protocol";
+import { isAgentPage } from "../agents";
+import { Store } from "./observable";
+
+function newId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Applies the core's changes to a chat in order. Items that did not change keep their identity, so they skip a render. */
+export function applyChatChanges(state: ChatState, changes: readonly ChatChange[]): ChatState {
+  let next = state;
+  let items: ChatItem[] | null = null;
+  const editable = () => {
+    items ??= [...next.items];
+    return items;
+  };
+  for (const change of changes) {
+    switch (change.type) {
+      case "reset":
+        next = change.state;
+        items = null;
+        break;
+      case "item": {
+        const list = editable();
+        const index = list.findIndex((item) => item.id === change.item.id);
+        if (index >= 0) list[index] = change.item;
+        else list.push(change.item);
+        break;
+      }
+      case "append": {
+        const list = editable();
+        const index = list.findIndex((item) => item.id === change.itemId);
+        const item = list[index];
+        if (item?.kind === "agent") list[index] = { ...item, text: item.text + change.text };
+        else if (index < 0) list.push({ kind: "agent", id: change.itemId, text: change.text });
+        break;
+      }
+      case "state": {
+        const { type: _type, ...rest } = change;
+        next = { ...next, ...rest };
+        break;
+      }
+      case "title":
+        next = { ...next, title: change.title };
+        break;
+    }
+  }
+  return items ? { ...next, items } : next;
+}
+
+interface ChatBatch {
+  version: number;
+  changes: readonly ChatChange[];
+}
+
+/** Applies one `chat.changed` event, unless the state already holds it. */
+function applyBatch(chat: ChatState, batch: ChatBatch): ChatState {
+  if (batch.version <= chat.version) return chat;
+  return { ...applyChatChanges(chat, batch.changes), version: batch.version };
+}
+
+/** Whether the chat shows the message as one that failed to send. */
+function isFailed(chat: ChatState, itemId: string): boolean {
+  const item = chat.items.find((entry) => entry.id === itemId);
+  return item?.kind === "user" && item.failed !== undefined;
+}
+
+export interface AgentsState {
+  /** Where each agent the core runs stands, in the core's order. Null until the core answered; empty where none run. */
+  providers: AgentStatus[] | null;
+  /** The sign-in address while a sign-in waits for the browser, so the person can copy it. */
+  signInUrl: string | null;
+  /** Whether the browser opened the sign-in page; false when it blocked the window, so the person opens it. */
+  signInOpened: boolean;
+  /** What the last action on an agent failed with. */
+  error: string | null;
+  busy: boolean;
+}
+
+/** The status of one agent, or of the first when the chat names none yet. */
+export function agentStatus(state: AgentsState, provider: AgentProviderId | null): AgentStatus | null {
+  const providers = state.providers ?? [];
+  return providers.find((status) => status.provider === provider) ?? providers[0] ?? null;
+}
+
+/** The window's view of the agents the core runs: whether they are there, signed in, and how much plan is left. */
+export class AgentsStore {
+  readonly state = new Store<AgentsState>({
+    providers: null,
+    signInUrl: null,
+    signInOpened: false,
+    error: null,
+    busy: false,
+  });
+  readonly #client: CoreClient;
+  readonly #openUrl: (url: string) => boolean;
+  readonly #checking = new Map<AgentProviderId, Promise<void>>();
+  readonly #running = new Map<string, Promise<void>>();
+  #busy = 0;
+
+  constructor(client: CoreClient, openUrl: (url: string) => boolean) {
+    this.#client = client;
+    this.#openUrl = openUrl;
+  }
+
+  start(): () => void {
+    const stop = this.#client.subscribe("agent.changed", ({ status }) => this.#set(status));
+    void this.load();
+    return stop;
+  }
+
+  async load(): Promise<void> {
+    try {
+      const { providers } = await this.#client.query("agent.status", {});
+      this.state.patch({ providers });
+    } catch {
+      this.state.patch({ providers: null });
+    }
+  }
+
+  /**
+   * Starts the agent when it is not running, as when the chat shows, so it is ready for the first message. Does nothing
+   * while the agent is ready or on its way there.
+   */
+  check(provider: AgentProviderId): Promise<void> {
+    const state = this.state.get().providers?.find((status) => status.provider === provider)?.state;
+    if (state === "ready" || state === "starting" || state === "installing" || state === "signing-in") {
+      return Promise.resolve();
+    }
+    const running = this.#checking.get(provider);
+    if (running) return running;
+    const check = this.#client
+      .execute("agent.check", { provider })
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => this.#checking.delete(provider));
+    this.#checking.set(provider, check);
+    return check;
+  }
+
+  /**
+   * Sets the agent up to chat: the core downloads its program when needed and takes the account it is signed in to,
+   * or when signed out, returns a sign-in address, which opens in the browser.
+   */
+  connect(provider: AgentProviderId): Promise<void> {
+    return this.#run(`connect:${provider}`, async () => {
+      const { url } = await this.#client.execute("agent.connect", { provider });
+      if (url === null) return;
+      this.state.patch({ signInUrl: url, signInOpened: this.#open(provider, url) });
+    });
+  }
+
+  /** Opens the waiting sign-in page again, as when the browser blocked it. */
+  openSignIn(provider: AgentProviderId): void {
+    const url = this.state.get().signInUrl;
+    if (url !== null) this.state.patch({ signInOpened: this.#open(provider, url) });
+  }
+
+  /** Downloads the agent's program Arcue supports, as when the installed one is too old. */
+  install(provider: AgentProviderId): Promise<void> {
+    return this.#run(`install:${provider}`, () => this.#client.execute("agent.install", { provider }));
+  }
+
+  /** Chooses the agent's model or effort; null goes back to the default, and a field left out stays as it is. */
+  configure(provider: AgentProviderId, choice: { model?: string | null; effort?: string | null }): Promise<void> {
+    return this.#run(null, () => this.#client.execute("agent.configure", { provider, ...choice }));
+  }
+
+  /** Opens one of the agent's pages in the browser, such as its usage page. */
+  open(provider: AgentProviderId, url: string): void {
+    try {
+      this.#open(provider, url);
+    } catch (error) {
+      this.state.patch({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  #open(provider: AgentProviderId, url: string): boolean {
+    if (!isAgentPage(provider, url)) throw new Error("Arcue opens only the agent's own pages.");
+    return this.#openUrl(url);
+  }
+
+  cancelSignIn(provider: AgentProviderId): Promise<void> {
+    return this.#run(`cancelSignIn:${provider}`, () => this.#client.execute("agent.cancelSignIn", { provider }));
+  }
+
+  signOut(provider: AgentProviderId): Promise<void> {
+    return this.#run(`signOut:${provider}`, () => this.#client.execute("agent.signOut", { provider }));
+  }
+
+  /** Starts the agent's one-time Windows sandbox setup, in which Windows asks the person to allow it. */
+  setUpWindowsSandbox(provider: AgentProviderId): Promise<void> {
+    const before = this.state.get().providers?.find((entry) => entry.provider === provider)?.windowsSandbox ?? null;
+    this.#patchStatus(provider, { windowsSandbox: "running" });
+    return this.#run(`setUpWindowsSandbox:${provider}`, async () => {
+      try {
+        await this.#client.execute("agent.setUpWindowsSandbox", { provider });
+      } catch (error) {
+        const now = this.state.get().providers?.find((entry) => entry.provider === provider)?.windowsSandbox;
+        if (now === "running") this.#patchStatus(provider, { windowsSandbox: before === "needed" ? "failed" : before });
+        throw error;
+      }
+    });
+  }
+
+  /** Goes on without the agent's Windows sandbox until Arcue starts again. */
+  skipWindowsSandbox(provider: AgentProviderId): Promise<void> {
+    this.#patchStatus(provider, { windowsSandbox: null });
+    return this.#run(`skipWindowsSandbox:${provider}`, () =>
+      this.#client.execute("agent.skipWindowsSandbox", { provider }),
+    );
+  }
+
+  restart(provider: AgentProviderId): Promise<void> {
+    return this.#run(`restart:${provider}`, () => this.#client.execute("agent.restart", { provider }));
+  }
+
+  /** Shows a change the core is about to report at once, so the window answers the click before the core does. */
+  #patchStatus(provider: AgentProviderId, change: Partial<AgentStatus>): void {
+    const status = this.state.get().providers?.find((entry) => entry.provider === provider);
+    if (status) this.#set({ ...status, ...change });
+  }
+
+  #set(status: AgentStatus): void {
+    const providers = this.state.get().providers ?? [];
+    const known = providers.some((entry) => entry.provider === status.provider);
+    const next = known
+      ? providers.map((entry) => (entry.provider === status.provider ? status : entry))
+      : [...providers, status];
+    const signInUrl = next.some((entry) => entry.state === "signing-in") ? this.state.get().signInUrl : null;
+    this.state.patch({ providers: next, signInUrl });
+  }
+
+  /**
+   * Runs an action, showing the store busy meanwhile. An action with a key runs once at a time, so a button clicked
+   * again before it ends acts once; a choice such as a model has none, since each one counts.
+   */
+  #run(key: string | null, task: () => Promise<unknown>): Promise<void> {
+    const running = key === null ? undefined : this.#running.get(key);
+    if (running) return running;
+    this.#busy++;
+    this.state.patch({ busy: true, error: null });
+    const run = task().then(
+      () => undefined,
+      (error: unknown) => this.state.patch({ error: error instanceof Error ? error.message : String(error) }),
+    );
+    const done = run.finally(() => {
+      if (key !== null) this.#running.delete(key);
+      if (--this.#busy === 0) this.state.patch({ busy: false });
+    });
+    if (key !== null) this.#running.set(key, done);
+    return done;
+  }
+}
+
+/** A message the person sent that the chat shows before the core does. */
+/** How long the window waits before it asks again for a page of the conversation it failed to read. */
+const EARLIER_RETRY_MS = 2_000;
+
+export interface OutgoingMessage {
+  item: Extract<ChatItem, { kind: "user" }>;
+  /** When the person sent it, which the working line counts from until the core says. */
+  at: number;
+}
+
+/** The part of the conversation before the chat's own items that the window read as the person scrolled up. */
+export interface EarlierItems {
+  /** The chat's `earlier` cursor they continue: they hold only while the chat has it. */
+  from: string;
+  items: ChatItem[];
+  /** Where the conversation before them continues, or null at its start. */
+  next: string | null;
+  loading: boolean;
+}
+
+export interface ChatView {
+  /** Null until the core answered. */
+  chat: ChatState | null;
+  earlier: EarlierItems | null;
+  sending: boolean;
+  /** The message on its way to the core, shown at once in the conversation until the core shows it or refuses it. */
+  outgoing: OutgoingMessage | null;
+  /** A message that failed to send and is being sent again, shown as sending until the core shows it again. */
+  retrying: string | null;
+  /** Why the last send failed, shown above the composer until the next send. */
+  error: string | null;
+}
+
+export const EMPTY_CHAT_VIEW: ChatView = {
+  chat: null,
+  earlier: null,
+  sending: false,
+  outgoing: null,
+  retrying: null,
+  error: null,
+};
+
+/** The earlier items the window read, while they still continue the chat it shows. */
+export function earlierOf(view: Pick<ChatView, "chat" | "earlier">): EarlierItems | null {
+  const { chat, earlier } = view;
+  return earlier !== null && chat !== null && earlier.from === chat.earlier ? earlier : null;
+}
+
+/** Whether the conversation goes on before what the window has of it. */
+export function hasEarlier(view: Pick<ChatView, "chat" | "earlier">): boolean {
+  if (view.chat === null) return false;
+  const earlier = earlierOf(view);
+  return (earlier ? earlier.next : view.chat.earlier) !== null;
+}
+
+/**
+ * One asset's chat as the window shows it. It asks the core for the chat only once the panel shows, and keeps its own
+ * store, so streamed text renders the chat alone and never the rest of the window.
+ */
+export class ChatSession {
+  readonly assetId: string;
+  readonly state = new Store<ChatView>(EMPTY_CHAT_VIEW);
+  readonly #client: CoreClient;
+  /** When a page that failed to read may be asked for again. */
+  #earlierAfter = 0;
+  /** Whether something showed the chat, so that it is read again after a reconnect, also when its first read failed. */
+  #shown = false;
+  #loading: Promise<void> | null = null;
+  #pending: ChatBatch[] = [];
+  #reading = 0;
+  readonly #running = new Map<string, Promise<void>>();
+  readonly #answering = new Map<string, Promise<boolean>>();
+
+  constructor(assetId: string, client: CoreClient) {
+    this.assetId = assetId;
+    this.#client = client;
+  }
+
+  /** Reads the chat once; changes that arrive meanwhile apply after it, if the state it read does not hold them yet. */
+  load(): Promise<void> {
+    this.#shown = true;
+    this.#loading ??= this.#read();
+    return this.#loading;
+  }
+
+  /** Reads the chat again, as after the window reconnects to the core. The chat it shows stays until then. */
+  reload(): Promise<void> {
+    if (!this.#shown) return Promise.resolve();
+    this.#loading = this.#read();
+    return this.#loading;
+  }
+
+  apply(version: number, changes: readonly ChatChange[]): void {
+    if (this.#reading > 0) {
+      this.#pending.push({ version, changes });
+      return;
+    }
+    const chat = this.state.get().chat;
+    if (chat === null) return;
+    if (version > chat.version + 1) {
+      void this.reload();
+      this.#pending.push({ version, changes });
+      return;
+    }
+    const next = applyBatch(chat, { version, changes });
+    if (next !== chat) this.#show(next);
+  }
+
+  /**
+   * Shows the chat as the core has it, and stops showing the outgoing message on its own once the core shows it. The
+   * earlier items it read go once they no longer continue the chat, as after it was cleared.
+   */
+  #show(chat: ChatState): void {
+    const { outgoing, retrying, earlier } = this.state.get();
+    const arrived = outgoing !== null && chat.items.some((item) => item.id === outgoing.item.id);
+    const resent = retrying !== null && !isFailed(chat, retrying);
+    this.state.patch({
+      chat,
+      ...(arrived ? { outgoing: null } : {}),
+      ...(resent ? { retrying: null } : {}),
+      ...(earlier !== null && earlier.from !== chat.earlier ? { earlier: null } : {}),
+    });
+  }
+
+  /**
+   * Reads the part of the conversation before what the window has, as the person scrolls up, unless it has the start
+   * or reads it already. A page that failed is read again as the person scrolls, a moment later.
+   */
+  loadEarlier(): Promise<void> {
+    if (Date.now() < this.#earlierAfter) return Promise.resolve();
+    return this.#once("earlier", async () => {
+      const view = this.state.get();
+      const from = view.chat?.earlier ?? null;
+      if (from === null) return;
+      const had = earlierOf(view);
+      const before = had ? had.next : from;
+      if (before === null) return;
+      this.state.patch({ earlier: { from, items: had?.items ?? [], next: before, loading: true } });
+      try {
+        const page = await this.#client.query("chat.earlier", { assetId: this.assetId, before });
+        const kept = earlierOf(this.state.get());
+        if (kept === null || kept.from !== from) return;
+        const known = new Set(kept.items.map((item) => item.id));
+        const items = [...page.items.filter((item) => !known.has(item.id)), ...kept.items];
+        this.state.patch({ earlier: { from, items, next: page.earlier, loading: false } });
+      } catch {
+        this.#earlierAfter = Date.now() + EARLIER_RETRY_MS;
+        const kept = earlierOf(this.state.get());
+        this.state.patch({ earlier: kept && kept.from === from ? { ...kept, loading: false } : kept });
+      }
+    });
+  }
+
+  async #read(): Promise<void> {
+    this.#reading++;
+    this.#pending = [];
+    try {
+      const chat = await this.#client.query("chat.get", { assetId: this.assetId });
+      if (--this.#reading > 0) return;
+      const pending = this.#pending;
+      this.#pending = [];
+      this.#show(pending.reduce(applyBatch, chat));
+    } catch (error) {
+      if (--this.#reading > 0) return;
+      this.#pending = [];
+      if (this.state.get().chat === null) this.#loading = null;
+      this.state.patch({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /**
+   * Sends the text with the queued comments, given by id. A message that starts or steers a turn shows in the
+   * conversation at once, before the core answers; one that waits for the turn to end shows in the queue once the core
+   * took it. Resolves true once the core took it, also when the answer was lost but the conversation shows it, and false
+   * when it refused it, which the error says.
+   */
+  async send(text: string, when: "now" | "queue" = "now", comments: readonly string[] = []): Promise<boolean> {
+    if (this.busy()) return false;
+    const itemId = `arcue:user:${newId()}`;
+    const status = this.state.get().chat?.status ?? "idle";
+    const shows = when === "now" || status === "idle";
+    const outgoing: OutgoingMessage | null = shows
+      ? {
+          item: {
+            kind: "user",
+            id: itemId,
+            text,
+            comments: [...comments],
+            delivery: status === "idle" ? "turn" : "steer",
+          },
+          at: Date.now(),
+        }
+      : null;
+    this.state.patch({ sending: true, error: null, outgoing });
+    try {
+      const { delivered } = await this.#client.execute("chat.send", { assetId: this.assetId, text, when, itemId });
+      const view = this.state.get();
+      const shown = view.chat?.items.some((item) => item.id === itemId) ?? false;
+      const mine = view.outgoing?.item.id === itemId;
+      this.state.patch(
+        mine && (shown || delivered === "queue") ? { sending: false, outgoing: null } : { sending: false },
+      );
+      return true;
+    } catch (error) {
+      if (this.state.get().chat?.items.some((item) => item.id === itemId)) {
+        this.state.patch({ sending: false, outgoing: null });
+        return true;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.state.patch({ sending: false, error: message, outgoing: null });
+      return false;
+    }
+  }
+
+  /** Whether a message is on its way, so that another send waits: a second click never sends it twice. */
+  busy(): boolean {
+    const { sending, outgoing, retrying } = this.state.get();
+    return sending || outgoing !== null || retrying !== null;
+  }
+
+  /** Sends a message that failed to send again, showing it as sending at once. */
+  async retry(itemId: string): Promise<void> {
+    if (this.busy()) return;
+    this.state.patch({ retrying: itemId, error: null });
+    try {
+      await this.#client.execute("chat.resume", { assetId: this.assetId, itemId });
+    } catch (error) {
+      this.state.patch({ retrying: null, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    const chat = this.state.get().chat;
+    if (this.state.get().retrying === itemId && chat?.status === "idle" && chat && isFailed(chat, itemId)) {
+      this.state.patch({ retrying: null });
+    }
+  }
+
+  stop(): Promise<void> {
+    return this.#once("stop", () => this.#quiet(() => this.#client.execute("chat.stop", { assetId: this.assetId })));
+  }
+
+  resume(): Promise<void> {
+    return this.#once("resume", () =>
+      this.#quiet(() => this.#client.execute("chat.resume", { assetId: this.assetId })),
+    );
+  }
+
+  unqueue(id: string): Promise<void> {
+    return this.#once(`unqueue:${id}`, () =>
+      this.#quiet(() => this.#client.execute("chat.unqueue", { assetId: this.assetId, id })),
+    );
+  }
+
+  /**
+   * Answers one of the agent's requests, once however fast it is asked again meanwhile. Resolves true once the core took
+   * the answer, and false when it refused it, which the error says.
+   */
+  answer(itemId: string, answer: ChatAnswer): Promise<boolean> {
+    const running = this.#answering.get(itemId);
+    if (running) return running;
+    const run = this.#client
+      .execute("chat.answer", { assetId: this.assetId, itemId, answer })
+      .then(
+        () => true,
+        (error: unknown) => {
+          this.state.patch({ error: error instanceof Error ? error.message : String(error) });
+          return false;
+        },
+      )
+      .finally(() => this.#answering.delete(itemId));
+    this.#answering.set(itemId, run);
+    return run;
+  }
+
+  clear(): Promise<void> {
+    return this.#once("clear", () => this.#quiet(() => this.#client.execute("chat.clear", { assetId: this.assetId })));
+  }
+
+  /** Runs the task unless the same one still runs, so a button clicked again before it ends acts once. */
+  #once(key: string, task: () => Promise<void>): Promise<void> {
+    const running = this.#running.get(key);
+    if (running) return running;
+    const run = task().finally(() => this.#running.delete(key));
+    this.#running.set(key, run);
+    return run;
+  }
+
+  dismissError(): void {
+    this.state.patch({ error: null });
+  }
+
+  async #quiet(task: () => Promise<unknown>): Promise<void> {
+    try {
+      await task();
+    } catch (error) {
+      this.state.patch({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import type { CoreKind } from "@arcue/protocol";
+
 /** The port `arcue serve` uses without `--port`. */
 export const DEFAULT_SERVE_PORT = 4530;
 
@@ -7,7 +9,7 @@ export type Command =
   | { command: "serve"; port?: number; detach?: boolean; idleStopMs?: number }
   | { command: "stop" }
   | { command: "status"; view?: string }
-  | { command: "mcp"; view?: string }
+  | { command: "mcp"; view?: string; core?: CoreKind }
   | { command: "help" };
 
 export const USAGE = `Usage:
@@ -43,11 +45,12 @@ export const USAGE = `Usage:
   arcue status [--view <name>]
       Reports whether Arcue runs in a browser and in the desktop app, this session's view, and which assets each has
       open. Exits with 1 when neither runs.
-  arcue mcp [--view <name>]
+  arcue mcp [--view <name>] [--core desktop|serve]
       Runs an MCP server on stdin and stdout. Its tools list the open models, read and send a model's comments,
       resolve or reopen them, show models, render screenshots and inspect files. They show models where "arcue open"
       does, and start Arcue in the browser when "arcue open" finds no Arcue to use.
       --view names the session, as for "arcue open"; without it or a session variable, the view is "mcp".
+      --core keeps the tools to the desktop app or to Arcue in the browser, and starts neither.
   arcue help
       Shows this text.
 
@@ -120,8 +123,25 @@ function parseStatus(args: readonly string[]): Command {
 }
 
 function parseMcp(args: readonly string[]): Command {
-  const view = parseViewOnly("mcp", args);
-  return { command: "mcp", ...(view !== undefined ? { view } : {}) };
+  let view: string | undefined;
+  let core: CoreKind | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    const [flag, inline] = arg.startsWith("--") && arg.includes("=") ? splitOnce(arg, "=") : [arg, undefined];
+    if (flag !== "--view" && flag !== "--core") {
+      throw new UsageError(
+        arg.startsWith("--")
+          ? `Unknown option "${arg}".`
+          : `"arcue mcp" takes no arguments but --view and --core, got "${args.join(" ")}".`,
+      );
+    }
+    const value = inline ?? args[++index];
+    if (value === undefined || value === "") throw new UsageError(`${flag} needs a value.`);
+    if (flag === "--view") view = value;
+    else if (value === "desktop" || value === "serve") core = value;
+    else throw new UsageError(`--core takes desktop or serve, got "${value}".`);
+  }
+  return { command: "mcp", ...(view !== undefined ? { view } : {}), ...(core !== undefined ? { core } : {}) };
 }
 
 function parseViewOnly(command: string, args: readonly string[]): string | undefined {

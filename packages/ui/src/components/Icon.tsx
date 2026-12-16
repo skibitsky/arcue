@@ -43,6 +43,14 @@ const paths = {
       <path d="M12 4.5v15" />
     </>
   ),
+  agent: (
+    <>
+      <rect x="5" y="8.5" width="14" height="10.5" rx="3" />
+      <path d="M12 8.5V5.6" />
+      <circle cx="12" cy="4.4" r="1.2" />
+      <path d="M9.5 12.7v1.9M14.5 12.7v1.9M2.75 12.4v3.2M21.25 12.4v3.2" />
+    </>
+  ),
   paneRows: (
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
@@ -121,6 +129,7 @@ const paths = {
   ),
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   x: <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />,
+  stop: <rect x="7" y="7" width="10" height="10" rx="2.2" {...filled} />,
   plus: <path d="M12 5v14M5 12h14" />,
   minus: <path d="M5 12h14" />,
   chevronDown: <path d="M6.5 9.5L12 15l5.5-5.5" />,
@@ -255,6 +264,41 @@ const paths = {
     </>
   ),
   mesh: <path d="M12 4.5l7.5 13h-15z" />,
+  terminal: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M7.5 9.5l3 2.5-3 2.5M12.5 15h4" />
+    </>
+  ),
+  pencil: <path d="M14.5 5.5l4 4L9 19H5v-4zM12.5 7.5l4 4" />,
+  newChat: (
+    <>
+      <path d="M12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V12" />
+      <path d="M17.6 3.6a2 2 0 0 1 2.8 2.8L12 14.8l-3.6.8.8-3.6z" />
+    </>
+  ),
+  external: <path d="M14 4.5h5.5V10M19.5 4.5L11 13M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />,
+  refresh: <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15" />,
+  key: (
+    <>
+      <circle cx="8" cy="15" r="4" />
+      <path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2" />
+    </>
+  ),
+  sliders: (
+    <>
+      <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+      <circle cx="15" cy="7" r="2" />
+      <circle cx="9" cy="17" r="2" />
+    </>
+  ),
+  spark: (
+    <>
+      <path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z" />
+      <path d="M18.5 16v4M16.5 18h4" />
+    </>
+  ),
+  arrowUp: <path d="M12 19V5.5M6.5 11L12 5.5 17.5 11" />,
   search: (
     <>
       <circle cx="11" cy="11" r="6" />

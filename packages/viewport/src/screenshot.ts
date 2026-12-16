@@ -102,6 +102,25 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
   }
 }
 
+const PNG_URL = "data:image/png;base64,";
+
+/**
+ * The canvas as PNG bytes, or null when the browser could not encode it. `toBlob` encodes while the page is idle, so it
+ * keeps the window answering, but a hidden window gets no idle time for a second: there it encodes at once.
+ */
+export async function pngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array | null> {
+  if (canvas.ownerDocument.visibilityState !== "hidden") {
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+  }
+  const url = canvas.toDataURL("image/png");
+  if (!url.startsWith(PNG_URL)) return null;
+  const binary = atob(url.slice(PNG_URL.length));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
 function drawBackground(context: CanvasRenderingContext2D, width: number, height: number, palette: Palette): void {
   context.save();
   context.fillStyle = palette.viewportEdge;

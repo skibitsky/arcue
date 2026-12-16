@@ -1,8 +1,9 @@
 import { ArcueCore } from "@arcue/core";
-import type { BridgeServer } from "@arcue/platform-node";
+import type { BridgeServer, Fetch } from "@arcue/platform-node";
 import {
   CoreRunningError,
   fromNativePath,
+  NodeAgentHost,
   NodePlatform,
   recordLastCore,
   startBridgeServer,
@@ -12,7 +13,7 @@ import {
 } from "@arcue/platform-node";
 import { ArcueError, emitterEndpoint } from "@arcue/protocol";
 import type { MessagePortMain } from "electron";
-import type { FromCore, ToCore } from "../shared/core-messages";
+import type { AgentTools, FromCore, ToCore } from "../shared/core-messages";
 import type { Log } from "../shared/log";
 import { fileLog } from "../shared/log";
 
@@ -23,6 +24,8 @@ export interface CoreServiceOptions {
   importWorkerEntry: string;
   post(message: FromCore): void;
   exit(code: number): void;
+  /** How the core downloads agents' programs. Electron's `net.fetch` uses the system's proxy and certificates. */
+  fetch?: Fetch;
 }
 
 /** The desktop app's core as its utility process runs it, started, given windows and stopped by the main process. */
@@ -57,7 +60,7 @@ export class CoreService {
   handle(message: ToCore, ports: readonly MessagePortMain[]): Promise<void> {
     switch (message.type) {
       case "start":
-        this.#starting ??= this.#start(message.userData, message.logFile);
+        this.#starting ??= this.#start(message.userData, message.logFile, message.version ?? "0.0.0", message.tools);
         return this.#starting;
       case "connect": {
         const [port] = ports;
@@ -75,7 +78,7 @@ export class CoreService {
     }
   }
 
-  async #start(userData: string, logFile: string): Promise<void> {
+  async #start(userData: string, logFile: string, version: string, tools: AgentTools | undefined): Promise<void> {
     this.#log = fileLog(logFile);
     this.#log.info(`The core starts (pid ${process.pid})`);
     try {
@@ -83,8 +86,19 @@ export class CoreService {
         appDataDir: fromNativePath(userData),
         startImportWorker: () => startNodeImportWorker(this.#options.importWorkerEntry, this.#onError),
         writeClipboard: (text) => this.#writeClipboard(text),
+        agents: new NodeAgentHost({
+          clientVersion: version,
+          dataFolder: userData,
+          ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
+          log: (line) => this.#log.info(line),
+          tools: tools ?? null,
+        }),
       });
-      const started = await ArcueCore.start({ platform, onError: this.#onError });
+      const started = await ArcueCore.start({
+        platform,
+        onError: this.#onError,
+        log: (line) => this.#log.info(line),
+      });
       try {
         this.#bridge = await startBridgeServer({
           core: started,

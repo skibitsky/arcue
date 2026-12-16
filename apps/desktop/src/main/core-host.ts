@@ -1,6 +1,6 @@
 import type { MessagePortMain, UtilityProcess } from "electron";
 import { clipboard, MessageChannelMain, utilityProcess } from "electron";
-import type { FromCore, ToCore } from "../shared/core-messages";
+import type { AgentTools, FromCore, ToCore } from "../shared/core-messages";
 import { fromCoreSchema } from "../shared/core-messages";
 import type { Log } from "../shared/log";
 import type { RunningCore } from "./already-running";
@@ -10,6 +10,10 @@ export interface CoreHostOptions {
   entry: string;
   userData: string;
   logFile: string;
+  /** The app's version, which the core passes to agents. */
+  version?: string;
+  /** Arcue's own tools, which the core's agent chats give their agent. */
+  tools?: AgentTools;
   log: Log;
   /** The command line opened an asset while no window was connected. */
   onNeedWindow(): void;
@@ -63,7 +67,13 @@ export class CoreHost {
     this.#child = child;
     child.on("message", (message: unknown) => this.#onMessage(child, message));
     child.on("exit", (code) => this.#onExit(child, code));
-    this.#post(child, { type: "start", userData: this.#options.userData, logFile: this.#options.logFile });
+    this.#post(child, {
+      type: "start",
+      userData: this.#options.userData,
+      logFile: this.#options.logFile,
+      version: this.#options.version ?? "0.0.0",
+      ...(this.#options.tools ? { tools: this.#options.tools } : {}),
+    });
     log.info(`Started the core process (pid ${child.pid ?? "unknown"})`);
   }
 

@@ -3,6 +3,7 @@ import "../src/tokens.css";
 import "../src/base.css";
 import "../src/workspace.css";
 import "./dev.css";
+import type { AgentStatus } from "@arcue/protocol";
 import type { ViewportOptions } from "@arcue/viewport";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,7 +14,49 @@ import { FakeViewport } from "./fake-viewport";
 import { STONE_RESONATOR_PATH } from "./sample-data";
 
 const params = new URLSearchParams(location.search);
-const client = new FakeCoreClient({ catalog: sampleCatalog, loadDelayMs: 250 });
+const CODEX: AgentStatus = {
+  provider: "codex",
+  name: "ChatGPT",
+  state: "ready",
+  version: "0.177.4",
+  account: { label: "artist@example.com", plan: "plus" },
+  usage: {
+    windows: [
+      { minutes: 300, usedPercent: 34, resetsAt: Date.now() + 2.5 * 3_600_000 },
+      { minutes: 10_080, usedPercent: 12, resetsAt: Date.now() + 4 * 86_400_000 },
+    ],
+  },
+  problem: null,
+  installable: true,
+  progress: null,
+  bundled: true,
+  ownSignIn: false,
+  windowsSandbox: null,
+  models: [
+    {
+      id: "gpt-5.5",
+      name: "GPT-5.5",
+      isDefault: true,
+      efforts: [
+        { id: "low", name: "Low" },
+        { id: "medium", name: "Medium" },
+        { id: "high", name: "High" },
+        { id: "xhigh", name: "Extra high" },
+      ],
+      defaultEffort: "medium",
+    },
+  ],
+};
+const client = new FakeCoreClient({
+  catalog: sampleCatalog,
+  loadDelayMs: 250,
+  ...(params.has("agents")
+    ? {
+        agents: [CODEX],
+        settings: { coordinates: "y-up", agents: { codex: { connected: params.get("agents") === "connected" } } },
+      }
+    : {}),
+});
 const store = createWorkspaceStore({ client });
 client.connectWindow(store.handleRequest);
 

@@ -47,6 +47,14 @@ export function CommentsPanel({ session, now }: { session: AssetSession; now: ()
   );
 }
 
+/** The rounds sent so far, newest first, for marking comments resolved or following up on them. */
+export function RoundHistory({ session, now }: { session: AssetSession; now: () => Date }) {
+  const review = useSelect(session.state, (state) => state.review);
+  const rounds = useMemo(() => (review ? historyRounds(review) : []), [review]);
+  if (rounds.length === 0) return <p className="history-none">Comments you send show here.</p>;
+  return <HistoryList session={session} rounds={rounds} now={now} />;
+}
+
 function CommentChips({ session, comment }: { session: AssetSession; comment: Comment }) {
   const scene = useSelect(session.state, (state) => state.scene);
   const time = timeLabel(comment.time, (clip) => clipDisplayName(scene, clip)) ?? "Rest pose";

@@ -40,7 +40,7 @@ export function describeModel(scene: SceneDescription): string {
 
 /** What the person looks at, for a message that carries no pinned comments. Null before the window reported it. */
 export function describeView(scene: SceneDescription | null, view: ViewState | null): string | null {
-  if (view === null) return null;
+  if (view === null || view.unseen) return null;
   const clip = scene && view.clip !== null ? findClip(scene, view.clip) : null;
   const time = clip ? `clip ${quotedName(clip.displayName)} at frame ${view.frame}` : "the rest pose";
   const camera = viewLabel(view.camera.position, view.camera.target, view.camera.projection);
