@@ -27,9 +27,11 @@ const SIDES: Readonly<Record<string, Side>> = {
   l: "left",
   left: "left",
   lft: "left",
+  lf: "left",
   r: "right",
   right: "right",
   rgt: "right",
+  rt: "right",
 };
 /** Words that name a side and an end at once, as "Leg_FL" for the front left leg. */
 const CORNERS: Readonly<Record<string, [End, Side]>> = {
@@ -135,7 +137,10 @@ function findLimbs(nodes: readonly SceneNode[], names: ReadonlyMap<number, BoneN
   return [...limbs.values()];
 }
 
-/** Whether both arms end near the lowest foot, as an animal's front legs do and a person's arms never do. */
+/**
+ * Whether an arm on each side ends near the lowest foot, as an animal's front legs do and a person's arms never do. Its
+ * other arms, such as wings, may end higher.
+ */
 function armsReachGround(
   nodes: readonly SceneNode[],
   arms: readonly Limb[],
@@ -149,6 +154,6 @@ function armsReachGround(
   const height = top - ground;
   if (!(height > 0)) return false;
   const reach = (side: Side) =>
-    arms.filter((arm) => arm.side === side).every((arm) => heightOf(arm.tip) - ground < height * GROUND_SHARE);
+    arms.some((arm) => arm.side === side && heightOf(arm.tip) - ground < height * GROUND_SHARE);
   return reach("left") && reach("right");
 }

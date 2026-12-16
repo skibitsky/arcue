@@ -116,6 +116,8 @@ describe("rig type", () => {
         ),
       ),
     ).toBe("humanoid");
+    expect(typeOf(biped((bone, s) => `${s === undefined ? "" : s === "L" ? "lf_" : "rt_"}${bone}`))).toBe("humanoid");
+    expect(typeOf(biped((bone, s) => `${s === undefined ? "" : s === "L" ? "Lf" : "Rt"}${bone}`))).toBe("humanoid");
   });
 
   it("finds four legs by their names, front and hind on both sides", () => {
@@ -146,25 +148,32 @@ describe("rig type", () => {
     );
   });
 
-  it("finds four legs where the front legs are named as arms but end at the ground", () => {
+  it("finds four legs where the front legs are named as arms but end at the ground, with or without wings", () => {
     const side = (s: "L" | "R") => (s === "L" ? 0.2 : -0.2);
-    expect(
-      typeOf([
-        ["Hips", null, [0, 0.8, -0.5]],
-        ["Spine", "Hips", [0, 0, 0.5]],
-        ["Chest", "Spine", [0, 0, 0.5]],
-        ["Neck", "Chest", [0, 0.2, 0.2]],
-        ["Head", "Neck", [0, 0.1, 0.1]],
-        ...(["L", "R"] as const).flatMap((s) => [
-          [`UpperArm.${s}`, "Chest", [side(s), -0.1, 0]] as const,
-          [`ForeArm.${s}`, `UpperArm.${s}`, [0, -0.35, 0]] as const,
-          [`Hand.${s}`, `ForeArm.${s}`, [0, -0.35, 0]] as const,
-          [`Thigh.${s}`, "Hips", [side(s), -0.1, 0]] as const,
-          [`Calf.${s}`, `Thigh.${s}`, [0, -0.35, 0]] as const,
-          [`Foot.${s}`, `Calf.${s}`, [0, -0.35, 0]] as const,
-        ]),
+    const animal: Parameters<typeof rig>[0] = [
+      ["Hips", null, [0, 0.8, -0.5]],
+      ["Spine", "Hips", [0, 0, 0.5]],
+      ["Chest", "Spine", [0, 0, 0.5]],
+      ["Neck", "Chest", [0, 0.2, 0.2]],
+      ["Head", "Neck", [0, 0.1, 0.1]],
+      ...(["L", "R"] as const).flatMap((s) => [
+        [`UpperArm.${s}`, "Chest", [side(s), -0.1, 0]] as const,
+        [`ForeArm.${s}`, `UpperArm.${s}`, [0, -0.35, 0]] as const,
+        [`Hand.${s}`, `ForeArm.${s}`, [0, -0.35, 0]] as const,
+        [`Thigh.${s}`, "Hips", [side(s), -0.1, 0]] as const,
+        [`Calf.${s}`, `Thigh.${s}`, [0, -0.35, 0]] as const,
+        [`Foot.${s}`, `Calf.${s}`, [0, -0.35, 0]] as const,
       ]),
-    ).toBe("four-legged");
+    ];
+    expect(typeOf(animal)).toBe("four-legged");
+    const wings = (["L", "R"] as const).flatMap((s) => [
+      [`WingArm.${s}`, "Chest", [side(s), 0.3, 0]] as const,
+      [`WingForeArm.${s}`, `WingArm.${s}`, [side(s) * 4, 0.3, 0]] as const,
+      [`WingHand.${s}`, `WingForeArm.${s}`, [side(s) * 4, 0.1, 0]] as const,
+    ]);
+    expect(typeOf([...animal, ...wings])).toBe("four-legged");
+    const angel = biped((bone, s) => `${bone}${s === undefined ? "" : `.${s}`}`);
+    expect(typeOf([...angel, ...wings])).toBe("humanoid");
   });
 
   it("names other skeletons other, and none without bones", () => {
