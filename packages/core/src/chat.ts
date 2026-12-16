@@ -1936,8 +1936,8 @@ export class ChatService {
     }
     const item = chat.state.items.find((entry) => entry.id === message.itemId);
     if (item?.kind === "user") this.#add(chat, { ...item, ...carriedOf(message), failed });
-    this.#trace.notice(chat.id, this.#name(chat), "error", `Not sent: ${failed}`);
-    this.#trace.finish(chat.id, this.#name(chat), "not sent", null);
+    const deliveryUnknown = error instanceof AgentProblemError && error.deliveryUnknown;
+    this.#trace.startFailed(chat.id, this.#name(chat), failed, deliveryUnknown);
     chat.queue.unshift({ ...message, id: this.#id("queued"), failed });
     this.#refreshModel(chat);
     this.#setState(chat, { status: "idle", startedAt: null, paused: true });

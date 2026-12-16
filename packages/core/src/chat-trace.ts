@@ -47,6 +47,7 @@ interface TurnTrace {
   started: Map<string, number>;
   finished: Set<string>;
   startedAt: number | null;
+  unconfirmed?: { asset: string; at: number };
   firstText: boolean;
   steps: number;
   failed: number;
@@ -71,6 +72,7 @@ export class ChatTrace {
 
   sent(chat: string, asset: string, record: Extract<TraceRecord, { event: "sent" }>): void {
     if (record.mode === "turn") {
+      this.close(chat);
       const sentAt = this.#clock.now();
       this.#turns.set(chat, {
         id: this.#ids.next(sentAt),
@@ -90,6 +92,7 @@ export class ChatTrace {
   started(chat: string, asset: string, thread: string): void {
     const turn = this.#turns.get(chat);
     if (!turn || turn.startedAt !== null) return;
+    delete turn.unconfirmed;
     turn.startedAt = this.#clock.now();
     this.#write(chat, asset, { event: "started", thread, afterMs: turn.startedAt - turn.sentAt });
   }
@@ -155,7 +158,7 @@ export class ChatTrace {
         return;
       }
       case "turn":
-        this.finish(chat, asset, item.outcome, item.durationMs);
+        this.#finish(chat, asset, item.outcome, item.durationMs);
         return;
       case "notice":
         this.notice(chat, asset, item.tone, item.text);
@@ -166,10 +169,21 @@ export class ChatTrace {
     }
   }
 
-  finish(
+  startFailed(chat: string, asset: string, reason: string, deliveryUnknown: boolean): void {
+    const turn = this.#turns.get(chat);
+    if (deliveryUnknown && turn) {
+      turn.unconfirmed = { asset, at: this.#clock.now() };
+      this.notice(chat, asset, "warning", reason);
+      return;
+    }
+    this.notice(chat, asset, "error", `Not sent: ${reason}`);
+    this.#finish(chat, asset, "not sent", null);
+  }
+
+  #finish(
     chat: string,
     asset: string,
-    outcome: "completed" | "interrupted" | "failed" | "not sent",
+    outcome: "completed" | "interrupted" | "failed" | "not sent" | "unconfirmed",
     agentMs: number | null,
   ): void {
     const turn = this.#turns.get(chat);
@@ -177,13 +191,13 @@ export class ChatTrace {
     this.#write(chat, asset, {
       event: "turn",
       outcome,
-      ms: this.#clock.now() - turn.sentAt,
+      ms: (turn.unconfirmed?.at ?? this.#clock.now()) - turn.sentAt,
       agentMs,
       steps: turn.steps,
       failed: turn.failed,
       stopped: turn.stopped,
     });
-    this.close(chat);
+    this.#turns.delete(chat);
   }
 
   notice(chat: string, asset: string, tone: string, text: string): void {
@@ -195,7 +209,9 @@ export class ChatTrace {
   }
 
   close(chat: string): void {
-    this.#turns.delete(chat);
+    const waiting = this.#turns.get(chat)?.unconfirmed;
+    if (waiting) this.#finish(chat, waiting.asset, "unconfirmed", null);
+    else this.#turns.delete(chat);
   }
 
   #write(chatId: string, asset: string, record: TraceRecord): void {

@@ -126,8 +126,8 @@ export class CodexThread implements AgentThread {
   #turnStartedAt: number | null = null;
   readonly #titles: ToolTitles;
   readonly tools: ToolServer | null;
-  /** The start whose turn Codex has yet to confirm, so a late answer to an earlier start changes nothing. */
-  #starting: symbol | null = null;
+  /** A turn/started notification also confirms the start if the RPC reply is late or lost. */
+  #starting: PromiseWithResolvers<void> | null = null;
   #stopWanted = false;
   /** The tag of the message whose start Codex answered too late, until a turn starts. */
   #late: string | null = null;
@@ -227,11 +227,11 @@ export class CodexThread implements AgentThread {
     if (this.running) throw new AgentProblemError(problem("other", "Codex is still working."));
     const blocked = this.#host.blocked();
     if (blocked) throw new AgentProblemError(blocked);
-    const attempt = Symbol("start");
+    const attempt = Promise.withResolvers<void>();
     this.#starting = attempt;
     this.#stopWanted = false;
     this.#late = null;
-    let turnId: string;
+    let turnId: string | undefined;
     const folders = input.folders === undefined ? null : this.#turnFolders(input.folders);
     try {
       const params = {
@@ -247,11 +247,12 @@ export class CodexThread implements AgentThread {
       let result: unknown;
       for (const [index, sandbox] of sandboxes.entries()) {
         try {
-          result = await this.#host.rpc.request(
+          const reply = this.#host.rpc.request(
             "turn/start",
             sandbox === null ? params : { ...params, sandboxPolicy: sandbox },
             { timeoutMs: START_TIMEOUT_MS },
           );
+          result = await Promise.race([reply, attempt.promise]);
           if (folders !== null && sandbox !== null) folders.access = accessOf(sandbox);
           break;
         } catch (error) {
@@ -260,7 +261,7 @@ export class CodexThread implements AgentThread {
           if (index === sandboxes.length - 1) throw new AgentProblemError(problem("other", SANDBOX_REFUSED));
         }
       }
-      turnId = turnResult.parse(result).turn.id;
+      if (this.#starting === attempt) turnId = turnResult.parse(result).turn.id;
     } catch (error) {
       const current = this.#starting === attempt;
       if (current) {
@@ -274,14 +275,14 @@ export class CodexThread implements AgentThread {
       const reason = requestProblem(error);
       if (reason.code === "signed-out") this.#host.signedOut();
       if (reason.code === "outdated" || reason.code === "incompatible") this.#host.outdated(reason);
-      throw new AgentProblemError(reason);
+      throw new AgentProblemError(reason, { deliveryUnknown: current && error instanceof RpcTimeoutError });
     }
     if (this.#lostWhileStarting) throw new AgentProblemError(this.#lostWhileStarting);
     if (folders !== null) {
       this.#cwd = folders.cwd;
       this.#access = folders.access;
     }
-    if (this.#starting === attempt) this.#began(turnId);
+    if (turnId !== undefined) this.#began(turnId);
   }
 
   /**
@@ -663,6 +664,7 @@ export class CodexThread implements AgentThread {
    */
   #began(turnId: string): void {
     const late = this.#starting !== null ? null : this.#late;
+    this.#starting?.resolve();
     this.#late = null;
     this.#abandoned.delete(turnId);
     this.#starting = null;

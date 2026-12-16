@@ -47,9 +47,12 @@ export class AgentInstallError extends Error {
 export class AgentProblemError extends Error {
   override readonly name = "AgentProblemError";
   readonly problem: AgentProblem;
-  constructor(problem: AgentProblem) {
+  /** A turn may still start for this message after the provider stopped waiting. */
+  readonly deliveryUnknown: boolean;
+  constructor(problem: AgentProblem, options: { deliveryUnknown?: boolean } = {}) {
     super(problem.message);
     this.problem = problem;
+    this.deliveryUnknown = options.deliveryUnknown ?? false;
   }
 }
 

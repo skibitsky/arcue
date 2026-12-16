@@ -3,12 +3,21 @@ import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { restartChat, setupChat } from "./chat-test-support";
+import { TRACE_PREFIX } from "./chat-trace";
 import { pinComment } from "./test-support";
 
 function sentTexts(fake: FakeCodex): string[] {
   return fake
     .keptCalls("turn/start")
     .map((call) => (call.params as { input: { text?: string }[] }).input[0]?.text ?? "");
+}
+
+function traces() {
+  const records: Record<string, unknown>[] = [];
+  const log = (line: string) => {
+    if (line.startsWith(TRACE_PREFIX)) records.push(JSON.parse(line.slice(TRACE_PREFIX.length)));
+  };
+  return { records, log };
 }
 
 const shown = (items: readonly ChatItem[]) =>
@@ -217,7 +226,9 @@ describe("chat and agent stay in sync", () => {
   });
 
   it("does not send again a message whose turn Codex started after Arcue stopped waiting", async () => {
+    const { records, log } = traces();
     const test = await setupChat({
+      log,
       prepare: (fake) => {
         let calls = 0;
         fake.handle("turn/start", (params) => {
@@ -242,6 +253,8 @@ describe("chat and agent stay in sync", () => {
     await test.settle();
     test.clock.advance(60_000);
     await test.settle();
+    expect(records.map((record) => record.event)).toEqual(["sent", "notice"]);
+    expect(records[1]?.text).toContain("didn't answer in time");
     const fake = test.fake();
     const threadId = String((fake.keptCalls("turn/start")[0]?.params as { threadId?: string } | undefined)?.threadId);
     fake.notify("turn/started", { threadId, turn: { id: "turn-late", status: "inProgress", items: [] } });
@@ -261,5 +274,75 @@ describe("chat and agent stay in sync", () => {
     if (failed) await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: failed.id });
     await test.untilIdle();
     expect(sentTexts(fake)).toEqual(["Fix the thumb"]);
+    expect(records.map((record) => record.event)).toEqual(["sent", "notice", "started", "first-text", "turn"]);
+    expect(new Set(records.map((record) => record.traceId)).size).toBe(1);
+    expect(records[2]).toMatchObject({ thread: threadId, afterMs: 60_000 });
+    expect(records[3]?.afterMs).toBe(60_000);
+    expect(records[4]).toMatchObject({ outcome: "completed", ms: 60_000 });
+  });
+
+  it("takes the next message without waiting for the start reply of a turn that already finished", async () => {
+    const { records, log } = traces();
+    const test = await setupChat({
+      log,
+      prepare: (fake) => {
+        let first = true;
+        fake.beforeAnswer = (method, { threadId }) => {
+          if (method !== "turn/start" || !first) return;
+          first = false;
+          const turn = { id: "turn-early", items: [] };
+          fake.notify("turn/started", { threadId, turn: { ...turn, status: "inProgress" } });
+          fake.notify("turn/completed", {
+            threadId,
+            turn: { ...turn, status: "completed", error: null, durationMs: 1 },
+          });
+          return new Promise(() => undefined);
+        };
+      },
+    });
+    await test.send("Fix this");
+    await test.settle();
+    expect(records.map((record) => record.event)).toEqual(["sent", "started", "turn"]);
+    const next = test.send("Go on");
+    await test.settle();
+    expect(sentTexts(test.fake())).toEqual(["Fix this", "Go on"]);
+    test.clock.advance(60_000);
+    await next;
+    const state = await test.untilIdle();
+    expect(state).toMatchObject({ status: "idle", paused: false, queue: [] });
+    expect(state.items.find((item) => item.kind === "user")).not.toHaveProperty("failed");
+    expect(records.filter((record) => record.event === "turn").map((record) => record.outcome)).toEqual([
+      "completed",
+      "completed",
+    ]);
+  });
+
+  it.each(["retry", "close"])("ends an unconfirmed start at its timeout on %s", async (action) => {
+    const { records, log } = traces();
+    const test = await setupChat({
+      log,
+      prepare: (fake) => {
+        fake.beforeAnswer = (method) => {
+          if (method === "turn/start" && fake.keptCalls(method).length === 1) return new Promise(() => undefined);
+        };
+      },
+    });
+    const itemId = "arcue:user:thumb";
+    await test.send("Fix the thumb", { itemId });
+    await test.settle();
+    test.clock.advance(60_000);
+    await test.settle();
+    test.clock.advance(12_000);
+    if (action === "retry") {
+      await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId });
+      await test.untilIdle();
+    } else await test.core.shutdown();
+    const ends = records.filter((record) => record.event === "turn");
+    expect(ends[0]).toMatchObject({ traceId: records[0]?.traceId, ms: 60_000, outcome: "unconfirmed" });
+    expect(ends).toHaveLength(action === "retry" ? 2 : 1);
+    if (action === "retry") {
+      expect(ends[1]?.traceId).not.toBe(ends[0]?.traceId);
+      expect(ends[1]?.outcome).toBe("completed");
+    }
   });
 });
