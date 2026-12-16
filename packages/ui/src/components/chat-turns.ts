@@ -64,6 +64,23 @@ export function foldTurns(items: readonly ChatItem[], running: boolean): ChatEnt
 }
 
 /**
+ * The conversation without the model lines on the same model as the line before them, which say nothing new, as when a
+ * failed message between them went or moved: the same items when it has none.
+ */
+export function withoutRepeatedLines(items: readonly ChatItem[]): readonly ChatItem[] {
+  let on: string | null = null;
+  let repeated = false;
+  const shown = items.filter((item) => {
+    if (item.kind !== "model") return true;
+    const same = item.asset === on;
+    on = item.asset;
+    repeated ||= same;
+    return !same;
+  });
+  return repeated ? shown : items;
+}
+
+/**
  * Whether an item shows outside the fold: the person's words, what waits for them, what Arcue tells them, and where the
  * chat moved on to another model.
  */

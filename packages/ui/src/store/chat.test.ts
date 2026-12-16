@@ -589,7 +589,7 @@ describe("a chat's model", () => {
     expect(pendingModelLine({ chat: sent, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
   });
 
-  it("leaves out the line of a message that failed to send, which moves with it", () => {
+  it("counts the line of a message that failed to send, which a message on another model differs from", () => {
     const failed = (id: string, asset: string): ChatItem => ({
       kind: "user",
       id,
@@ -599,45 +599,42 @@ describe("a chat's model", () => {
       asset,
       failed: "Usage limit reached.",
     });
-    const rock = { asset: ROCK_KEY, name: "Rock.fbx", path: rockTab.path };
+    const sent = (id: string, asset: string): ChatItem => ({
+      kind: "user",
+      id,
+      text: id,
+      comments: [],
+      delivery: "turn",
+      asset,
+    });
     const models = { a1: heroTab, a2: rockTab };
     const afterFailure = chat({
       items: [
-        line("m1", HERO_KEY, "Hero.fbx"),
-        { kind: "user", id: "u1", text: "One", comments: [], delivery: "turn", asset: HERO_KEY },
+        line("u1:model", HERO_KEY, "Hero.fbx"),
+        sent("u1", HERO_KEY),
         line("u2:model", ROCK_KEY, "Rock.fbx"),
         failed("u2", ROCK_KEY),
       ],
-      model: rock,
+      model: hero,
     });
-    expect(movesOn(afterFailure, rockTab, models)).toBe(true);
-    expect(movesOn(afterFailure, heroTab, models)).toBe(false);
-    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, rockTab, models)).toBe("Rock.fbx");
-    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, heroTab, models)).toBeNull();
+    expect(movesOn(afterFailure, heroTab, models)).toBe(true);
+    expect(movesOn(afterFailure, rockTab, models)).toBe(false);
+    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
+    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, rockTab, models)).toBeNull();
+    expect(movesOn(afterFailure, heroTab, { a1: heroTab })).toBe(true);
+    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, heroTab, { a1: heroTab })).toBe("Hero.fbx");
 
-    const sentAgain = chat({
-      items: [
-        line("m1", HERO_KEY, "Hero.fbx"),
-        line("u2:model", ROCK_KEY, "Rock.fbx"),
-        { kind: "user", id: "u2", text: "u2", comments: [], delivery: "turn", asset: ROCK_KEY },
-      ],
-      model: rock,
+    const underFailure = chat({
+      items: [...afterFailure.items, line("u3:model", ROCK_KEY, "Rock.fbx"), sent("u3", ROCK_KEY)],
+      model: { asset: ROCK_KEY, name: "Rock.fbx", path: rockTab.path },
     });
-    expect(movesOn(sentAgain, rockTab, models)).toBe(false);
+    expect(pendingModelLine({ chat: underFailure, outgoing: null }, rockTab, models)).toBeNull();
+    expect(pendingModelLine({ chat: underFailure, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
 
-    const sameModel = chat({
-      items: [
-        line("m1", ROCK_KEY, "Rock.fbx"),
-        { kind: "user", id: "u1", text: "One", comments: [], delivery: "turn", asset: ROCK_KEY },
-        failed("u2", ROCK_KEY),
-      ],
-      model: rock,
-    });
-    expect(movesOn(sameModel, rockTab, models)).toBe(false);
-
-    const onlyMoving = chat({ items: [line("u2:model", ROCK_KEY, "Rock.fbx"), failed("u2", ROCK_KEY)], model: rock });
-    expect(movesOn(onlyMoving, rockTab, models)).toBe(true);
-    expect(pendingModelLine({ chat: onlyMoving, outgoing: null }, rockTab, models)).toBe("Rock.fbx");
+    const onlyFailed = chat({ items: [line("u2:model", ROCK_KEY, "Rock.fbx"), failed("u2", ROCK_KEY)], model: hero });
+    expect(movesOn(onlyFailed, rockTab, models)).toBe(false);
+    expect(pendingModelLine({ chat: onlyFailed, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
+    expect(movesOn(chat({ items: [failed("u2", HERO_KEY)], model: hero }), heroTab, models)).toBe(false);
   });
 
   it("moves on from a tab with another model, by key when the tab's model has one and else by path", () => {

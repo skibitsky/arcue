@@ -524,8 +524,7 @@ export class FakeCoreClient implements CoreClient {
       await nextTask();
     }
     const key = item.asset ?? null;
-    const on = this.#lineKey(chat);
-    if (key !== null && key !== on) {
+    if (key !== null && this.#needsLine(chat, key)) {
       const line: ChatItem = { kind: "model", id: lineId, asset: key, name: this.#keyed.get(key)?.name ?? "Model" };
       chat.state = { ...chat.state, items: [...chat.state.items, line] };
       this.#changeChat(chatId, chat, [{ type: "item", item: line }], before);
@@ -533,8 +532,7 @@ export class FakeCoreClient implements CoreClient {
     }
     chat.state = { ...chat.state, items: [...chat.state.items, item] };
     this.#changeChat(chatId, chat, [{ type: "item", item }], before);
-    const latest = chat.state.items.findLast((entry) => entry.kind === "model");
-    const model = latest?.kind === "model" ? (this.#keyed.get(latest.asset) ?? chat.state.model) : chat.state.model;
+    const model = this.#stayingModel(chat);
     const was = chat.state.model;
     if (model?.asset !== was?.asset || model?.name !== was?.name || model?.path !== was?.path) {
       await nextTask();
@@ -544,16 +542,20 @@ export class FakeCoreClient implements CoreClient {
   }
 
   /**
-   * The model a new message goes on from without a line: that of the latest line that stays before it, leaving out the
-   * line of a message that failed to send, which moves with it; the chat's model when it has no line yet.
+   * Whether a message on the model shows a model line before it, as the core decides: when the latest line is on
+   * another model, or is a failed message's, which moves or goes with it; with no line, when the chat is on another.
    */
-  #lineKey(chat: FakeChat): string | null {
-    const moving = new Set<string>();
-    for (const item of [...chat.state.items].reverse()) {
-      if (item.kind === "user" && item.failed !== undefined) moving.add(`${item.id}:model`);
-      if (item.kind === "model" && !moving.has(item.id)) return item.asset;
-    }
-    return chat.state.items.some((item) => item.kind === "model") ? null : (chat.state.model?.asset ?? null);
+  #needsLine(chat: FakeChat, key: string): boolean {
+    const line = chat.state.items.findLast((item) => item.kind === "model");
+    if (line?.kind !== "model") return key !== chat.state.model?.asset;
+    return line.asset !== key || failedLines(chat).has(line.id);
+  }
+
+  /** The model of the latest line that is no failed message's, as the core names the chat's model; else the same. */
+  #stayingModel(chat: FakeChat): ChatModel | null {
+    const failed = failedLines(chat);
+    const line = chat.state.items.findLast((item) => item.kind === "model" && !failed.has(item.id));
+    return line?.kind === "model" ? (this.#keyed.get(line.asset) ?? chat.state.model) : chat.state.model;
   }
 
   /** The message never reached the agent: it stays with why, and the chat waits for the person. */
@@ -563,15 +565,29 @@ export class FakeCoreClient implements CoreClient {
     if (!chat || chat.deleted || item?.kind !== "user") return;
     const before = summaryOf(chatId, chat);
     const failed: ChatItem = { ...item, failed: why };
-    chat.state = {
-      ...chat.state,
-      items: chat.state.items.map((entry) => (entry.id === itemId ? failed : entry)),
-      status: "idle",
-      startedAt: null,
-      paused: true,
-    };
+    chat.state = { ...chat.state, items: chat.state.items.map((entry) => (entry.id === itemId ? failed : entry)) };
+    chat.state = { ...chat.state, status: "idle", startedAt: null, paused: true, model: this.#stayingModel(chat) };
     this.#changeChat(chatId, chat, [{ type: "item", item: failed }], before);
     this.#changeChat(chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+  }
+
+  /** Takes a waiting message out of the queue, or a message that failed to send out of the conversation. */
+  #unqueue({ chatId, id }: CommandArgs<"chat.unqueue">): CommandOutput<"chat.unqueue"> {
+    const chat = this.#chat(chatId);
+    const before = summaryOf(chatId, chat);
+    const waiting = chat.state.queue.find((entry) => entry.id === id);
+    const item = chat.state.items.find((entry) => entry.id === id);
+    const failed = item?.kind === "user" && item.failed !== undefined ? item : null;
+    if (!waiting && !failed) return { queued: null };
+    const lineId = `${id}:model`;
+    const queue = chat.state.queue.filter((entry) => entry.id !== id);
+    const items = chat.state.items.filter((entry) => entry.id !== id && entry.id !== lineId);
+    chat.state = { ...chat.state, queue, items };
+    const paused = chat.state.paused && (queue.length > 0 || failedLines(chat).size > 0);
+    chat.state = { ...chat.state, paused, model: this.#stayingModel(chat) };
+    this.#changeChat(chatId, chat, [{ type: "reset", state: chat.state }], before);
+    const asset = failed?.asset === undefined ? {} : { asset: failed.asset };
+    return { queued: waiting ?? (failed ? { id, text: failed.text, ...asset } : null) };
   }
 
   /** Sends a message that failed to send again, last in the conversation, or starts the queue after a stop. */
@@ -1285,7 +1301,7 @@ export class FakeCoreClient implements CoreClient {
         return [{ type: "state", ...stateOf(chat.state) }];
       }),
     "chat.resume": (args) => this.#resume(args),
-    "chat.unqueue": () => noAgents(),
+    "chat.unqueue": (args) => this.#unqueue(args),
     "chat.answer": ({ chatId, itemId, answer }) =>
       this.#setChat(chatId, (chat) => {
         const request = chat.state.items.find((item) => item.id === itemId);
@@ -1443,6 +1459,13 @@ export class FakeCoreClient implements CoreClient {
 /** Lets the window take one event before the next, as a core's events arrive one message at a time. */
 function nextTask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** The model lines of the chat's messages that failed to send. */
+function failedLines(chat: FakeChat): Set<string> {
+  return new Set(
+    chat.state.items.flatMap((item) => (item.kind === "user" && item.failed !== undefined ? [`${item.id}:model`] : [])),
+  );
 }
 
 function noAgents(): never {

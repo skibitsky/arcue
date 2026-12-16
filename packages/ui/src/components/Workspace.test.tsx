@@ -1,4 +1,4 @@
-import type { AgentStatus, ChatChange, Settings } from "@arcue/protocol";
+import type { AgentStatus, ChatChange, ChatItem, Settings } from "@arcue/protocol";
 import type { CameraAnchor, Clip, Material, SceneDescription } from "@arcue/scene";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -2366,7 +2366,97 @@ describe("a chat across models", () => {
     expect(within(panel).getByText("Same stone here")).toBeTruthy();
   });
 
-  it("shows the line a message gets after one that failed to send at once, and none it doesn't get", async () => {
+  /** The model lines and the person's messages, in the order the conversation shows them. */
+  const story = (panel: HTMLElement) =>
+    [...panel.querySelectorAll(".cm-model, .cm-user > p")].map((item) => item.textContent ?? "");
+
+  /** A chat after the person's message on the Beetle failed to send, with the Stone Resonator on screen again. */
+  async function afterFailure() {
+    const context = await renderChat();
+    const { panel, user, client } = context;
+    await openBeetle(context);
+    client.refuseNextTurn("Usage limit reached.");
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Two{Enter}");
+    await act(() => flush());
+    expect(within(panel).getByText("Two").closest(".cm-user")?.classList.contains("is-failed")).toBe(true);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    await user.click(screen.getByRole("tab", { name: /StoneResonator/ }));
+    return context;
+  }
+
+  it("shows a message on the model before one that failed under a line of its own model, from the moment it can go", async () => {
+    const context = await afterFailure();
+    const { panel, user, store } = context;
+    expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "Beetle.fbx", "Two", "StoneResonator.fbx"]);
+    const seen = watchLines(panel);
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Three{Enter}");
+    await act(() => flush());
+    expect(seen.length).toBeGreaterThan(0);
+    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
+    expect(story(panel)).toEqual([
+      "StoneResonator.fbx",
+      "Fix these",
+      "Beetle.fbx",
+      "Two",
+      "StoneResonator.fbx",
+      "Three",
+    ]);
+    const items = store.currentChat().state.get().chat?.items ?? [];
+    expect(items.filter((item) => item.kind === "model").map((item) => item.name)).toEqual([
+      "StoneResonator.fbx",
+      "Beetle.fbx",
+      "StoneResonator.fbx",
+    ]);
+  });
+
+  it("shows one line for the model again once the failed message between two of its lines is removed", async () => {
+    const context = await afterFailure();
+    const { panel, user, client, store } = context;
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Three{Enter}");
+    await act(() => flush());
+    const failed = store
+      .currentChat()
+      .state.get()
+      .chat?.items.find((item) => item.kind === "user" && item.text === "Two");
+    if (!failed) throw new Error("The failed message isn't in the chat.");
+    await act(async () => {
+      await client.execute("chat.unqueue", { chatId: CHAT_ID, id: failed.id });
+      await flush();
+    });
+    expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "Three"]);
+    expect(
+      store
+        .currentChat()
+        .state.get()
+        .chat?.items.filter((item) => item.kind === "model"),
+    ).toHaveLength(2);
+  });
+
+  it("moves a failed message sent again last with its line, and shows one line for the model before it", async () => {
+    const context = await afterFailure();
+    const { panel, user, client } = context;
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Three{Enter}");
+    await act(() => flush());
+    await act(async () => {
+      client.simulateChat(CHAT_ID, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]);
+      await flush();
+    });
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+    await act(() => flush(12));
+    expect(story(panel)).toEqual([
+      "StoneResonator.fbx",
+      "Fix these",
+      "Three",
+      "Beetle.fbx",
+      "Two",
+      "StoneResonator.fbx",
+    ]);
+    expect(within(panel).getByText("Two").closest(".cm-user")?.classList.contains("is-failed")).toBe(false);
+    await user.click(screen.getByRole("tab", { name: /Beetle/ }));
+    expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "Three", "Beetle.fbx", "Two"]);
+  });
+
+  it("shows no line under a failed message's line on the same model, nor for a message that gets one there", async () => {
     const context = await renderChat();
     const { panel, user, client, store } = context;
     const field = () => within(panel).getByRole("textbox", { name: "Message to Codex" });
@@ -2374,33 +2464,42 @@ describe("a chat across models", () => {
     client.refuseNextTurn("Usage limit reached.");
     await user.type(field(), "Two{Enter}");
     await act(() => flush());
-    expect(within(panel).getByText("Two").closest(".cm-user")?.classList.contains("is-failed")).toBe(true);
-    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx"]);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
 
-    let seen = watchLines(panel);
+    const seen = watchLines(panel);
     await user.type(field(), "Three{Enter}");
     await act(() => flush());
     expect(seen.length).toBeGreaterThan(0);
-    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx"]);
+    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+    expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "Beetle.fbx", "Two", "Three"]);
     const items = store.currentChat().state.get().chat?.items ?? [];
     expect(items.filter((item) => item.kind === "model")).toHaveLength(3);
 
+    const failed = items.find((item) => item.kind === "user" && item.text === "Two");
     await act(async () => {
-      client.simulateChat(CHAT_ID, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]);
+      await client.execute("chat.unqueue", { chatId: CHAT_ID, id: failed?.id ?? "" });
       await flush();
     });
-    client.refuseNextTurn("Usage limit reached.");
-    await user.type(field(), "Four{Enter}");
-    await act(() => flush());
+    expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "Beetle.fbx", "Three"]);
     await user.click(screen.getByRole("tab", { name: /StoneResonator/ }));
-    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
-    seen = watchLines(panel);
-    await user.type(field(), "Five{Enter}");
-    await act(() => flush());
-    expect(seen.length).toBeGreaterThan(0);
-    for (const shown of seen) {
-      expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
-    }
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
+  });
+
+  it("shows no line on the model of the line before it in a chat that has one, also after a folded turn", async () => {
+    const [m1, u1, a1] = stoneChat().items ?? [];
+    if (!m1 || !u1 || !a1) throw new Error("The chat has no conversation.");
+    const items: ChatItem[] = [
+      m1,
+      u1,
+      { kind: "step", id: "s1", tool: "edit", title: "Edited Hero.py", state: "done" },
+      a1,
+      { kind: "turn", id: "t1", outcome: "completed", durationMs: 4_000 },
+      { kind: "model", id: "u2:model", asset: STONE_KEY, name: "StoneResonator.fbx" },
+      { kind: "user", id: "u2", text: "And the other foot", comments: [], delivery: "turn", asset: STONE_KEY },
+    ];
+    const { panel } = await renderChat([stoneChat({ items })]);
+    expect(within(panel).getByRole("button", { name: /Worked for 4s/ })).toBeTruthy();
+    expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "And the other foot"]);
   });
 
   it("shows no line for a renamed model the chat is on, and names it anew in the list", async () => {

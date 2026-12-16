@@ -19,6 +19,7 @@ import {
   type ChatView,
   earlierOf,
   hasEarlier,
+  lineIdOf,
   type OpenModel,
   pendingModelLine,
 } from "../store/chat";
@@ -30,7 +31,7 @@ import { AgentSetup, DownloadButton, SigningIn } from "./AgentSetup";
 import { ChangeHistory } from "./ChangeHistory";
 import { CommentChip, Fold, Item, type ItemContext, ModelLine, useElapsed, useQueuedCount } from "./ChatItems";
 import { ChatList, listedName, MAX_CHAT_NAME, NameField } from "./ChatList";
-import { type ChatEntry, foldTurns } from "./chat-turns";
+import { type ChatEntry, foldTurns, withoutRepeatedLines } from "./chat-turns";
 import { fitHeight, IconButton, Tip } from "./controls";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
@@ -571,12 +572,16 @@ function Conversation({
   const models = useSelect(store.models, (open) => open);
   const pending = useSelect(chat.state, (view) => (comes ? null : pendingModelLine(view, model, models)));
   const entries = useMemo(() => {
-    const items = [...earlierItems, ...(stateItems ?? [])].flatMap((item) =>
+    const all = [...earlierItems, ...(stateItems ?? [])];
+    const items = withoutRepeatedLines(all).flatMap((item) =>
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
     );
     const sent = outgoing && !items.some((item) => item.id === outgoing.item.id) ? outgoing : null;
-    const before = items.at(-1);
-    const lined = before?.kind === "model" && (before.asset === sent?.item.asset || before.name === sent?.line);
+    const latest = items.findLast((item) => item.kind === "model");
+    const lined =
+      sent !== null &&
+      ((latest?.kind === "model" && latest.asset === sent.item.asset) ||
+        all.some((item) => item.id === lineIdOf(sent.item.id)));
     if (sent) items.push(sent.item);
     const shownEntries: ShownEntry[] = foldTurns(items, running);
     if (sent?.line && !lined) shownEntries.splice(-1, 0, { kind: "line", id: PENDING_LINE, name: sent.line });

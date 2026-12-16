@@ -297,32 +297,24 @@ export function chatModelOf(chat: Pick<ChatState, "items" | "model">): ChatOn | 
 }
 
 /**
- * The model a new message goes on from without a line of its own: the model of the latest line that stays before it.
- * The line of a message that failed to send moves with that message, so it never counts. The chat's latest line stands
- * for the chat's model when no tab has its key, as after a relink handed the model's key over. With no line in the part
- * the window has, the chat's model; with only lines that move, none.
+ * The model a new message goes on from without a line it shows: that of the latest model line before it, a failed
+ * message's included. That line stands for the chat's model when it is no failed message's and no tab has its key, as
+ * after a relink handed the model's key over. With no line in the part the window has, the chat's model.
  */
 function lineModelOf(
   chat: Pick<ChatState, "items" | "model">,
   isOpen: (key: string) => boolean,
 ): { key: string; path: string | null } | null {
   const { items, model } = chat;
-  const moving = new Set<string>();
-  let latest = true;
-  for (let index = items.length - 1; index >= 0; index--) {
-    const item = items[index];
-    if (item?.kind === "user" && item.failed !== undefined) moving.add(lineIdOf(item.id));
-    if (item?.kind !== "model") continue;
-    if (moving.has(item.id)) {
-      latest = false;
-      continue;
-    }
-    if (model && (item.asset === model.asset || (latest && !isOpen(item.asset)))) {
-      return { key: model.asset, path: model.path };
-    }
-    return { key: item.asset, path: null };
+  const line = items.findLast((item) => item.kind === "model");
+  if (line?.kind !== "model") return model ? { key: model.asset, path: model.path } : null;
+  const moves = items.some(
+    (item) => item.kind === "user" && item.failed !== undefined && lineIdOf(item.id) === line.id,
+  );
+  if (model && (line.asset === model.asset || (!moves && !isOpen(line.asset)))) {
+    return { key: model.asset, path: model.path };
   }
-  return latest && model ? { key: model.asset, path: model.path } : null;
+  return { key: line.asset, path: null };
 }
 
 /** Whether a tab shows the model: by key when both have one, else by path. */
@@ -338,7 +330,8 @@ function opener(shown: OpenModel | null, models: OpenModels): (key: string) => b
 
 /**
  * Whether a message from the tab would move the chat on to another model, which a model line marks: its model is not
- * that of the latest line that stays before it. `models` are the window's tabs; the one on screen counts without them.
+ * that of the latest line before it, a failed message's included. `models` are the window's tabs; the one on screen
+ * counts without them.
  */
 export function movesOn(
   chat: Pick<ChatState, "items" | "model">,
