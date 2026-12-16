@@ -38,6 +38,12 @@ export class ManualClock implements Clock {
     for (const timer of this.#timers) timer.due = Math.max(timer.due, this.#now);
   }
 
+  /** Sets the wall clock by `ms`, as a clock that is set; timers stay as far off as they were. */
+  jump(ms: number): void {
+    this.#now += ms;
+    for (const timer of this.#timers) timer.due += ms;
+  }
+
   /** Moves time forward, running each timer that falls due in order of due time. */
   advance(ms: number): void {
     const target = this.#now + ms;

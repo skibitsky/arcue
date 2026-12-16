@@ -1917,11 +1917,13 @@ export class ChatService {
 
   /**
    * Cores that last said they drive a chat before this are gone. A core that stopped, as when the computer slept, finds
-   * none gone until it watched for `DRIVER_STALE_MS` again, since the others stopped too.
+   * none gone until it watched for `DRIVER_STALE_MS` again, since the others stopped too; so does one whose clock was
+   * set back, since the others' times are ahead of it until they say again that they drive.
    */
   #staleBefore(): number {
     const now = this.#clock.now();
-    const watched = now - this.#lookedAt <= LOOK_GAP_MS && now - this.#awakeSince >= DRIVER_STALE_MS;
+    const sinceLook = now - this.#lookedAt;
+    const watched = sinceLook >= 0 && sinceLook <= LOOK_GAP_MS && now - this.#awakeSince >= DRIVER_STALE_MS;
     return watched ? now - DRIVER_STALE_MS : Number.MIN_SAFE_INTEGER;
   }
 
@@ -1966,7 +1968,8 @@ export class ChatService {
   #look(store: ChatStore): void {
     if (this.#disposed) return;
     const now = this.#clock.now();
-    if (now - this.#lookedAt > LOOK_GAP_MS) this.#awakeSince = now;
+    if (now - this.#lookedAt > LOOK_GAP_MS || now < this.#lookedAt) this.#awakeSince = now;
+    if (now < this.#lastBeat) this.#lastBeat = Number.NEGATIVE_INFINITY;
     this.#lookedAt = now;
     try {
       if (store.readOnly === null && now - this.#lastBeat >= BEAT_MS && this.#drives()) {

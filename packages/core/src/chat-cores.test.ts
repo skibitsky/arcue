@@ -311,6 +311,45 @@ describe("a chat in two cores", () => {
     expect(await later.state()).toMatchObject({ status: "idle", frozen: null });
   });
 
+  it("takes no turn for dead when the computer's clock was set back while it streamed", async () => {
+    let turn: TurnScript | null = null;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (script) => {
+          turn = script;
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+          script.delta(`${script.turnId}-reply`, "Working");
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    test.clock.advance(3_000);
+    await test.settle();
+    const second = await secondChatCore(test);
+    expect(await second.state()).toMatchObject({ status: "working", frozen: BUSY });
+
+    test.clock.jump(-10 * 60_000);
+    const running = turn as TurnScript | null;
+    running?.delta(`${running.turnId}-reply`, ".");
+    for (let step = 0; step < 40; step++) {
+      test.clock.advance(1_000);
+      await test.settle();
+    }
+    expect(storedChat(test.sql(), test.chatId)?.row).toMatchObject({ status: "working" });
+    expect((await second.window.client.query("chat.list", {})).chats[0]).toMatchObject({ status: "working" });
+    expect(await second.state()).toMatchObject({ status: "working", frozen: BUSY });
+    expect(await test.state()).toMatchObject({ status: "working", frozen: null });
+    expect(test.errors).toEqual([]);
+
+    const later = await restartChat(test, test, { crash: true });
+    for (let step = 0; step < 4; step++) {
+      test.clock.advance(DRIVER_STALE_MS / 2);
+      await test.settle();
+    }
+    expect(await later.state()).toMatchObject({ status: "idle", frozen: null });
+  });
+
   it("keeps saying it drives a long turn, so the other core never takes it for dead", async () => {
     const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
     await test.send("Start");
