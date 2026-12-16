@@ -2499,7 +2499,8 @@ describe("a chat across models", () => {
       { kind: "user", id: "u2", text: "And the other foot", comments: [], delivery: "turn", asset: STONE_KEY },
     ];
     const { panel } = await renderChat([stoneChat({ items })]);
-    expect(within(panel).getByRole("button", { name: /Worked for 4s/ })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "1 step" })).toBeTruthy();
+    expect(within(panel).getByText("Worked for 4s")).toBeTruthy();
     expect(story(panel)).toEqual(["StoneResonator.fbx", "Fix these", "And the other foot"]);
   });
 
@@ -2636,7 +2637,7 @@ describe("a chat across models", () => {
     expect(send).toMatchObject({ chatId: CHAT_ID, assetId: null, text: "Which models did we change?" });
     expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
     expect(within(panel).getByText("Which models did we change?")).toBeTruthy();
-    await user.click(within(panel).getByRole("button", { name: "History" }));
+    await user.click(within(panel).getByRole("button", { name: "Comment history" }));
     expect(within(panel).getByText("Changes to the model show here.")).toBeTruthy();
   });
 

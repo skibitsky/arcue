@@ -3727,10 +3727,14 @@ button.slot-pick:hover .nm {
   font-style: italic;
 }
 
+.cm-meta,
 .cm-turn {
-  margin: 0;
   color: var(--text-faint);
   font-size: var(--text-sm);
+}
+
+.cm-turn {
+  margin: 0;
 }
 
 .cm-comments-open {
