@@ -207,6 +207,8 @@ export const chatQueuedSchema = z.object({
   text: z.string(),
   /** True when the message already carries comments saved as sent, so it can be sent but not removed. */
   held: z.boolean().optional(),
+  /** The permanent key of the model the message is about, whose queued comments it takes; absent with no model. */
+  asset: z.string().min(1).optional(),
 });
 
 /** A model a chat worked on, as the list of chats names it. */
