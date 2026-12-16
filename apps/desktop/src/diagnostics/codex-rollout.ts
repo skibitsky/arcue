@@ -30,6 +30,18 @@ export interface RolloutCommand {
   output: string;
 }
 
+/**
+ * Whether Codex took the command's failure for its sandbox's refusal. Its records carry no flag for that: Codex
+ * decides it only for a command that exited with an error, from these phrases in its output, and then returns the
+ * output as it would for any failure. A command that exits 0 was never refused, whatever it printed.
+ */
+export function deniedBySandbox(command: Pick<RolloutCommand, "exitCode" | "output">): boolean {
+  return command.exitCode !== null && command.exitCode !== 0 && SANDBOX_DENIAL.test(command.output);
+}
+
+const SANDBOX_DENIAL =
+  /operation not permitted|permission denied|read-only file system|seccomp|sandbox|landlock|failed to write file/i;
+
 /** A tool call the agent made: an `exec` cell's tools, or a plain call. */
 export interface RolloutCall {
   start: number;
