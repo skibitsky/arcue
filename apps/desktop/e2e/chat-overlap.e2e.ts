@@ -136,11 +136,18 @@ const toolConfig = z.object({
   }),
 });
 
-async function render(app: ElectronApplication, file: string, data: string, config: string, pinImage: Buffer) {
+async function render(
+  app: ElectronApplication,
+  file: string,
+  data: string,
+  config: string,
+  pinImage: Buffer,
+  chatId: string,
+) {
   const { arcue } = toolConfig.parse(JSON.parse(await readFile(config, "utf8"))).mcp_servers;
   expect(await realpath(arcue.command)).toBe(await realpath(electron));
   expect(arcue.args).toEqual([cli, "mcp", "--core", "desktop"]);
-  expect(arcue.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", ARCUE_USER_DATA: data });
+  expect(arcue.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", ARCUE_USER_DATA: data, ARCUE_CHAT_ID: chatId });
   expect(arcue.disabled_tools).toEqual(["send_round"]);
   expect(await realpath(arcue.cwd)).toEqual(await realpath(dirname(file)));
   expect(await readFile(join(data, "agents/skills/arcue-app/SKILL.md"), "utf8")).toContain("name: arcue-app");
@@ -269,7 +276,7 @@ it("runs two chats on the same model, reaches the desktop tools and restores bot
     expect((await readChat(page, a)).status).toBe("waiting");
     const { pinId, image } = await savedPin(work, first);
     await page.screenshot({ path: join(output, "question.png"), scale: "css" });
-    const renderInfo = await render(app, file, data, config, image);
+    const renderInfo = await render(app, file, data, config, image, a);
     await page.getByRole("button", { name: "New chat", exact: true }).click();
     await page.waitForFunction((id) => window.arcueWindow.store.state.get().chat.id !== id, a);
     const { id: b, visibleMs: secondVisibleMs } = await send(page, second);

@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { CoreConnection } from "@arcue/platform-node";
 import { connectToCore, readBridgeInfo } from "@arcue/platform-node";
 import type { BridgeInfo, CommandOutput, CoreClient, CoreKind } from "@arcue/protocol";
-import { ArcueError, SERVE_STOPPED_CLOSE_CODE, sharesReviews, viewAddress } from "@arcue/protocol";
+import { ArcueError, chatIdSchema, SERVE_STOPPED_CLOSE_CODE, sharesReviews, viewAddress } from "@arcue/protocol";
 import { userDataDir } from "./app-connection";
 import type { Command } from "./args";
 import { DEFAULT_SERVE_PORT, parseArgs, USAGE, UsageError } from "./args";
@@ -341,6 +341,7 @@ async function mcp(
     userData: userDataDir(env),
     view: sessionView(env, command.view),
     ...(command.core ? { core: command.core } : {}),
+    ...(command.core && env.ARCUE_CHAT_ID !== undefined ? { chatId: chatIdSchema.parse(env.ARCUE_CHAT_ID) } : {}),
     cwd,
     importWorkerEntry: options.importWorkerEntry ?? bundledImportWorker,
     startServe,

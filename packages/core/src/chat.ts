@@ -1400,6 +1400,8 @@ export class ChatService {
     let news = await this.#news(chat, thread, key, carried.comments, turn);
     const withNotes = (told: Told): AgentInput => {
       told.tools = thread.tools;
+      const current = key === null ? undefined : chat.turnModels.get(key);
+      const origin = current?.cause.message ?? itemId;
       const notes = [
         chat.briefing ? briefing(told.tools, this.#settingsPath) : null,
         chat.handoff === null
@@ -1407,6 +1409,9 @@ export class ChatService {
           : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
         chat.cutOff === null ? null : `Your previous reply was cut off when Arcue closed. It had said:\n${chat.cutOff}`,
         ...told.notes,
+        told.tools && message.comparison
+          ? `Comparison turn for open_model: "${origin}", starting version ${current?.baseline ?? message.comparison.version}.`
+          : null,
         input.context,
       ];
       return { ...input, context: notes.filter((part) => part !== null).join("\n\n") };
@@ -2123,7 +2128,7 @@ export class ChatService {
       approvals: "auto",
       instructions: (tools) => instructions(tools, this.#settingsPath),
       resume,
-      ...(this.#tools ? { tools: this.#tools } : {}),
+      ...(this.#tools ? { tools: { ...this.#tools, env: { ...this.#tools.env, ARCUE_CHAT_ID: chat.id } } } : {}),
     });
     const thread = await this.#unlessClosed(chat, opening, () => this.#abandon(opening, resume));
     if (chat.closed || chat.frozen !== null) {
@@ -3119,7 +3124,7 @@ function instructions(tools: ToolServer | null, settings: string): string {
           ...(tools.guide
             ? [`Read the ${tools.guide} skill before you change the model or its files: it says how to work in Arcue.`]
             : []),
-          "When your change is done, call open_model with compare: true, at a comment's clip and frame when you fixed comments, so the person sees it beside the version they had when they wrote to you.",
+          "After an edit, call open_model with compare: true and the comparison turn from this message. Use the comment's clip and frame when fixing a comment. Check both images and the measured changes before reporting the result. A comparison shows all changes since the message, including any from other writers.",
         ]
       : []),
     "When you need the person to choose or answer something, ask in your reply and end your turn. Never wait or sleep for their answer.",

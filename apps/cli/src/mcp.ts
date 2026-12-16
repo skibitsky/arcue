@@ -21,6 +21,7 @@ import type {
 import {
   ArcueError,
   COMMENT_ID_PATTERN,
+  chatMessageIdSchema,
   MCP_VIEW_META_KEY,
   MCP_VIEW_URI,
   MODEL_FILE_EXTENSIONS,
@@ -41,7 +42,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import type { CardComment, CardData, CommentsCardData, InspectionCardData, RoundMeta } from "./card-data";
 import { CARD_META_KEY, CARD_URI, MAX_SCREENSHOTS, ROUND_META_KEY } from "./card-data";
-import { compareFailure, compareInView, describeChange, noEarlierVersion, versionBefore } from "./compare";
+import {
+  compareFailure,
+  compareInView,
+  compareTurn,
+  describeChange,
+  describeDiff,
+  noEarlierVersion,
+  versionBefore,
+} from "./compare";
 import { formatInspection, formatLabel, inspectFile } from "./inspect";
 import { connectForOpen } from "./routing";
 import type { RelaySocket } from "./window-relay";
@@ -52,6 +61,8 @@ export interface ArcueMcpOptions {
   view: string;
   /** Keeps every tool to this core, which the server never starts, as for the agent chat inside Arcue. */
   core?: CoreKind;
+  /** The Arcue chat this server was started for, independent of the provider's thread id. */
+  chatId?: string;
   /** Where relative paths start, for a server kept to no core; one kept to a core takes only absolute paths. */
   cwd: string;
   importWorkerEntry: string;
@@ -333,13 +344,28 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
           .boolean()
           .default(false)
           .describe(
-            "Read the file again and show it beside the version from before your change, with one camera; the result says what moved at rest. In Arcue's chat that is the version on screen when the person last wrote to you, however often you wrote the file since; elsewhere, the version before. Arcue holds earlier versions of a model only while it stays open, so open it before changing it.",
+            options.chatId
+              ? "Compare the latest export with this turn's starting version. Returns before and after images and measured movement at rest and at the requested frame. Defaults to the saved frame and camera. Includes edits by any writer."
+              : "Read the file again and show it beside the earlier version with the same camera. Reports movement at rest. Open the model before changing it.",
           ),
+        turn: chatMessageIdSchema
+          .optional()
+          .describe(
+            "In Arcue chat, the originating message id from the comparison note. Defaults to the active turn on this model.",
+          ),
+        expectedVersion: z
+          .string()
+          .min(1)
+          .max(128)
+          .optional()
+          .describe("In Arcue chat, only compare if the latest export has this version id."),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { resourceUri: MCP_VIEW_URI } },
     },
-    async ({ path, clip, frame, move, compare }, { mcpReq: { signal } }) => {
+    async ({ path, clip, frame, move, compare, turn, expectedVersion }, { mcpReq: { signal } }) => {
+      if ((!compare || !options.chatId) && (turn !== undefined || expectedVersion !== undefined))
+        throw new Error("A turn or expectedVersion requires compare in an Arcue chat.");
       const file = await modelFile(options, path);
       const here = showsViews();
       if (here) await relay.sweep();
@@ -348,6 +374,35 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
         (core) =>
           leased(leases, core, file, true, async () => {
             const open = await openAsset(core, file);
+            if (compare && options.chatId) {
+              const { assetId, shown } = await openInView(core, { path: open?.path ?? file, view: options.view, move });
+              if (shown === "held") throw new Error("Open a window showing the model before comparing.");
+              if (!open || open.version === null) await loaded(core.client, assetId, options.loadTimeoutMs, signal);
+              const scope = { assetId, chatId: options.chatId, ...(turn ? { message: turn } : {}) };
+              const start = await core.client.query("chat.comparison", scope);
+              if (start.chatId !== scope.chatId || (turn && start.message !== turn))
+                throw new Error("The comparison belongs to another turn.");
+              const { asset } = await versionBefore(core.client, assetId, start, expectedVersion);
+              const name =
+                clip === undefined || clip === start.clip
+                  ? start.clip
+                  : await clipNamed(core.client, asset, clip, frame);
+              const at = frame ?? (name === start.clip ? start.frame : 0);
+              const { before, after, comparison } = await compareTurn(core.client, asset, start, name, at);
+              if ((await core.client.query("chat.comparison", scope)).message !== start.message)
+                throw new Error("The active turn changed. Compare again.");
+              if (before.length + after.length > MAX_IMAGE_BYTES)
+                throw new Error("The comparison images exceed the tool's size limit.");
+              const lines = [
+                `Arcue shows ${asset.name}, version ${asset.version}. The images show the start of the turn and the latest export, in order.`,
+                describeDiff(comparison.rest),
+                ...(comparison.posed ? [describeDiff(comparison.posed)] : []),
+              ];
+              return {
+                ...result(text(lines.join("\n")), image(before), image(after)),
+                structuredContent: { comparison },
+              };
+            }
             let before: Awaited<ReturnType<typeof versionBefore>> | null = null;
             let compared: string | null = null;
             if (compare) {

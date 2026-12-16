@@ -481,7 +481,11 @@ describe("chat", () => {
       developerInstructions: string;
       config: { mcp_servers: Record<string, { command: string; disabled_tools: string[] }> };
     };
-    expect(thread.config.mcp_servers.arcue).toMatchObject({ command: "/apps/arcue", disabled_tools: ["send_round"] });
+    expect(thread.config.mcp_servers.arcue).toMatchObject({
+      command: "/apps/arcue",
+      env: { ARCUE_CHAT_ID: test.chatId },
+      disabled_tools: ["send_round"],
+    });
     expect(thread.developerInstructions).toContain("Arcue's own tools, the arcue MCP server, reach this Arcue");
     expect(thread.developerInstructions).toContain("Read the arcue-app skill before you change the model");
     expect(thread.developerInstructions).toContain("call open_model with compare: true");
