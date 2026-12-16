@@ -6,34 +6,13 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { connectToCore } from "@arcue/platform-node";
-import { outsideSessions } from "@arcue/platform-node/test";
-import type { AssetInspection, AssetSummary, CoreClient, ViewState } from "@arcue/protocol";
+import type { AssetInspection, AssetSummary, CommandInput, ViewState } from "@arcue/protocol";
 import type { BrowserWindow } from "electron";
 import type { ElectronApplication, Page } from "playwright";
 import { _electron } from "playwright";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktopEnv } from "./environment.ts";
 import { rendererSwitches } from "./rendering.ts";
-
-interface WindowProbe {
-  arcueWindow?: {
-    client: CoreClient;
-    store: {
-      state: {
-        get(): { tabs: readonly { kind: string; id: string }[]; active: string | null; chat: { id: string } };
-      };
-      draft(chatId: string): string;
-      session(id: string): {
-        state: { get(): { clip: string | null; viewportReady: boolean; summary: { path: string } } };
-        currentFrame(): number;
-        viewState(): ViewState | null;
-        setFrame(frame: number): void;
-        setCamera(camera: ViewState["camera"], animate: boolean): void;
-      } | null;
-      activate(id: string): void;
-    };
-  };
-  arcueDesktop?: { tabDragEnd(assetId: string, dropped: boolean): void };
-}
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 const repo = resolve(appDir, "../..");
@@ -42,8 +21,6 @@ const electronPath = createRequire(import.meta.url)("electron") as string;
 const run = promisify(execFile);
 const TORN_CAMERA: ViewState["camera"] = { position: [0.6, 0.35, 0.7], target: [0, 0.1, 0], up: [0, 1, 0], fov: 35 };
 const DRAFT = "Lift the front legs higher on the second step";
-/** Containers often run as root, where Electron starts only without its sandbox. */
-const sandbox: Record<string, string> = process.getuid?.() === 0 ? { ELECTRON_DISABLE_SANDBOX: "1" } : {};
 
 /** A temporary folder with copies of the samples, so reviews the tests write never land in the repository. */
 let workDir: string;
@@ -54,24 +31,26 @@ let blob: string;
 let turn: string;
 let outside: string;
 let app: ElectronApplication | null = null;
-let failed = false;
 
-/** The environment of the app and the command line: the test's data folder, and no agent session's variables. */
-function env(more: Record<string, string> = {}): Record<string, string> {
-  const given = { ...outsideSessions(process.env), ARCUE_USER_DATA: userData, ...more };
-  return Object.fromEntries(Object.entries(given).filter((entry): entry is [string, string] => entry[1] !== undefined));
+async function launch(): Promise<ElectronApplication> {
+  app = await _electron.launch({
+    executablePath: electronPath,
+    args: [...rendererSwitches, appDir],
+    env: desktopEnv(userData),
+  });
+  return app;
 }
 
-function launch(): Promise<ElectronApplication> {
-  return _electron.launch({ executablePath: electronPath, args: [...rendererSwitches, appDir], env: env(sandbox) });
+async function quit(): Promise<void> {
+  const electron = app;
+  app = null;
+  await electron?.close();
 }
 
 async function connected(page: Page): Promise<Page> {
-  await page.waitForFunction(
-    () => (globalThis as WindowProbe).arcueWindow?.client.connectionState === "connected",
-    undefined,
-    { timeout: 20_000 },
-  );
+  await page.waitForFunction(() => window.arcueWindow?.client.connectionState === "connected", undefined, {
+    timeout: 20_000,
+  });
   return page;
 }
 
@@ -81,9 +60,8 @@ async function connectedWindow(electron: ElectronApplication): Promise<Page> {
 
 function assets(page: Page): Promise<AssetSummary[]> {
   return page.evaluate(async () => {
-    const window = (globalThis as WindowProbe).arcueWindow;
-    if (!window) return [];
-    return window.client.query("asset.list", {}).then(
+    if (!window.arcueWindow) return [];
+    return window.arcueWindow.client.query("asset.list", {}).then(
       (list) => list.assets,
       () => [],
     );
@@ -103,9 +81,7 @@ async function settled(page: Page, count: number): Promise<AssetSummary[]> {
 
 function sceneOf(page: Page, assetId: string) {
   return page.evaluate(async (id) => {
-    const window = (globalThis as WindowProbe).arcueWindow;
-    if (!window) throw new Error("The window has no arcueWindow.");
-    const { scene } = await window.client.query("scene.get", { assetId: id });
+    const { scene } = await window.arcueWindow.client.query("scene.get", { assetId: id });
     return { meshes: scene.meshes.map((mesh) => mesh.name), clips: scene.clips.map((clip) => clip.name) };
   }, assetId);
 }
@@ -120,7 +96,7 @@ async function corePid(): Promise<number> {
 /** The paths of a window's asset tabs, in order. */
 function tabPaths(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const store = (globalThis as WindowProbe).arcueWindow?.store;
+    const store = window.arcueWindow?.store;
     if (!store) return [];
     return store.state
       .get()
@@ -132,7 +108,7 @@ function tabPaths(page: Page): Promise<string[]> {
 /** The clip, frame and rounded camera an asset's tab shows, or null while its view is not ready. */
 function shown(page: Page, assetId: string) {
   return page.evaluate((id) => {
-    const session = (globalThis as WindowProbe).arcueWindow?.store.session(id);
+    const session = window.arcueWindow.store.session(id);
     const view = session?.state.get().viewportReady ? session.viewState() : null;
     if (!view) return null;
     const round = (values: readonly number[]) => values.map((value) => Math.round(value * 1000) / 1000);
@@ -171,7 +147,7 @@ function chatField(page: Page) {
 /** The text typed in the box of the chat the window shows. */
 function chatDraft(page: Page): Promise<string | null> {
   return page.evaluate(() => {
-    const store = (globalThis as WindowProbe).arcueWindow?.store;
+    const store = window.arcueWindow?.store;
     return store ? store.draft(store.state.get().chat.id) : null;
   });
 }
@@ -199,37 +175,77 @@ async function brightShare(electron: ElectronApplication, page: Page): Promise<n
   }, box);
 }
 
-beforeAll(() => {
+beforeEach(() => {
   workDir = realpathSync(mkdtempSync(join(tmpdir(), "arcue-e2e-")));
   userData = join(workDir, "user-data");
   const samples = join(workDir, "samples");
   mkdirSync(samples);
-  [crate, beetle, blob, turn] = ["crate.fbx", "beetle.fbx", "blob.fbx", "beetle-turn.fbx"].map((name) => {
-    cpSync(join(repo, "samples", name), join(samples, name));
-    return join(samples, name);
-  }) as [string, string, string, string];
+  const sample = (name: string) => {
+    const path = join(samples, name);
+    cpSync(join(repo, "samples", name), path);
+    return path;
+  };
+  crate = sample("crate.fbx");
+  beetle = sample("beetle.fbx");
+  blob = sample("blob.fbx");
+  turn = sample("beetle-turn.fbx");
   outside = join(workDir, "elsewhere", "Elsewhere.fbx");
   mkdirSync(join(workDir, "elsewhere"));
   cpSync(join(repo, "samples", "beetle-turn.fbx"), outside);
 });
 
-afterEach(({ task }) => {
-  if (task.result?.state === "fail") failed = true;
+afterEach(async ({ task }) => {
+  try {
+    await quit();
+  } finally {
+    if (task.result?.state === "fail" && existsSync(join(userData, "logs"))) {
+      cpSync(join(userData, "logs"), join(appDir, "test-results", "smoke", task.name.replaceAll(/[^\w-]+/g, "-")), {
+        recursive: true,
+      });
+    }
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
-afterAll(async () => {
-  await app?.close();
-  if (failed && existsSync(join(userData, "logs"))) {
-    cpSync(join(userData, "logs"), join(appDir, "test-results", "smoke"), { recursive: true });
-  }
-  rmSync(workDir, { recursive: true, force: true });
-});
+async function openSample(page: Page, input: CommandInput<"asset.open">): Promise<string> {
+  const { assetId } = await page.evaluate((args) => window.arcueWindow.client.execute("asset.open", args), input);
+  await vi.waitUntil(
+    async () => {
+      const [error] = await page.pageErrors();
+      if (error) throw error;
+      return shown(page, assetId);
+    },
+    { timeout: 30_000 },
+  );
+  return assetId;
+}
+
+async function withCrate() {
+  const electron = await launch();
+  const page = await connectedWindow(electron);
+  const crateId = await openSample(page, { path: crate });
+  return { electron, page, crateId };
+}
+
+async function withWalk() {
+  const { electron, page } = await withCrate();
+  const beetleId = await openSample(page, { path: beetle, clip: "Armature|Walk", frame: 12 });
+  await expect.poll(() => shown(page, beetleId)).toMatchObject({ clip: "Armature|Walk", frame: 12 });
+  return { electron, page, beetleId };
+}
+
+async function withThreeTabs() {
+  const opened = await withWalk();
+  await openSample(opened.page, { path: blob });
+  await expect.poll(() => tabPaths(opened.page)).toEqual([crate, beetle, blob]);
+  return opened;
+}
 
 describe("arcue inspect", () => {
   it("summarizes a sample without starting the app", async () => {
     const inspected = await run(process.execPath, [cli, "inspect", "--json", "samples/beetle.fbx"], {
       cwd: workDir,
-      env: env(),
+      env: desktopEnv(userData),
     });
     const inspection = JSON.parse(inspected.stdout) as AssetInspection;
     expect(inspection).toMatchObject({
@@ -244,14 +260,7 @@ describe("arcue inspect", () => {
 
 describe("the desktop app", () => {
   it("opens a sample from its window and renders it in the 3D view", async () => {
-    const electron = await launch();
-    app = electron;
-    const page = await connectedWindow(electron);
-    const crateId = await page.evaluate(async (path) => {
-      const window = (globalThis as WindowProbe).arcueWindow;
-      if (!window) throw new Error("The window has no arcueWindow.");
-      return (await window.client.execute("asset.open", { path })).assetId;
-    }, crate);
+    const { electron, page, crateId } = await withCrate();
     const [crateSummary] = await settled(page, 1);
     expect(crateSummary).toMatchObject({ assetId: crateId, status: "ready", name: "crate.fbx" });
     expect(await sceneOf(page, crateId)).toMatchObject({ meshes: ["Crate"] });
@@ -259,10 +268,7 @@ describe("the desktop app", () => {
   });
 
   it("adds a file to the view from the native open dialog, and says why it refuses one", async () => {
-    const electron = app;
-    if (!electron) throw new Error("The app is not running.");
-    const page = await connectedWindow(electron);
-    const crateId = (await assets(page)).find((asset) => asset.path === crate)?.assetId ?? "";
+    const { electron, page, crateId } = await withCrate();
     const answer = (paths: string[]) =>
       electron.evaluate(({ dialog }, filePaths) => {
         dialog.showOpenDialog = (async () => ({ canceled: false, filePaths })) as typeof dialog.showOpenDialog;
@@ -309,12 +315,11 @@ describe("the desktop app", () => {
   });
 
   it("adds a tab at the clip and frame that arcue open names", async () => {
-    if (!app) throw new Error("The app is not running.");
-    const page = await connectedWindow(app);
+    const { page } = await withCrate();
     const opened = await run(
       process.execPath,
       [cli, "open", "samples/beetle.fbx", "--clip", "Armature|Walk", "--frame", "12"],
-      { cwd: workDir, env: env() },
+      { cwd: workDir, env: desktopEnv(userData) },
     );
     expect(opened.stdout).toContain(`Opened ${beetle}`);
     const list = await settled(page, 2);
@@ -328,18 +333,17 @@ describe("the desktop app", () => {
     await expect.poll(() => tabPaths(page)).toEqual([crate, beetle]);
     await expect.poll(async () => (await shown(page, beetleId))?.frame).toBe(12);
     expect((await shown(page, beetleId))?.clip).toBe("Armature|Walk");
-    expect(await page.evaluate(() => (globalThis as WindowProbe).arcueWindow?.store.state.get().active)).toBe(beetleId);
+    expect(await page.evaluate(() => window.arcueWindow.store.state.get().active)).toBe(beetleId);
 
-    const status = await run(process.execPath, [cli, "status"], { env: env() });
+    const status = await run(process.execPath, [cli, "status"], { env: desktopEnv(userData) });
     expect(status.stdout).toContain("crate.fbx");
     expect(status.stdout).toContain("beetle.fbx");
   });
 
   it("forwards a second launch's file to the running app", async () => {
-    if (!app) throw new Error("The app is not running.");
-    const page = await connectedWindow(app);
+    const { page } = await withWalk();
     await run(electronPath, [appDir, blob], {
-      env: env(sandbox),
+      env: desktopEnv(userData),
     });
     const list = await settled(page, 3);
     expect(list.find((asset) => asset.path === blob)?.status).toBe("ready");
@@ -347,31 +351,27 @@ describe("the desktop app", () => {
   });
 
   it("reconnects its window and reopens its tabs after the core crashes", async () => {
-    if (!app) throw new Error("The app is not running.");
-    const page = await connectedWindow(app);
+    const { page } = await withThreeTabs();
     const before = await corePid();
     expect(before).toBeGreaterThan(0);
     process.kill(before, "SIGKILL");
     await expect.poll(async () => [0, before].includes(await corePid()), { timeout: 20_000 }).toBe(false);
-    await connectedWindow(app);
+    await connected(page);
     const list = await settled(page, 3);
     expect(list.map((asset) => asset.path)).toEqual([crate, beetle, blob]);
     await expect.poll(() => tabPaths(page)).toEqual([crate, beetle, blob]);
     const beetleId = list.find((asset) => asset.path === beetle)?.assetId ?? "";
-    await page.evaluate((id) => (globalThis as WindowProbe).arcueWindow?.store.activate(id), beetleId);
+    await page.evaluate((id) => window.arcueWindow.store.activate(id), beetleId);
     await expect.poll(() => shown(page, beetleId)).toMatchObject({ clip: "Armature|Walk", frame: 12 });
   });
 
-  it("keeps a torn-off tab's camera, clip and frame in its new window, and the chat's draft in its own", async () => {
-    const electron = app;
-    if (!electron) throw new Error("The app is not running.");
-    const page = await connectedWindow(electron);
-    const beetleId = (await assets(page)).find((asset) => asset.path === beetle)?.assetId ?? "";
-    await page.evaluate((id) => (globalThis as WindowProbe).arcueWindow?.store.activate(id), beetleId);
+  async function tearOffBeetle() {
+    const { electron, page, beetleId } = await withThreeTabs();
+    await page.evaluate((id) => window.arcueWindow.store.activate(id), beetleId);
     await expect.poll(() => shown(page, beetleId)).not.toBeNull();
     await page.evaluate(
       ([id, camera]) => {
-        const session = (globalThis as WindowProbe).arcueWindow?.store.session(id);
+        const session = window.arcueWindow.store.session(id);
         session?.setFrame(20);
         session?.setCamera(camera, false);
       },
@@ -391,11 +391,16 @@ describe("the desktop app", () => {
       screen.getCursorScreenPoint = () => cursor;
     });
     const opened = electron.waitForEvent("window");
-    await page.evaluate((id) => (globalThis as WindowProbe).arcueDesktop?.tabDragEnd(id, false), beetleId);
+    await page.evaluate((id) => window.arcueDesktop.tabDragEnd(id, false), beetleId);
     const torn = await connected(await opened);
 
     await expect.poll(() => tabPaths(torn)).toEqual([beetle]);
     await expect.poll(() => tabPaths(page)).toEqual([crate, blob]);
+    return { electron, torn, page, beetleId, before };
+  }
+
+  it("keeps a torn-off tab's camera, clip and frame in its new window, and the chat's draft in its own", async () => {
+    const { electron, torn, page, beetleId, before } = await tearOffBeetle();
     await expect.poll(() => shown(torn, beetleId)).toEqual(before);
     await expect.poll(() => chatDraft(torn)).toBe("");
     expect(await chatDraft(page)).toBe(DRAFT);
@@ -403,15 +408,14 @@ describe("the desktop app", () => {
   });
 
   it("restores its windows and tabs after a relaunch", async () => {
-    await app?.close();
-    app = null;
+    await tearOffBeetle();
+    await quit();
     const session = JSON.parse(readFileSync(join(userData, "session.json"), "utf8")) as {
       windows: { tabs: { tabs: { path: string }[] } }[];
     };
     expect(session.windows.map((window) => window.tabs.tabs.map((tab) => tab.path))).toEqual([[crate, blob], [beetle]]);
 
-    app = await launch();
-    const electron = app;
+    const electron = await launch();
     await expect.poll(() => electron.windows().length, { timeout: 20_000 }).toBe(2);
     const pages = await Promise.all(electron.windows().map((page) => connected(page)));
     const first = await connectedWindow(electron);
@@ -434,9 +438,9 @@ describe("the desktop app", () => {
   });
 
   it.skipIf(process.platform === "win32")("starts the stopped app with its built windows for arcue open", async () => {
-    await app?.close();
-    app = null;
-    const opened = await run(process.execPath, [cli, "open", crate], { env: env(sandbox) });
+    await connectedWindow(await launch());
+    await quit();
+    const opened = await run(process.execPath, [cli, "open", crate], { env: desktopEnv(userData) });
     expect(opened.stdout).toContain(`Opened ${crate}`);
     const mainPid = Number((await run("ps", ["-o", "ppid=", "-p", String(await corePid())])).stdout.trim());
     expect(mainPid).toBeGreaterThan(1);
