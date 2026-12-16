@@ -92,8 +92,9 @@ export function seconds(ms: number): string {
   return `${minutes} min ${Math.round(total % 60)} s`;
 }
 
-export function sessionReport(input: ReportInput): string {
-  const logs = input.logs.filter((line) => line.at >= input.since).sort((a, b) => a.at - b.at);
+function collect(logs: readonly LogLine[], since: number) {
+  let first = Infinity;
+  let last = -Infinity;
   const flags: Flag[] = [];
   const turns: Turn[] = [];
   const open = new Map<string, Turn[]>();
@@ -105,10 +106,13 @@ export function sessionReport(input: ReportInput): string {
 
   for (const line of logs) {
     const chat = record(line.message, "chat-trace ");
+    const traceId = text(chat?.traceId);
+    const key = traceId ? `turn:${text(chat?.chatId)}:${traceId}` : `legacy:${text(chat?.asset)}`;
+    if (line.at < since && !(traceId && open.has(key))) continue;
+    first = Math.min(first, line.at);
+    last = Math.max(last, line.at);
     if (chat) {
       const asset = text(chat.asset);
-      const traceId = text(chat.traceId);
-      const key = traceId ? `turn:${text(chat.chatId)}:${traceId}` : `legacy:${asset}`;
       if (typeof chat.thread === "string") threads.add(chat.thread);
       switch (chat.event) {
         case "sent": {
@@ -227,11 +231,54 @@ export function sessionReport(input: ReportInput): string {
     );
   }
 
+  return { first, last, turns, inputs, frames, steps, threads, flags, flag };
+}
+
+/** Counts and timings only. Never copy log strings, timestamps, identifiers or agent records into this output. */
+export function sessionSignals(logs: readonly LogLine[], since: number) {
+  const { turns, inputs, frames } = collect(logs, since);
+  const slow = (entries: { ms: number }[]) => ({
+    count: entries.length,
+    maxMs: entries.reduce((max, entry) => Math.max(max, entry.ms), 0),
+  });
+  const outcomes = new Set(["completed", "interrupted", "failed", "not sent", "unconfirmed"]);
+  return {
+    turns: turns.map((turn) => ({
+      outcome: turn.ambiguous
+        ? "unknown"
+        : turn.outcome === null
+          ? "unfinished"
+          : outcomes.has(turn.outcome)
+            ? turn.outcome
+            : "unknown",
+      firstTextMs: turn.firstTextMs,
+      ms: turn.ms,
+      steps: turn.steps,
+      failed: turn.failed,
+      stopped: turn.stopped,
+    })),
+    slowInputs: slow(inputs),
+    slowFrames: slow(frames),
+  };
+}
+
+export function sessionReport(input: ReportInput): string {
+  const {
+    first: start,
+    last: end,
+    turns,
+    inputs,
+    frames,
+    steps,
+    threads,
+    flags,
+    flag,
+  } = collect(input.logs, input.since);
   const agent = readAgentRecords(input, threads, turns.length === 0, flag);
 
   const out: string[] = [];
-  const first = logs[0]?.at ?? input.since;
-  const last = Math.max(logs[logs.length - 1]?.at ?? input.since, agent.last);
+  const first = Number.isFinite(start) ? start : input.since;
+  const last = Math.max(Number.isFinite(end) ? end : input.since, agent.last);
   out.push(`# Session report, ${input.time(first)} to ${input.time(last)}`);
   out.push("", "## Needs a look", "");
   const sorted = merged(flags).sort((a, b) => b.weight - a.weight || a.at - b.at);

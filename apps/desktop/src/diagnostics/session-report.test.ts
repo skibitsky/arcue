@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { ManualClock } from "@arcue/core";
 import { ChatTrace } from "@arcue/core/test-support";
 import { describe, expect, it } from "vitest";
-import { parseLog, sessionReport } from "./session-report";
+import { parseLog, sessionReport, sessionSignals } from "./session-report";
 
 const at = (time: string) => `2026-12-15T${time}Z`;
 const trace = (time: string, record: object) => `${at(time)} info chat-trace ${JSON.stringify(record)}`;
@@ -180,6 +180,37 @@ const older = lines([
 const time = (moment: number) => new Date(moment).toISOString().slice(11, 19);
 
 describe("sessionReport", () => {
+  it("uses log order when a clock correction puts a completion before its send and the session start", () => {
+    const identity = { chatId: "chat_A", traceId: "trace_A", asset: "Hero.fbx" };
+    const lines = [
+      trace("10:00:00.000", { ...identity, event: "sent", mode: "turn" }),
+      trace("09:58:01.000", { ...identity, event: "first-text", afterMs: 1000 }),
+      trace("09:58:03.000", { ...identity, event: "turn", outcome: "completed", ms: 3000 }),
+    ];
+    for (const since of [0, ms("09:59:59.000")]) {
+      const report = sessionReport({ logs: parseLog(lines.join("\n"), "core.log"), rollouts: new Map(), since, time });
+      expect(report).toContain("first words after 1.0 s, completed in 3.0 s");
+    }
+  });
+
+  it("only includes counts, known outcomes and durations in shareable signals", () => {
+    const secret = "private customer project";
+    const identity = { asset: secret, chatId: secret, traceId: secret, thread: secret };
+    const logs = [
+      trace("10:00:00.000", { ...identity, event: "sent", mode: "turn" }),
+      trace("10:00:00.001", { ...identity, event: "notice", tone: "error", text: secret }),
+      trace("10:00:00.050", { ...identity, event: "first-text", afterMs: 50 }),
+      trace("10:00:00.300", { ...identity, event: "turn", ms: 300, outcome: secret, steps: 2, stopped: 1 }),
+      `${at("10:00:00.300")} info ui-trace ${JSON.stringify({ kind: "input", target: secret, name: secret, ms: 232 })}`,
+      `${at("10:00:00.400")} error ${secret}`,
+    ];
+    const signals = sessionSignals(parseLog(logs.join("\n"), "core.log"), 0);
+    expect(JSON.stringify(signals)).not.toContain(secret);
+    expect(signals).toMatchObject({
+      turns: [{ outcome: "unknown", ms: 300, firstTextMs: 50, steps: 2, stopped: 1 }],
+      slowInputs: { count: 1, maxMs: 232 },
+    });
+  });
   it("keeps the first words and outcome of each overlapping turn through renames and steers", () => {
     const clock = new ManualClock(ms("10:00:00.000"));
     const log: string[] = [];
