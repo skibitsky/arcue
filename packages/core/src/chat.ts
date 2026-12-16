@@ -1872,7 +1872,7 @@ export class ChatService {
   async #title(chat: Chat, key: string | null): Promise<void> {
     const first = chat.state.items.find((item) => item.kind === "user");
     if (first?.kind !== "user") return;
-    const started = this.#clock.now();
+    const started = this.#clock.monotonicMs();
     chat.naming = true;
     const until = Promise.withResolvers<void>();
     const cancelTimer = this.#clock.setTimer(NAMING_MS, until.resolve);
@@ -1909,7 +1909,7 @@ export class ChatService {
         this.#push(current, { type: "title", title });
       }
       this.#announce(store, chat.id);
-      this.#options.log(`Named the chat ${chat.id} in ${this.#clock.now() - started} ms.`);
+      this.#options.log(`Named the chat ${chat.id} in ${this.#clock.monotonicMs() - started} ms.`);
     } catch (error) {
       this.#options.log(`Couldn't name the chat: ${error instanceof Error ? error.message : String(error)}`);
     } finally {

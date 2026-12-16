@@ -290,7 +290,7 @@ export class CodexProvider implements AgentProvider {
     if (!session.windows || session.windowsSetup) return;
     this.#windowsSkipped = false;
     session.windowsSetup = true;
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     this.#update({ windowsSandbox: "running" });
     try {
       if ((await this.#windowsReadiness(session)) === "ready") {
@@ -365,7 +365,7 @@ export class CodexProvider implements AgentProvider {
 
   async openThread(options: ThreadOptions): Promise<AgentThread> {
     const session = await this.#ensure();
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     const { resume } = options;
     if (resume === null) return this.#open(session, options);
     const open = session.threads.get(resume);
@@ -593,7 +593,7 @@ export class CodexProvider implements AgentProvider {
       threads: new Map(),
       resuming: new Map(),
       closed: null,
-      active: clock.now(),
+      active: clock.monotonicMs(),
       cancelIdleCheck: () => undefined,
     };
     session.rpc.onNotification((method, params) => this.#onNotification(session, method, params));
@@ -691,8 +691,9 @@ export class CodexProvider implements AgentProvider {
         this.#signingIn ||
         session.windowsSetup === true ||
         [...session.threads.values()].some((thread) => thread.running);
-      if (busy) session.active = this.#options.clock.now();
-      if (this.#options.clock.now() - session.active >= IDLE_STOP_MS) {
+      const now = this.#options.clock.monotonicMs();
+      if (busy) session.active = now;
+      if (now - session.active >= IDLE_STOP_MS) {
         this.#log("Codex was idle, so Arcue stops it until it is needed.");
         this.#end(session, null);
         return;
@@ -821,7 +822,7 @@ export class CodexProvider implements AgentProvider {
 
   #onNotification(session: Session, method: string, params: unknown): void {
     if (this.#session !== session) return;
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     switch (method) {
       case "account/login/completed": {
         const parsed = loginCompleted.safeParse(params);
@@ -914,7 +915,7 @@ export class CodexProvider implements AgentProvider {
   }
 
   async #onRequest(session: Session, method: string, params: unknown, id: string): Promise<unknown> {
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     const scoped = threadScoped.safeParse(params);
     const thread = scoped.success ? session.threads.get(scoped.data.threadId) : undefined;
     if (thread) return thread.handleRequest(method, params, id);

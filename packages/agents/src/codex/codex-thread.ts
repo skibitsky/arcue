@@ -669,7 +669,7 @@ export class CodexThread implements AgentThread {
     this.#abandoned.delete(turnId);
     this.#starting = null;
     this.#turnId = turnId;
-    this.#turnStartedAt = this.#host.clock.now();
+    this.#turnStartedAt = this.#host.clock.monotonicMs();
     this.#emit(late === null ? { type: "turn-started", turn: turnId } : { type: "turn-started", turn: turnId, late });
     if (this.#stopWanted) {
       this.#stopWanted = false;
@@ -683,7 +683,7 @@ export class CodexThread implements AgentThread {
     durationMs?: number | null,
   ): void {
     const turnId = this.#turnId;
-    const measured = this.#turnStartedAt === null ? null : this.#host.clock.now() - this.#turnStartedAt;
+    const measured = this.#turnStartedAt === null ? null : this.#host.clock.monotonicMs() - this.#turnStartedAt;
     this.#starting = null;
     this.#stopWanted = false;
     this.#turnId = null;

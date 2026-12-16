@@ -2018,6 +2018,47 @@ describe("CodexProvider", () => {
     expect(fakes).toHaveLength(2);
   });
 
+  it.each([-3_600_000, 3_600_000])(
+    "stops after ten idle minutes even if the wall clock moved by %i ms",
+    async (jump) => {
+      const { provider, clock } = setup();
+      await provider.check();
+      clock.advance(2 * 60_000);
+      await provider.openThread(threadOptions());
+      clock.jump(jump);
+      clock.advance(9 * 60_000);
+      expect(provider.status.state).toBe("ready");
+      clock.advance(60_000);
+      expect(provider.status.state).toBe("stopped");
+    },
+  );
+
+  it.each([
+    { durationMs: null, expected: 3000 },
+    { durationMs: 1200, expected: 1200 },
+  ])(
+    "measures elapsed time across a clock reset only if Codex omits the duration ($durationMs)",
+    async ({ durationMs, expected }) => {
+      const { provider, fake, clock } = setup();
+      fake().onTurn = () => undefined;
+      const thread = await provider.openThread(threadOptions());
+      const events = record(thread);
+      await thread.start(input("go"));
+      clock.advance(2000);
+      clock.jump(-3_600_000);
+      clock.advance(1000);
+      fake().notify("turn/completed", {
+        threadId: thread.id,
+        turn: { id: thread.turn, status: "completed", items: [], error: null, durationMs },
+      });
+      await untilEnded(events);
+      expect(events).toContainEqual({
+        type: "item",
+        item: expect.objectContaining({ kind: "turn", durationMs: expected }),
+      });
+    },
+  );
+
   it("keeps Codex running while a turn runs, however long", async () => {
     const { provider, fake, fakes, clock } = setup();
     fake().onTurn = () => undefined;
