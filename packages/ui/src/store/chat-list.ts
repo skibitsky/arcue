@@ -1,4 +1,4 @@
-import type { ChatStatus, ChatSummary, CoreClient } from "@arcue/protocol";
+import type { ChatModel, ChatStatus, ChatSummary, CoreClient } from "@arcue/protocol";
 import { Store } from "./observable";
 
 /** How long the list waits after the last key before it asks the core to search. */
@@ -75,7 +75,10 @@ export function attentionOf(chat: ChatSummary): ChatAttention | null {
   return chat.unread && chat.status === "idle" ? "unread" : null;
 }
 
-type Change = { type: "listed"; chat: ChatSummary } | { type: "removed"; chatId: string };
+type Change =
+  | { type: "listed"; chat: ChatSummary }
+  | { type: "removed"; chatId: string }
+  | { type: "model"; model: ChatModel };
 
 /**
  * One list of chats as the core pages it: every chat, or the chats one search finds. Events apply to the pages read so
@@ -205,6 +208,7 @@ function applyChange(
   keep: (chatId: string) => boolean,
 ): readonly ChatSummary[] {
   const { chats } = pages;
+  if (change.type === "model") return withModel(chats, change.model);
   if (change.type === "removed") {
     if (keep(change.chatId) || !chats.some((chat) => chat.id === change.chatId)) return chats;
     return chats.filter((chat) => chat.id !== change.chatId);
@@ -219,6 +223,18 @@ function applyChange(
   if (!inRange) return chats;
   const index = rest.findIndex((entry) => byRecent(chat, entry) < 0);
   return index === -1 ? [...rest, chat] : [...rest.slice(0, index), chat, ...rest.slice(index)];
+}
+
+/** The chats with a model's new name and path where they name it by its key; the same array when none does. */
+function withModel(chats: readonly ChatSummary[], model: ChatModel): readonly ChatSummary[] {
+  const moved = (entry: ChatModel) =>
+    entry.asset === model.asset && (entry.name !== model.name || entry.path !== model.path);
+  if (!chats.some((chat) => chat.models.some(moved))) return chats;
+  return chats.map((chat) =>
+    chat.models.some(moved)
+      ? { ...chat, models: chat.models.map((entry) => (entry.asset === model.asset ? model : entry)) }
+      : chat,
+  );
 }
 
 /**
@@ -321,6 +337,11 @@ export class ChatList {
     this.#apply({ type: "listed", chat: shown });
   }
 
+  /** Applies `chat.model`: the rows that name the model by its key take its new name and path, where they are. */
+  modelMoved(model: ChatModel): void {
+    this.#apply({ type: "model", model });
+  }
+
   /** Applies `chat.removed`. A chat another window deleted leaves for good. */
   removed(chatId: string): void {
     const ours = this.#keep(chatId) || this.#deleting.has(chatId);
@@ -347,12 +368,17 @@ export class ChatList {
     return result;
   }
 
-  /** How the chats whose latest model is at `path` stand: one waits for the person, or one works. */
-  statusOf(path: string): Exclude<ChatStatus, "idle"> | null {
+  /**
+   * How the chats whose latest model is the tab's stand: one waits for the person, or one works. A model is known by its
+   * key once it has one, else by its path.
+   */
+  statusOf(model: { key: string | null; path: string }): Exclude<ChatStatus, "idle"> | null {
     const { all, deleted } = this.state.get();
     let result: Exclude<ChatStatus, "idle"> | null = null;
     for (const chat of all.chats) {
-      if (deleted[chat.id] || chat.models[0]?.path !== path) continue;
+      const latest = chat.models[0];
+      if (deleted[chat.id] || latest === undefined) continue;
+      if (model.key === null ? latest.path !== model.path : latest.asset !== model.key) continue;
       if (chat.status === "waiting") return "waiting";
       if (chat.status === "working") result = "working";
     }

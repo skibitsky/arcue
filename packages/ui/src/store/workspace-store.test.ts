@@ -4,11 +4,22 @@ import { describe, expect, it, vi } from "vitest";
 import type { FakeChatSeed } from "../../dev/fake-core";
 import { FakeCoreClient } from "../../dev/fake-core";
 import { STONE_RESONATOR_PATH } from "../../dev/sample-data";
-import { flush, ManualTimers, NOW, openStone, POINT, setup, TestViewport, withPoseClips } from "../test-helpers";
+import {
+  flush,
+  holdCommand,
+  ManualTimers,
+  NOW,
+  openStone,
+  POINT,
+  setup,
+  TestViewport,
+  withPoseClips,
+} from "../test-helpers";
 import { NEW_COMMENT_OVERLAY, RoundNotPosted } from "./asset-session";
+import { type OpenModel, pendingModelLine } from "./chat";
 import { UNDO_MS } from "./chat-list";
 import { currentMessage } from "./history";
-import { createWorkspaceStore, VIEW_COMMANDS } from "./workspace-store";
+import { createWorkspaceStore, VIEW_COMMANDS, type WorkspaceStore } from "./workspace-store";
 
 const IDLE: Omit<Extract<ChatChange, { type: "state" }>, "type"> = {
   status: "idle",
@@ -778,13 +789,24 @@ const CODEX: AgentStatus = {
 };
 
 const BEETLE_PATH = "/work/samples/Beetle.fbx";
+const STONE_KEY = "asset_01m4gp93004tff59tdwh9edd1r";
+const BEETLE_KEY = "asset_01m4gp93004tff59tdwh9edd2r";
+const STONE_MODEL = { asset: STONE_KEY, name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH };
+const BEETLE_MODEL = { asset: BEETLE_KEY, name: "Beetle.fbx", path: BEETLE_PATH };
+
+/** The model a tab shows, as a message from it names it. */
+function modelOf(store: WorkspaceStore, assetId: string): OpenModel {
+  const model = store.models.get()[assetId];
+  if (!model) throw new Error(`No tab shows ${assetId}.`);
+  return model;
+}
 
 function chatSeed(n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed {
   return {
     id: `chat_${String(n).padStart(26, "0")}`,
     title: `Chat ${n}`,
     preview: `Message ${n}`,
-    models: [{ asset: "asset_test", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+    models: [STONE_MODEL],
     updatedAt: NOW.getTime() - n * 60_000,
     ...overrides,
   };
@@ -835,7 +857,7 @@ describe("the window's chat", () => {
     store.newChat();
     expect(store.state.get().chat).toEqual({ id: first, list: false });
 
-    expect(await store.currentChat().send(session.assetId, "Make the arms longer")).toBe(true);
+    expect(await store.currentChat().send(modelOf(store, session.assetId), "Make the arms longer")).toBe(true);
     await flush();
     store.newChat();
     const second = store.state.get().chat.id;
@@ -852,7 +874,7 @@ describe("the window's chat", () => {
     await flush();
     const shown = store.currentChat().state.get().chat;
     expect(shown?.version).toBe(1);
-    expect(await store.currentChat().send(session.assetId, "Again")).toBe(true);
+    expect(await store.currentChat().send(modelOf(store, session.assetId), "Again")).toBe(true);
     store.newChat();
     const reads = calls(client, "chat.get").length;
     store.openChat(chatSeed(1).id);
@@ -872,10 +894,7 @@ describe("the window's chat", () => {
       chats: [
         chatSeed(1),
         chatSeed(2, {
-          models: [
-            { asset: "asset_test", name: "Beetle.fbx", path: BEETLE_PATH },
-            { asset: "asset_test", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH },
-          ],
+          models: [BEETLE_MODEL, STONE_MODEL],
         }),
       ],
     });
@@ -898,7 +917,7 @@ describe("the window's chat", () => {
   it("opens a chat quietly when its model's file is gone", async () => {
     const { store, client } = await openStone({
       agents: [CODEX],
-      chats: [chatSeed(1, { models: [{ asset: "asset_test", name: "Gone.fbx", path: "/gone/Gone.fbx" }] })],
+      chats: [chatSeed(1, { models: [{ asset: "asset_gone", name: "Gone.fbx", path: "/gone/Gone.fbx" }] })],
       missing: (path) => path === "/gone/Gone.fbx",
     });
     await flush();
@@ -1044,7 +1063,7 @@ describe("the window's chat", () => {
     expect(calls(restored.client, "chat.get")).toEqual([]);
 
     store.newChat();
-    expect(await store.currentChat().send(session.assetId, "Half a thought")).toBe(true);
+    expect(await store.currentChat().send(modelOf(store, session.assetId), "Half a thought")).toBe(true);
     await flush();
     store.openChat(chatSeed(1).id);
     expect(store.savedChat()).not.toHaveProperty("newChat");
@@ -1168,6 +1187,156 @@ describe("the window's chat", () => {
     expect(store.chats.summary(chatSeed(35).id)).toBeNull();
     store.newChat();
     expect(store.state.get().chat.id).not.toBe(chatSeed(35).id);
+  });
+});
+
+describe("a chat across models", () => {
+  const RENAMED = STONE_RESONATOR_PATH.replace("StoneResonator.fbx", "Resonator.fbx");
+
+  it("follows each tab's model: its key once the core gives it one, its new name, and none once the tab goes", async () => {
+    const { store, client, session } = await openStone({ agents: [CODEX] });
+    expect(store.models.get()).toEqual({
+      [session.assetId]: {
+        assetId: session.assetId,
+        key: null,
+        path: STONE_RESONATOR_PATH,
+        name: "StoneResonator.fbx",
+      },
+    });
+    expect(await store.currentChat().send(modelOf(store, session.assetId), "Wider shoulders")).toBe(true);
+    await flush();
+    const key = modelOf(store, session.assetId).key;
+    expect(key).toMatch(/^asset_/);
+    expect(
+      store
+        .currentChat()
+        .state.get()
+        .chat?.items.map((item) => item.kind),
+    ).toEqual(["model", "user"]);
+    expect(store.currentChat().state.get().chat?.items[1]).toMatchObject({ kind: "user", asset: key });
+    client.simulateRename(session.assetId, RENAMED);
+    await flush();
+    expect(modelOf(store, session.assetId)).toEqual({
+      assetId: session.assetId,
+      key,
+      path: RENAMED,
+      name: "Resonator.fbx",
+    });
+    await store.closeTab(session.assetId);
+    expect(store.models.get()).toEqual({});
+  });
+
+  it("keeps the tab on screen for a chat the window restores, and marks its model as the one the chat moves on to", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [BEETLE_MODEL] })],
+    });
+    store.restoreChat({ chat: chatSeed(1).id, drafts: { [chatSeed(1).id]: "Same here" } });
+    const chat = store.currentChat();
+    await chat.load();
+    await flush();
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(calls(client, "asset.open")).toHaveLength(1);
+    expect(store.draft(chatSeed(1).id)).toBe("Same here");
+    expect(pendingModelLine(chat.state.get(), modelOf(store, session.assetId))).toBe("StoneResonator.fbx");
+  });
+
+  it("names a renamed model anew in the list and in the chats the window keeps, by its key", async () => {
+    const { store, client, session } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await store.currentChat().load();
+    const kept = store.chat(chatSeed(2).id);
+    await kept.load();
+    client.simulateRename(session.assetId, RENAMED);
+    await flush();
+    const moved = { asset: STONE_KEY, name: "Resonator.fbx", path: RENAMED };
+    expect(store.currentChat().state.get().chat?.model).toEqual(moved);
+    expect(kept.state.get().chat?.model).toEqual(moved);
+    expect(store.chats.summary(chatSeed(1).id)?.models).toEqual([moved]);
+    expect(store.chats.summary(chatSeed(2).id)?.models).toEqual([moved]);
+  });
+
+  it("brings a chat's model forward by its key, also after the file was renamed, and else by the row's first model", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1), chatSeed(2, { models: [BEETLE_MODEL, STONE_MODEL] })],
+    });
+    await flush();
+    client.simulateRename(session.assetId, RENAMED);
+    await flush();
+    const listed = store.chats.summary(chatSeed(1).id);
+    if (!listed) throw new Error("The chat is not listed.");
+    store.chats.listed({ ...listed, models: [STONE_MODEL] });
+    store.openNewTab();
+    store.openChat(chatSeed(1).id);
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(calls(client, "asset.open")).toHaveLength(1);
+
+    store.openNewTab();
+    const chat = store.chat(chatSeed(2).id);
+    await chat.load();
+    chat.apply(2, [{ type: "item", item: { kind: "model", id: "m9", asset: STONE_KEY, name: "StoneResonator.fbx" } }]);
+    store.openChat(chatSeed(2).id);
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(calls(client, "asset.open")).toHaveLength(1);
+  });
+
+  it("says which chat's model is on its way while its file opens, and stops once it opened or failed", async () => {
+    const { store, client } = await openStone({
+      agents: [CODEX],
+      chats: [
+        chatSeed(1, { models: [BEETLE_MODEL] }),
+        chatSeed(2, { models: [{ asset: "asset_gone", name: "Gone.fbx", path: "/gone/Gone.fbx" }] }),
+        chatSeed(3, { models: [BEETLE_MODEL] }),
+      ],
+      missing: (path) => path === "/gone/Gone.fbx",
+    });
+    await flush();
+    const opens = holdCommand(client, "asset.open");
+    store.openChat(chatSeed(1).id);
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(1).id, path: BEETLE_PATH });
+    store.openChat(chatSeed(3).id);
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(3).id, path: BEETLE_PATH });
+    expect(opens).toHaveLength(1);
+    opens[0]?.release();
+    await flush();
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+
+    store.openChat(chatSeed(2).id);
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(2).id, path: "/gone/Gone.fbx" });
+    opens[1]?.release();
+    await flush();
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+  });
+
+  it("opens a chat's model in place of a tab without one", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1, { models: [BEETLE_MODEL] })] });
+    await flush();
+    const empty = store.openNewTab();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    expect(calls(client, "asset.open").at(-1)).toEqual({ path: BEETLE_PATH });
+    expect(store.state.get().tabs.map((tab) => tab.kind)).toEqual(["asset", "asset"]);
+    expect(store.state.get().tabs.some((tab) => tab.id === empty)).toBe(false);
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+  });
+
+  it("sends from a tab without a model with no model and no comments, and adds no model line", async () => {
+    const { store, client, session } = await openStone({ agents: [CODEX] });
+    expect(await store.currentChat().send(modelOf(store, session.assetId), "Wider shoulders")).toBe(true);
+    await flush();
+    store.openNewTab();
+    expect(await store.currentChat().send(null, "Which models did we change?", "now", ["c7"])).toBe(true);
+    await flush();
+    expect(calls(client, "chat.send").at(-1)).toMatchObject({ assetId: null, text: "Which models did we change?" });
+    const items = store.currentChat().state.get().chat?.items ?? [];
+    expect(items.map((item) => item.kind)).toEqual(["model", "user", "user"]);
+    expect(items[2]).toMatchObject({ comments: [] });
+    expect(items[2]).not.toHaveProperty("asset");
+    expect(session.state.get().review?.queue).toEqual([]);
   });
 });
 

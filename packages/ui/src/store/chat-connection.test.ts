@@ -1,6 +1,8 @@
 import { ArcueError, type ChatItem, type ChatState, type CoreClient } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { ChatSession, hasEarlier } from "./chat";
+import { ChatSession, hasEarlier, type OpenModel } from "./chat";
+
+const HERO: OpenModel = { assetId: "a1", key: null, path: "/models/Hero.fbx", name: "Hero.fbx" };
 
 function chat(overrides: Partial<ChatState> = {}): ChatState {
   return {
@@ -33,7 +35,7 @@ describe("ChatSession sending", () => {
     } as unknown as CoreClient;
     const session = new ChatSession("chat_01m4gp93004tff59tdwh9edd1r", client);
     await session.load();
-    const sending = session.send("a1", "Make it taller");
+    const sending = session.send(HERO, "Make it taller");
     const outgoing = session.state.get().outgoing;
     if (!outgoing) throw new Error("Nothing shows.");
     session.apply(2, [{ type: "item", item: outgoing.item }]);

@@ -1,11 +1,12 @@
-import type { AgentProblem, ChatItem, Comment } from "@arcue/protocol";
+import type { AgentProblem, ChatItem, Comment, ReviewFile } from "@arcue/protocol";
+import { fileNameOf } from "@arcue/scene";
 import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { plural } from "../format";
 import { Markdown } from "../markdown";
 import type { AssetSession } from "../store/asset-session";
 import type { ChatSession } from "../store/chat";
 import { currentMessage, messageForRound, queuedComments } from "../store/history";
-import { useSelect } from "../store/observable";
+import { type Readable, Store, useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { type ChatFold, foldLabel } from "./chat-turns";
 import type { IconName } from "./Icon";
@@ -27,7 +28,10 @@ export interface ItemContext {
   store: WorkspaceStore;
 }
 
-/** One entry of the conversation. `last` says whether nothing came after it, so a failed reply can be tried again. */
+/**
+ * One entry of the conversation. `session` is the model on screen, or null on a tab without one. `last` says whether
+ * nothing came after it, so a failed reply can be tried again.
+ */
 export const Item = memo(function Item({
   item,
   chat,
@@ -38,7 +42,7 @@ export const Item = memo(function Item({
 }: {
   item: ChatItem;
   chat: ChatSession;
-  session: AssetSession;
+  session: AssetSession | null;
   last: boolean;
   idle: boolean;
   context: ItemContext;
@@ -50,7 +54,14 @@ export const Item = memo(function Item({
           <div className={userClass(item)}>
             {item.text ? <p>{item.text}</p> : null}
             {item.comments.length > 0 ? (
-              <SentComments session={session} ids={item.comments} round={item.round} />
+              <SentComments
+                store={context.store}
+                chat={chat}
+                shown={session}
+                asset={item.asset}
+                ids={item.comments}
+                round={item.round}
+              />
             ) : null}
             {item.delivery === "steer" ? <span className="cm-meta">Sent while working</span> : null}
           </div>
@@ -59,6 +70,8 @@ export const Item = memo(function Item({
       );
     case "agent":
       return <AgentText text={item.text} />;
+    case "model":
+      return <ModelLine name={item.name} />;
     case "step":
       return (
         <div className={`cm-step is-${item.state}`} title={item.detail}>
@@ -103,7 +116,7 @@ export const Fold = memo(function Fold({
 }: {
   fold: ChatFold;
   chat: ChatSession;
-  session: AssetSession;
+  session: AssetSession | null;
   context: ItemContext;
   onToggle(): void;
 }) {
@@ -136,7 +149,7 @@ export function FoldedItems({
 }: {
   items: readonly ChatItem[];
   chat: ChatSession;
-  session: AssetSession;
+  session: AssetSession | null;
   context: ItemContext;
 }) {
   return (
@@ -191,10 +204,10 @@ function FailedLine({
   problem: AgentProblem;
   text: string;
   offer: boolean;
-  session: AssetSession;
+  session: AssetSession | null;
   context: ItemContext;
 }) {
-  const waiting = useSelect(session.state, (view) => (view.review ? queuedComments(view.review).length : 0));
+  const waiting = useQueuedCount(session);
   const said =
     problem.code === "network"
       ? `Lost the connection to ${context.company}.`
@@ -220,15 +233,78 @@ function FailedLine({
   );
 }
 
-/** The comments a message carried, by their place in it, each showing its spot on the model when clicked. */
+/** How many comments wait in the model's queue; none without a model. */
+export function useQueuedCount(session: AssetSession | null): number {
+  const state: Readable<{ review: ReviewFile | null }> = session?.state ?? NO_MODEL;
+  return useSelect(state, (view) => (view.review ? queuedComments(view.review).length : 0));
+}
+
+const NO_MODEL = new Store<{ review: ReviewFile | null }>({ review: null });
+
+/** The line that marks where the chat moved on to a model: its file name between two hairlines. */
+export function ModelLine({ name }: { name: string }) {
+  return (
+    <div className="cm-model">
+      <Icon name="cube" className="cm-ic" />
+      <span className="cm-model-name" title={name}>
+        {name}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The comments a message carried, as chips from the open model it was about: the one with its key, or the model on
+ * screen for a message that names none. A model that no tab shows gives their count, which opens it when the chat
+ * knows where it is.
+ */
 function SentComments({
+  store,
+  chat,
+  shown,
+  asset,
+  ids,
+  round,
+}: {
+  store: WorkspaceStore;
+  chat: ChatSession;
+  shown: AssetSession | null;
+  asset: string | undefined;
+  ids: readonly string[];
+  round: number | undefined;
+}) {
+  const openId = useSelect(store.models, () =>
+    asset === undefined ? null : (store.openModel(asset)?.assetId ?? null),
+  );
+  const session = asset === undefined ? shown : openId === null ? null : store.session(openId);
+  if (session) {
+    return (
+      <OpenComments
+        session={session}
+        ids={ids}
+        round={round}
+        onShow={session === shown ? undefined : () => store.activate(session.assetId)}
+      />
+    );
+  }
+  return asset === undefined ? (
+    <span className="cm-meta">{plural(ids.length, "comment")}</span>
+  ) : (
+    <ClosedComments store={store} chat={chat} asset={asset} count={ids.length} />
+  );
+}
+
+/** The comments a message carried on a model a tab shows; their count once the review holds none of them. */
+function OpenComments({
   session,
   ids,
   round,
+  onShow,
 }: {
   session: AssetSession;
   ids: readonly string[];
   round: number | undefined;
+  onShow: (() => void) | undefined;
 }) {
   const review = useSelect(session.state, (state) => state.review);
   const comments = useMemo(() => {
@@ -238,7 +314,8 @@ function SentComments({
       return comment ? [comment] : [];
     });
   }, [review, ids]);
-  if (comments.length === 0) return null;
+  if (review === null) return null;
+  if (comments.length === 0) return <span className="cm-meta">{plural(ids.length, "comment")}</span>;
   return (
     <ul className="cm-chips" aria-label="Comments">
       {comments.map((comment, index) => (
@@ -248,6 +325,7 @@ function SentComments({
             comment={comment}
             number={index + 1}
             text={round === undefined ? currentMessage(comment) : messageForRound(comment, round)}
+            onShow={onShow}
           />
         </li>
       ))}
@@ -255,19 +333,53 @@ function SentComments({
   );
 }
 
-/** A comment as a chip: its picture, its number and what it says. */
+/** How many comments a message carried on a model no tab shows, which opens it where the chat last saw it. */
+function ClosedComments({
+  store,
+  chat,
+  asset,
+  count,
+}: {
+  store: WorkspaceStore;
+  chat: ChatSession;
+  asset: string;
+  count: number;
+}) {
+  const listed = useSelect(
+    store.chats.state,
+    () => store.chats.summary(chat.chatId)?.models.find((model) => model.asset === asset)?.path ?? null,
+  );
+  const latest = useSelect(chat.state, (view) => (view.chat?.model?.asset === asset ? view.chat.model.path : null));
+  const path = listed ?? latest;
+  const label = plural(count, "comment");
+  if (path === null) return <span className="cm-meta">{label}</span>;
+  return (
+    <button
+      type="button"
+      className="cm-meta cm-comments-open"
+      title={`Open ${fileNameOf(path)}`}
+      onClick={() => void store.openPath(path)}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** A comment as a chip: its picture, its number and what it says. A click shows it on its model, after `onShow`. */
 export function CommentChip({
   session,
   comment,
   number,
   text = currentMessage(comment),
   className = "cm-chip",
+  onShow,
 }: {
   session: AssetSession;
   comment: Comment;
   number: number;
   text?: string;
   className?: string;
+  onShow?: (() => void) | undefined;
 }) {
   const thumbnail = useSelect(session.thumbnails, (state) => state.urls[comment.id] ?? null);
   useEffect(() => {
@@ -278,7 +390,10 @@ export function CommentChip({
       type="button"
       className={className}
       aria-label={`Comment ${number}: ${text}`}
-      onClick={() => session.selectComment(comment.id)}
+      onClick={() => {
+        onShow?.();
+        session.selectComment(comment.id);
+      }}
     >
       {thumbnail ? (
         <img className="cm-chip-thumb" src={thumbnail} alt="" />

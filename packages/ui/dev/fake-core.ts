@@ -100,6 +100,11 @@ interface FakeChat {
   deleted: boolean;
 }
 
+/** The key the fake gives the nth model it keys, in the shape of a real one. */
+function fakeAssetKey(n: number): string {
+  return `asset_01kd${String(n).padStart(22, "0")}`;
+}
+
 /** How many chats `chat.list` reads at a time. */
 export const CHATS_PAGE = 30;
 
@@ -158,6 +163,9 @@ export class FakeCoreClient implements CoreClient {
   readonly #listeners = new Map<string, Set<(payload: never) => void>>();
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
   readonly #chats = new Map<string, FakeChat>();
+  /** Where each model with a key was last seen, as the database's asset rows keep it. */
+  readonly #keyed = new Map<string, ChatModel>();
+  #nextKey = 1;
   readonly #calls: { name: string; input: unknown }[] = [];
   #window: WindowHandler | null = null;
   #nextAsset = 1;
@@ -175,6 +183,7 @@ export class FakeCoreClient implements CoreClient {
     for (const seed of options.chats ?? []) {
       const provider = this.#agents[0]?.provider ?? "codex";
       const status = seed.status ?? "idle";
+      for (const model of seed.models) if (!this.#keyed.has(model.asset)) this.#keyed.set(model.asset, model);
       this.#chats.set(seed.id, {
         state: {
           ...emptyChat(provider),
@@ -183,6 +192,7 @@ export class FakeCoreClient implements CoreClient {
           startedAt: status === "idle" ? null : seed.updatedAt,
           items: seed.items ?? [],
           title: seed.title,
+          model: seed.models[0] ?? null,
         },
         preview: seed.preview,
         models: seed.models,
@@ -394,46 +404,85 @@ export class FakeCoreClient implements CoreClient {
     }
   }
 
+  /**
+   * The model's key, which it gets now when it has none, saved in its review as the core does before a chat message
+   * names it.
+   */
+  #keyOf(asset: FakeAsset): string {
+    const known = asset.summary.key;
+    if (known !== undefined) return known;
+    const key = fakeAssetKey(this.#nextKey++);
+    asset.review = { ...asset.review, asset: { ...asset.review.asset, key } };
+    this.#keyed.set(key, { asset: key, name: asset.summary.name, path: asset.summary.path });
+    this.#emitReview(asset);
+    this.#setSummary(asset, { key });
+    return key;
+  }
+
+  /** Records where a model with a key is now, and tells the windows when its name or path changed. */
+  #moved(asset: FakeAsset): void {
+    const key = asset.summary.key;
+    if (key === undefined) return;
+    const model: ChatModel = { asset: key, name: asset.summary.name, path: asset.summary.path };
+    const known = this.#keyed.get(key);
+    if (known && known.name === model.name && known.path === model.path) return;
+    this.#keyed.set(key, model);
+    for (const chat of this.#chats.values()) {
+      chat.models = chat.models.map((entry) => (entry.asset === key ? model : entry));
+      if (chat.state.model?.asset === key) chat.state = { ...chat.state, model };
+    }
+    this.#emit("chat.model", { model });
+  }
+
   #send(args: CommandArgs<"chat.send">): CommandOutput<"chat.send"> {
     const chat = this.#chat(args.chatId);
     const asset = args.assetId === null ? null : this.#asset(args.assetId);
     const itemId = args.itemId ?? `arcue:user:${chat.state.items.length + 1}`;
     if (chat.state.items.some((item) => item.id === itemId)) return { delivered: "turn" };
-    const before = summaryOf(args.chatId, chat);
     const idle = chat.state.status === "idle";
+    if (args.text.trim() === "" && (asset === null || asset.review.queue.length === 0)) {
+      throw new ArcueError("invalid-input", "Write a message or add comments to send.");
+    }
+    const key = asset === null ? null : this.#keyOf(asset);
+    const before = summaryOf(args.chatId, chat);
     if (!idle && args.when === "queue") {
       chat.state = { ...chat.state, queue: [...chat.state.queue, { id: itemId, text: args.text }] };
       this.#changeChat(args.chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
       return { delivered: "queue" };
     }
+    const sent = asset === null || asset.review.queue.length === 0 ? null : this.#saveRound(asset);
     const item: ChatItem = {
       kind: "user",
       id: itemId,
       text: args.text,
-      comments: [],
+      comments: sent?.comments ?? [],
+      ...(sent ? { round: sent.round } : {}),
       delivery: idle ? "turn" : "steer",
+      ...(key === null ? {} : { asset: key }),
     };
+    const model: ChatModel | null =
+      asset === null || key === null ? null : { asset: key, name: asset.summary.name, path: asset.summary.path };
+    const line: ChatItem | null =
+      model === null || chat.state.model?.asset === model.asset
+        ? null
+        : { kind: "model", id: `model:${itemId}`, asset: model.asset, name: model.name };
     const now = this.#now().getTime();
     chat.state = {
       ...chat.state,
-      items: [...chat.state.items, item],
+      items: [...chat.state.items, ...(line ? [line] : []), item],
       status: "working",
       startedAt: idle ? now : chat.state.startedAt,
+      model: model ?? chat.state.model,
     };
-    if (chat.preview === "") chat.preview = args.text.slice(0, 200);
-    if (asset !== null) {
-      const model = {
-        asset: asset.summary.key ?? asset.summary.assetId,
-        name: asset.summary.name,
-        path: asset.summary.path,
-      };
-      chat.models = [model, ...chat.models.filter((entry) => entry.path !== model.path)];
-    }
+    const count = item.comments.length;
+    if (chat.preview === "") chat.preview = args.text.slice(0, 200) || `${count} comment${count === 1 ? "" : "s"}`;
+    if (model) chat.models = [model, ...chat.models.filter((entry) => entry.asset !== model.asset)];
     chat.updatedAt = Math.max(chat.updatedAt + 1, now);
     this.#changeChat(
       args.chatId,
       chat,
       [
+        ...(line ? [{ type: "item" as const, item: line }] : []),
         { type: "item", item },
         { type: "state", ...stateOf(chat.state) },
       ],
@@ -442,6 +491,45 @@ export class FakeCoreClient implements CoreClient {
     const delay = this.#options.replyDelayMs;
     if (delay !== undefined && idle) setTimeout(() => this.#reply(args.chatId), delay);
     return { delivered: idle ? "turn" : "steer" };
+  }
+
+  /** Saves the asset's queue as its next round, its comments sent, as copying its prompt or a chat message does. */
+  #saveRound(asset: FakeAsset): { round: number; prompt: string; comments: string[] } {
+    const round = Math.max(0, ...asset.review.rounds.map((candidate) => candidate.number)) + 1;
+    const queued = asset.review.queue.map((id) => this.#comment(asset, id));
+    const prompt = this.#buildPrompt(asset, round, queued);
+    const sent = new Set(asset.review.queue);
+    asset.review = {
+      ...asset.review,
+      comments: asset.review.comments.map((comment) =>
+        sent.has(comment.id)
+          ? {
+              ...comment,
+              status: "sent",
+              reopenedFrom: null,
+              rounds: [...comment.rounds, round],
+              context: {
+                ...comment.context,
+                screenshot: comment.context.screenshot ? `rounds/round-${round}/${comment.id}.png` : null,
+              },
+            }
+          : comment,
+      ),
+      queue: [],
+      rounds: [
+        ...asset.review.rounds,
+        {
+          number: round,
+          createdAt: this.#now().toISOString(),
+          version: asset.summary.version ?? "unknown",
+          comments: [...sent],
+        },
+      ],
+    };
+    asset.undo = [];
+    asset.redo = [];
+    this.#emitReview(asset);
+    return { round, prompt, comments: [...sent] };
   }
 
   /** The agent answers the chat's last message and ends its turn. */
@@ -527,6 +615,7 @@ export class FakeCoreClient implements CoreClient {
     asset.missing = false;
     asset.candidates = [];
     this.#setSummary(asset, { path, name: fileNameOf(path), status: "ready", error: null });
+    this.#moved(asset);
   }
 
   /** As the core does, a time or target must be picked on the version on screen. */
@@ -634,18 +723,28 @@ export class FakeCoreClient implements CoreClient {
     const assetId = `a${this.#nextAsset++}`;
     const seed = this.#options.catalog(args.path);
     const name = args.path.split("/").pop() ?? args.path;
+    const key = [...this.#keyed.values()].find((model) => model.path === args.path)?.asset;
+    const review: ReviewFile = seed?.review ?? {
+      schemaVersion: 1,
+      asset: { path: args.path },
+      versions: [],
+      comments: [],
+      queue: [],
+      rounds: [],
+      revision: 0,
+    };
     const asset: FakeAsset = {
-      summary: { assetId, path: args.path, name, status: "loading", version: null, error: null },
-      seed,
-      review: seed?.review ?? {
-        schemaVersion: 1,
-        asset: { path: args.path },
-        versions: [],
-        comments: [],
-        queue: [],
-        rounds: [],
-        revision: 0,
+      summary: {
+        assetId,
+        ...(key === undefined ? {} : { key }),
+        path: args.path,
+        name,
+        status: "loading",
+        version: null,
+        error: null,
       },
+      seed,
+      review: key === undefined ? review : { ...review, asset: { ...review.asset, key } },
       screenshots: new Map(),
       viewState: null,
       undo: [],
@@ -912,41 +1011,8 @@ export class FakeCoreClient implements CoreClient {
     "round.copy": ({ assetId }) => {
       const asset = this.#asset(assetId);
       if (asset.review.queue.length === 0) throw new ArcueError("conflict", "The queue is empty.");
-      const round = Math.max(0, ...asset.review.rounds.map((candidate) => candidate.number)) + 1;
-      const queued = asset.review.queue.map((id) => this.#comment(asset, id));
-      const prompt = this.#buildPrompt(asset, round, queued);
-      const sent = new Set(asset.review.queue);
-      asset.review = {
-        ...asset.review,
-        comments: asset.review.comments.map((comment) =>
-          sent.has(comment.id)
-            ? {
-                ...comment,
-                status: "sent",
-                reopenedFrom: null,
-                rounds: [...comment.rounds, round],
-                context: {
-                  ...comment.context,
-                  screenshot: comment.context.screenshot ? `rounds/round-${round}/${comment.id}.png` : null,
-                },
-              }
-            : comment,
-        ),
-        queue: [],
-        rounds: [
-          ...asset.review.rounds,
-          {
-            number: round,
-            createdAt: this.#now().toISOString(),
-            version: asset.summary.version ?? "unknown",
-            comments: [...sent],
-          },
-        ],
-      };
+      const { round, prompt } = this.#saveRound(asset);
       this.#lastPrompt = prompt;
-      asset.undo = [];
-      asset.redo = [];
-      this.#emitReview(asset);
       this.#emit("round.copied", { assetId, round });
       return { round, prompt, copiedToClipboard: this.#options.coreClipboard ?? false };
     },

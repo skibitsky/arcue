@@ -4,10 +4,12 @@ import type {
   ChatAnswer,
   ChatChange,
   ChatItem,
+  ChatModel,
   ChatState,
   CoreClient,
 } from "@arcue/protocol";
 import { isAgentPage } from "../agents";
+import type { SessionState } from "./asset-session";
 import { Store } from "./observable";
 
 function newId(): string {
@@ -67,6 +69,13 @@ interface ChatBatch {
 function applyBatch(chat: ChatState, batch: ChatBatch): ChatState {
   if (batch.version <= chat.version) return chat;
   return { ...applyChatChanges(chat, batch.changes), version: batch.version };
+}
+
+/** The chat with a model's new name and path when it is on that model; the same chat otherwise. */
+function withModel(chat: ChatState, model: ChatModel): ChatState {
+  const on = chat.model;
+  if (on?.asset !== model.asset || (on.name === model.name && on.path === model.path)) return chat;
+  return { ...chat, model };
 }
 
 /** Whether the chat shows the message as one that failed to send. */
@@ -239,11 +248,83 @@ export class AgentsStore {
 /** How long the window waits before it asks again for a page of the conversation it failed to read. */
 const EARLIER_RETRY_MS = 2_000;
 
+/** A model a tab shows, which a message sent from the tab is about. */
+export interface OpenModel {
+  assetId: string;
+  /** The model's permanent key, once it has one: a model no chat used yet has none. */
+  key: string | null;
+  path: string;
+  name: string;
+}
+
+/** The model a tab shows, from its summary and its review, which names its key before the summary does. */
+export function openModelOf(state: Pick<SessionState, "summary" | "review">): OpenModel {
+  const { summary, review } = state;
+  return {
+    assetId: summary.assetId,
+    key: summary.key ?? review?.asset.key ?? null,
+    path: summary.path,
+    name: summary.name,
+  };
+}
+
+/** A model a chat is on, by its key, and its path when the window knows it. */
+export interface ChatOn {
+  key: string;
+  name: string;
+  path: string | null;
+}
+
+/**
+ * The model the chat is on: its latest model line, named as the chat's state names it when that is the same model, or
+ * the chat's state's model when no line is in the part the window has. Null before the chat was on any model.
+ */
+export function chatModelOf(chat: Pick<ChatState, "items" | "model">): ChatOn | null {
+  const { model } = chat;
+  const line = chat.items.findLast((item) => item.kind === "model");
+  if (line === undefined || line.asset === model?.asset) {
+    return model ? { key: model.asset, name: model.name, path: model.path } : null;
+  }
+  return { key: line.asset, name: line.name, path: null };
+}
+
+/** Whether a tab shows the model: by key when both have one, else by path. */
+function showsModel(open: OpenModel, model: { key: string | null; path: string | null }): boolean {
+  if (open.key !== null && model.key !== null) return open.key === model.key;
+  return model.path !== null && model.path === open.path;
+}
+
+/** Whether a message from the tab would move the chat on to another model, which a model line marks. */
+export function movesOn(chat: Pick<ChatState, "items" | "model">, shown: OpenModel | null): boolean {
+  if (shown === null) return false;
+  const on = chatModelOf(chat);
+  return on === null || !showsModel(shown, on);
+}
+
+/**
+ * The model line the conversation ends with before the person sends from a tab that shows another model than the
+ * chat's: the tab's model's name, or null. A message on its way counts as sent, so the line shows after it when the tab
+ * shows another model than it went with.
+ */
+export function pendingModelLine(view: Pick<ChatView, "chat" | "outgoing">, shown: OpenModel | null): string | null {
+  const { chat, outgoing } = view;
+  if (chat === null || chat.frozen !== null || shown === null) return null;
+  const sentFrom = outgoing?.model ?? null;
+  if (sentFrom !== null) {
+    return sentFrom.assetId === shown.assetId || showsModel(shown, sentFrom) ? null : shown.name;
+  }
+  return movesOn(chat, shown) ? shown.name : null;
+}
+
 /** A message the person sent that the chat shows before the core does. */
 export interface OutgoingMessage {
   item: Extract<ChatItem, { kind: "user" }>;
   /** When the person sent it, which the working line counts from until the core says. */
   at: number;
+  /** The model on screen as it was sent; null when none was. */
+  model: OpenModel | null;
+  /** The name in the model line before the message until the core shows its own; null when it stays on the model. */
+  line: string | null;
 }
 
 /** The part of the conversation before the chat's own items that the window read as the person scrolled up. */
@@ -326,6 +407,8 @@ export class ChatSession {
   /** Whether the chat may have missed changes, as while the window was away from the core, so it reads itself again. */
   #stale = false;
   #pending: ChatBatch[] = [];
+  /** The new names and paths of models renamed while the chat was read, by key, for the state the read returns. */
+  #moved = new Map<string, ChatModel>();
   #reading = 0;
   readonly #running = new Map<string, Promise<void>>();
   readonly #answering = new Map<string, Promise<boolean>>();
@@ -398,6 +481,14 @@ export class ChatSession {
     if (next !== chat) this.#show(next);
   }
 
+  /** Takes a model's new name and path, as after a rename, when the chat is on it. */
+  moveModel(model: ChatModel): void {
+    if (this.#reading > 0) this.#moved.set(model.asset, model);
+    const chat = this.state.get().chat;
+    const moved = chat === null ? null : withModel(chat, model);
+    if (moved !== null && moved !== chat) this.state.patch({ chat: moved });
+  }
+
   /**
    * Shows the chat as the core has it, and stops showing the outgoing message on its own once the core shows it. The
    * earlier items it read go once they no longer continue the chat, as after it was cleared.
@@ -446,15 +537,19 @@ export class ChatSession {
   async #read(): Promise<void> {
     this.#reading++;
     this.#pending = [];
+    this.#moved.clear();
     try {
       const chat = await this.#client.query("chat.get", { chatId: this.chatId });
       if (--this.#reading > 0) return;
       const pending = this.#pending;
+      const moved = [...this.#moved.values()];
       this.#pending = [];
-      this.#show(pending.reduce(applyBatch, chat));
+      this.#moved.clear();
+      this.#show(moved.reduce(withModel, pending.reduce(applyBatch, chat)));
     } catch (error) {
       if (--this.#reading > 0) return;
       this.#pending = [];
+      this.#moved.clear();
       if (this.state.get().chat === null) this.#loading = null;
       else this.#stale = true;
       this.state.patch({ error: error instanceof Error ? error.message : String(error) });
@@ -462,21 +557,22 @@ export class ChatSession {
   }
 
   /**
-   * Sends the text with the queued comments of the asset on screen, given by id. A message to a chat the core has no
-   * item of yet starts the chat. A message that starts or steers a turn shows in the conversation at once, before the
-   * core answers; one that waits for the turn to end shows in the queue once the core took it. Resolves true once the
-   * core took it, also when the answer was lost but the conversation shows it, and false when it refused it, which the
-   * error says.
+   * Sends the text with the queued comments of the model on screen, given by id, or with none when no model is on
+   * screen. A message to a chat the core has no item of yet starts the chat. A message that starts or steers a turn
+   * shows in the conversation at once, before the core answers, after a model line when it moves the chat on to the
+   * model; one that waits for the turn to end shows in the queue once the core took it. Resolves true once the core took
+   * it, also when the answer was lost but the conversation shows it, and false when it refused it, which the error says.
    */
   async send(
-    assetId: string,
+    model: OpenModel | null,
     text: string,
     when: "now" | "queue" = "now",
     comments: readonly string[] = [],
   ): Promise<boolean> {
     if (this.busy()) return false;
     const itemId = `arcue:user:${newId()}`;
-    const status = this.state.get().chat?.status ?? "idle";
+    const chat = this.state.get().chat;
+    const status = chat?.status ?? "idle";
     const shows = when === "now" || status === "idle";
     const outgoing: OutgoingMessage | null = shows
       ? {
@@ -484,17 +580,20 @@ export class ChatSession {
             kind: "user",
             id: itemId,
             text,
-            comments: [...comments],
+            comments: model === null ? [] : [...comments],
             delivery: status === "idle" ? "turn" : "steer",
+            ...(model?.key ? { asset: model.key } : {}),
           },
           at: Date.now(),
+          model,
+          line: model !== null && chat !== null && movesOn(chat, model) ? model.name : null,
         }
       : null;
     this.state.patch({ sending: true, error: null, outgoing });
     try {
       const { delivered } = await this.#client.execute("chat.send", {
         chatId: this.chatId,
-        assetId,
+        assetId: model?.assetId ?? null,
         text,
         when,
         itemId,

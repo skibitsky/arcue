@@ -7,6 +7,8 @@ function id(n: number): string {
 }
 
 /** A chat that changed `n` steps before the newest. */
+const HERO_KEY = "asset_01m4gp93004tff59tdwh9edd1r";
+
 function chat(n: number, overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     id: id(n),
@@ -15,7 +17,7 @@ function chat(n: number, overrides: Partial<ChatSummary> = {}): ChatSummary {
     provider: "codex",
     status: "idle",
     unread: false,
-    models: [{ asset: "asset_test", name: "Hero.fbx", path: "/models/Hero.fbx" }],
+    models: [{ asset: HERO_KEY, name: "Hero.fbx", path: "/models/Hero.fbx" }],
     updatedAt: 10_000 - n,
     ...overrides,
   };
@@ -197,7 +199,7 @@ describe("ChatList search", () => {
     await core.page([chat(1, { title: "Beetle" })], "s1");
     void core.list.loadMore();
     expect(core.queries[0]?.input).toEqual({ before: "s1", search: "beetle" });
-    await core.page([chat(30, { models: [{ asset: "asset_test", name: "beetle.fbx", path: "/beetle.fbx" }] })]);
+    await core.page([chat(30, { models: [{ asset: "asset_beetle", name: "beetle.fbx", path: "/beetle.fbx" }] })]);
     expect(core.ids()).toEqual([id(1), id(30)]);
     core.list.setSearch("  ");
     expect(core.ids()).toEqual([id(1), id(2)]);
@@ -223,7 +225,7 @@ describe("ChatList search", () => {
     const listed = chat(1, {
       title: null,
       preview: "Wider shoulders",
-      models: [{ asset: "asset_test", name: "Stone.FBX", path: "/s" }],
+      models: [{ asset: "asset_stone", name: "Stone.FBX", path: "/s" }],
     });
     expect(chatMatches(listed, "SHOULDER")).toBe(true);
     expect(chatMatches(listed, "stone.fbx")).toBe(true);
@@ -315,8 +317,10 @@ describe("ChatList deleting", () => {
     expect(core.list.attention(id(3))).toBe("unread");
     core.list.delete(id(2));
     expect(core.list.attention(id(3))).toBeNull();
-    expect(core.list.statusOf("/models/Hero.fbx")).toBe("waiting");
-    expect(core.list.statusOf("/models/Other.fbx")).toBeNull();
+    expect(core.list.statusOf({ key: HERO_KEY, path: "/models/Moved.fbx" })).toBe("waiting");
+    expect(core.list.statusOf({ key: null, path: "/models/Hero.fbx" })).toBe("waiting");
+    expect(core.list.statusOf({ key: "asset_other", path: "/models/Hero.fbx" })).toBeNull();
+    expect(core.list.statusOf({ key: null, path: "/models/Other.fbx" })).toBeNull();
   });
 });
 
@@ -367,5 +371,54 @@ describe("ChatList seen", () => {
     await core.settle();
     core.list.seen(id(1));
     expect(core.commands).toHaveLength(1);
+  });
+});
+
+describe("ChatList models", () => {
+  const ROCK = { asset: "asset_rock", name: "Rock.fbx", path: "/models/Rock.fbx" };
+  const moved = { asset: HERO_KEY, name: "Champion.fbx", path: "/models/Champion.fbx" };
+  const names = (core: ListCore) =>
+    (core.list.state.get().found ?? core.list.state.get().all).chats.map((entry) =>
+      entry.models.map((model) => model.name).join(", "),
+    );
+
+  it("names a renamed model anew in every row that names its key, and leaves other rows as they are", async () => {
+    const core = new ListCore();
+    void core.list.load();
+    await core.page([chat(1), chat(2, { models: [ROCK] }), chat(3, { models: [ROCK, { ...ROCK, asset: HERO_KEY }] })]);
+    const rock = core.list.state.get().all.chats[1];
+    core.list.modelMoved(moved);
+    expect(names(core)).toEqual(["Champion.fbx", "Rock.fbx", "Rock.fbx, Champion.fbx"]);
+    expect(core.list.state.get().all.chats[1]).toBe(rock);
+    expect(core.list.summary(id(3))?.models[1]).toEqual(moved);
+    const before = core.list.state.get();
+    core.list.modelMoved(moved);
+    core.list.modelMoved({ asset: "asset_unknown", name: "Other.fbx", path: "/Other.fbx" });
+    expect(core.list.state.get()).toBe(before);
+  });
+
+  it("keeps a rename that lands while a page is read, in the list and in a search", async () => {
+    const core = new ListCore();
+    void core.list.load();
+    await core.page([chat(1)], "c1");
+    void core.list.loadMore();
+    core.list.modelMoved(moved);
+    await core.page([chat(2)]);
+    expect(names(core)).toEqual(["Champion.fbx", "Champion.fbx"]);
+
+    core.list.setSearch("chat");
+    core.advance(SEARCH_DELAY_MS);
+    core.list.modelMoved({ ...moved, name: "Hero.fbx" });
+    await core.page([chat(1), chat(2)]);
+    expect(names(core)).toEqual(["Hero.fbx", "Hero.fbx"]);
+  });
+
+  it("marks a tab whose model a chat works on by the model's key, or by its path before it has one", async () => {
+    const core = new ListCore();
+    void core.list.load();
+    await core.page([chat(1, { status: "working" }), chat(2, { status: "waiting", models: [ROCK] })]);
+    expect(core.list.statusOf({ key: HERO_KEY, path: "/elsewhere/Hero.fbx" })).toBe("working");
+    expect(core.list.statusOf({ key: null, path: ROCK.path })).toBe("waiting");
+    expect(core.list.statusOf({ key: "asset_new", path: ROCK.path })).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import type { DragEvent, KeyboardEvent, ReactNode } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { modShortcut } from "../format";
 import type { AssetSession } from "../store/asset-session";
+import { openModelOf } from "../store/chat";
 import { useSelect } from "../store/observable";
 import type { OpeningTab } from "../store/opening-tab";
 import type { TabEntry, WorkspaceStore } from "../store/workspace-store";
@@ -406,7 +407,8 @@ function TabRename({
 /** The tab's mark while a chat works on its model, or waits for the person, among the chats whose latest model it is. */
 function ChatMark({ store, session }: { store: WorkspaceStore; session: AssetSession }) {
   const path = useSelect(session.state, (state) => state.summary.path);
-  const status = useSelect(store.chats.state, () => (path === "" ? null : store.chats.statusOf(path)));
+  const key = useSelect(session.state, (state) => openModelOf(state).key);
+  const status = useSelect(store.chats.state, () => (path === "" ? null : store.chats.statusOf({ key, path })));
   if (status === "working") return <span className="tab-mark is-working" role="img" aria-label="Agent working" />;
   if (status === "waiting") {
     return <span className="tab-mark is-waiting" role="img" aria-label="Agent waiting for you" />;
