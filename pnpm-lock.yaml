@@ -154,6 +154,9 @@ importers:
       '@electron/packager':
         specifier: ^20.3.0
         version: 20.3.0(supports-color@10.2.2)
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.5

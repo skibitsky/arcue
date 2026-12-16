@@ -341,6 +341,8 @@ export function agentChoice(
   return { model, effort };
 }
 
+export const ARCUE_CHAT_HIDDEN_TOOLS: readonly string[] = ["send_round"];
+
 /** How the agent chat names each step that called one of Arcue's own tools, for people who never see tool names. */
 export const ARCUE_TOOL_TITLES: Readonly<Record<string, string>> = {
   list_models: "Checked which models are open",

@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { desktopEnv } from "../e2e/environment.ts";
 import { unsetFuses } from "../packaging/fuses.ts";
+import { withDesktopTools } from "./desktop-tools.ts";
 
 const [command = "arcue", expectedApp] = process.argv.slice(2);
 const run = promisify(execFile);
@@ -146,8 +148,7 @@ const striker = join(models, "stone striker & co.fbx");
 const beetle = join(models, "modular beetle.fbx");
 await copyFile(join(repo, "samples", "stone-striker.fbx"), striker);
 await copyFile(join(repo, "samples", "beetle.fbx"), beetle);
-const env: NodeJS.ProcessEnv = { ...process.env, ARCUE_USER_DATA: userData, ARCUE_UPDATE_URL: "off" };
-for (const name of ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "ARCUE_VIEW"]) delete env[name];
+const env = desktopEnv(userData);
 
 try {
   const help = await arcue(["help"], env);
@@ -195,6 +196,14 @@ try {
   const status = await statusOnceReady(env, [striker, beetle]);
   check(status.code === 0 && status.stdout.startsWith("The Arcue app is running (process "), "arcue status", status);
   check(allReady(status, [striker, beetle]), "arcue status lists both models as ready", status);
+  await withDesktopTools(command, ["mcp", "--core", "desktop"], env, async (client) => {
+    const result = await client.callTool({ name: "list_models", arguments: {} });
+    const names = JSON.stringify(result.content);
+    check(
+      !result.isError && names.includes(basename(striker)) && names.includes(basename(beetle)),
+      "MCP lists both models",
+    );
+  });
   // The data folder had no launch.json, so arcue could start only the app whose Electron it runs on.
   const launch = JSON.parse(await readFile(join(userData, "launch.json"), "utf8")) as { command: string };
   const app = launch.command;

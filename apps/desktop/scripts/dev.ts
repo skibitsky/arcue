@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createServer } from "vite";
 import { appRoot, buildProcesses, DEV_SERVER_PORT, rendererConfig } from "./bundles.ts";
+import { checkWorkspaceTools } from "./desktop-tools.ts";
 
+await checkWorkspaceTools();
 await buildProcesses();
 const server = await createServer(rendererConfig());
 await server.listen();

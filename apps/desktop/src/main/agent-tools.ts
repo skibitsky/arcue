@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ARCUE_TOOL_TITLES } from "@arcue/protocol";
+import { ARCUE_CHAT_HIDDEN_TOOLS, ARCUE_TOOL_TITLES } from "@arcue/protocol";
 import type { AgentTools } from "../shared/core-messages";
 import { appCommand } from "./command-line";
 
@@ -21,7 +21,7 @@ export interface AgentToolsPlace {
  */
 export function agentTools(place: AgentToolsPlace): AgentTools {
   const args = ["mcp", "--core", "desktop"];
-  const common = { name: "arcue", hidden: ["send_round"], titles: ARCUE_TOOL_TITLES };
+  const common = { name: "arcue", hidden: [...ARCUE_CHAT_HIDDEN_TOOLS], titles: ARCUE_TOOL_TITLES };
   if (place.packaged) {
     return {
       ...common,
@@ -44,7 +44,7 @@ export async function availableAgentTools(place: AgentToolsPlace): Promise<Agent
   const program = place.packaged ? tools.command : tools.args[0];
   if (!program) return null;
   return (await stat(program).then(
-    (found) => found.isFile(),
+    (found) => found.isFile() && found.size > 0,
     () => false,
   ))
     ? tools

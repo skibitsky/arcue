@@ -42,6 +42,8 @@ describe("agentTools", () => {
     const script = join(workspace, "apps", "cli", "dist", "arcue.js");
     await mkdir(join(workspace, "apps", "cli", "dist"), { recursive: true });
     await writeFile(script, "");
+    expect(await availableAgentTools(place)).toBeNull();
+    await writeFile(script, "process.stdin.resume()");
     expect(await availableAgentTools(place)).toEqual({
       name: "arcue",
       command: "/electron",
