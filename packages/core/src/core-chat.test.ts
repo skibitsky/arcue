@@ -2,6 +2,7 @@ import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
+import { handoffText } from "./chat";
 import { blockItems, newChatId, pump, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
 import { HELD_VERSIONS } from "./open-asset";
 import {
@@ -17,6 +18,37 @@ import {
 } from "./test-support";
 
 const setup = setupChat;
+
+describe("the conversation an agent starts from when it lost its own", () => {
+  it("keeps the person's earlier message when the latest reply is long", () => {
+    const text = handoffText(
+      [
+        { kind: "user", id: "u1", text: "Make the horns shorter", comments: [], delivery: "turn" },
+        { kind: "agent", id: "a1", text: `Start ${"x".repeat(12_500)} end` },
+      ],
+      "ChatGPT",
+    );
+    expect(text).toContain("The person: Make the horns shorter");
+    expect(text).toContain("ChatGPT: Start x");
+    expect(text).toContain("x end");
+    expect(text?.length).toBeLessThan(4_000);
+  });
+
+  it("keeps the latest part of a long conversation, and says that more came before", () => {
+    const items: ChatItem[] = Array.from({ length: 40 }, (_, index) => ({
+      kind: "user",
+      id: `u${index}`,
+      text: `Message ${index} ${"y".repeat(1_000)}`,
+      comments: [],
+      delivery: "turn",
+    }));
+    const text = handoffText(items, "ChatGPT") ?? "";
+    expect(text.startsWith("…")).toBe(true);
+    expect(text).toContain("Message 39");
+    expect(text).not.toContain("Message 0 ");
+    expect(text.length).toBeLessThanOrEqual(12_000 + 200);
+  });
+});
 
 describe("agents", () => {
   it("reports no agents where none run, as in a browser, and has no chats there", async () => {

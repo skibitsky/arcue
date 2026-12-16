@@ -115,8 +115,12 @@ const SAVE_TRIES = 5;
 const NAMING_MS = 60_000;
 /** How much of a cut-off reply the next message reminds the agent of. */
 const CUT_OFF_CHARS = 2_000;
-/** How much of the conversation a new conversation with an agent starts from, when the agent no longer has it. */
+/**
+ * How much of the conversation a new conversation with an agent starts from, when the agent no longer has it, and how
+ * much of one message or reply, so that a long reply leaves room for what came before it.
+ */
 const HANDOFF_CHARS = 12_000;
+const HANDOFF_LINE_CHARS = 3_000;
 /** How much of the model's path the instructions give. */
 const PATH_CHARS = 1_000;
 /** How often a core looks for other cores' changes to chats, and how often it says it still drives the chats it drives. */
@@ -2178,14 +2182,14 @@ function chatTitle(answer: string): string | null {
 
 /**
  * The conversation so far as plain text, for an agent that starts without it: the person's messages and the replies,
- * without steps or notes, its latest part when it is long.
+ * without steps or notes, its latest part when it is long, and the start and end of a long message or reply.
  */
 export function handoffText(items: readonly ChatItem[], name: string): string | null {
   const lines: string[] = [];
   let size = 0;
   for (const item of [...items].reverse()) {
-    const line =
-      item.kind === "user" ? `The person: ${item.text}` : item.kind === "agent" ? `${name}: ${item.text}` : null;
+    const said = item.kind === "user" || item.kind === "agent" ? shortened(item.text, HANDOFF_LINE_CHARS) : null;
+    const line = said === null ? null : item.kind === "user" ? `The person: ${said}` : `${name}: ${said}`;
     if (line === null) continue;
     if (size + line.length > HANDOFF_CHARS) {
       lines.push("…");
@@ -2195,6 +2199,15 @@ export function handoffText(items: readonly ChatItem[], name: string): string | 
     size += line.length;
   }
   return lines.length === 0 ? null : lines.reverse().join("\n\n");
+}
+
+/** The text, or its start and end around an ellipsis when it is longer than `max`. */
+function shortened(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  const half = Math.floor((max - 3) / 2);
+  return `${chars.slice(0, half).join("")} … ${chars.slice(-half).join("")}`;
 }
 
 /** The instructions again, for a conversation the agent started before they changed. */
