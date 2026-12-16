@@ -371,10 +371,36 @@ describe("ChatSession sending", () => {
     if (!sent || !outgoing) throw new Error("Nothing was sent.");
     expect(sent.input.itemId).toBe(outgoing.item.id);
     session.apply(2, [{ type: "item", item: { ...outgoing.item, comments: ["c1"] } }]);
+    expect(session.state.get().outgoing).toBe(outgoing);
+    session.apply(3, [
+      { type: "state", status: "working", startedAt: 1, queue: [], paused: false, loading: false, retrying: null },
+    ]);
     expect(session.state.get().outgoing).toBeNull();
     sent.settle("turn");
     expect(await sending).toBe(true);
     expect(session.state.get().sending).toBe(false);
+  });
+
+  it("stops showing a message on its own once the core shows it failed, or answered for it", async () => {
+    const { client, sends } = sendingCore();
+    const session = new ChatSession(CHAT, client);
+    await session.load();
+    const failing = session.send(HERO, "Make it taller");
+    const outgoing = session.state.get().outgoing;
+    if (!outgoing) throw new Error("Nothing was sent.");
+    session.apply(2, [{ type: "item", item: { ...outgoing.item, failed: "Usage limit reached." } }]);
+    expect(session.state.get().outgoing).toBeNull();
+    sends[0]?.settle("turn");
+    expect(await failing).toBe(true);
+
+    const answered = session.send(HERO, "Make it wider");
+    const next = session.state.get().outgoing;
+    if (!next) throw new Error("Nothing was sent.");
+    session.apply(3, [{ type: "item", item: next.item }]);
+    expect(session.state.get().outgoing).toBe(next);
+    sends[1]?.settle("turn");
+    expect(await answered).toBe(true);
+    expect(session.state.get().outgoing).toBeNull();
   });
 
   it("takes the message back with why when the core refuses it, and shows none for one that waits in the queue", async () => {

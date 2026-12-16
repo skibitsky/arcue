@@ -546,12 +546,16 @@ export class ChatSession {
   }
 
   /**
-   * Shows the chat as the core has it, and stops showing the outgoing message on its own once the core shows it. The
-   * earlier items it read go once they no longer continue the chat, as after it was cleared.
+   * Shows the chat as the core has it, and stops showing the outgoing message on its own once the core shows it: for a
+   * message that starts a turn, once the chat works on it or it failed, since the core shows it a moment before the
+   * turn starts. The earlier items it read go once they no longer continue the chat, as after it was cleared.
    */
   #show(chat: ChatState): void {
     const { outgoing, retrying, earlier } = this.state.get();
-    const arrived = outgoing !== null && chat.items.some((item) => item.id === outgoing.item.id);
+    const shown = outgoing === null ? undefined : chat.items.find((item) => item.id === outgoing.item.id);
+    const arrived =
+      shown?.kind === "user" &&
+      (outgoing?.item.delivery !== "turn" || chat.status !== "idle" || shown.failed !== undefined);
     const resent = retrying !== null && !isFailed(chat, retrying);
     this.state.patch({
       chat,

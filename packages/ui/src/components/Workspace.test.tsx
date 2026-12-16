@@ -2350,6 +2350,22 @@ describe("a chat across models", () => {
     for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
   });
 
+  it("keeps the working line through a send, as the core shows the message a moment before its turn starts", async () => {
+    const context = await renderChat();
+    const { panel, user } = context;
+    await openBeetle(context);
+    const working: boolean[] = [];
+    const observer = new MutationObserver(() => working.push(panel.querySelector(".chat-working") !== null));
+    observer.observe(panel, { childList: true, subtree: true, attributes: true });
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Same stone here{Enter}");
+    await act(() => flush(12));
+    observer.disconnect();
+    const since = working.indexOf(true);
+    expect(since).toBeGreaterThanOrEqual(0);
+    expect(working.slice(since).every(Boolean)).toBe(true);
+    expect(within(panel).getByText("Same stone here")).toBeTruthy();
+  });
+
   it("shows the line a message gets after one that failed to send at once, and none it doesn't get", async () => {
     const context = await renderChat();
     const { panel, user, client, store } = context;
