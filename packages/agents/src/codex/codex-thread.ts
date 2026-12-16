@@ -386,7 +386,9 @@ export class CodexThread implements AgentThread {
         }
         if (raw.type === "fileChange") this.#changes.set(raw.id, changedPaths(raw));
         const item = chatItemOf(raw, this.#tools);
-        if (item) this.#emit({ type: "item", item: { ...item, id } });
+        if (!item) return;
+        const running = method === "item/started" && item.kind === "step" && item.state === "done";
+        this.#emit({ type: "item", item: running ? { ...item, id, state: "running" } : { ...item, id } });
         return;
       }
       case "item/agentMessage/delta": {

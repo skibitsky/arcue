@@ -87,7 +87,7 @@ export function ChatPanel({
   const working = !setup && status !== null && state !== null && state.status !== "idle";
   const loading = agentsUnknown || (status !== null && !setup && !conversationShown(state));
   const name = status?.name ?? "The agent";
-  const title = history ? "History" : setup || !state ? "Agent chat" : chatTitle(state);
+  const title = history ? "Comment history" : setup || !state ? "Agent chat" : chatTitle(state);
   const agentName = useCallback(
     (id: AgentProviderId) => agentStatus(agents.state.get(), id)?.name ?? agentInfo(id).account,
     [agents],
@@ -148,8 +148,8 @@ export function ChatPanel({
         <ChatTitle key={chat.assetId} title={title} named={state === null ? undefined : state.title} />
         <IconButton
           small
-          icon="history"
-          label="History"
+          icon="commentHistory"
+          label="Comment history"
           className="chat-head-btn"
           pressed={history}
           onClick={() => setHistory(!history)}
@@ -426,8 +426,8 @@ function Conversation({
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
     );
     if (outgoing && !items.some((item) => item.id === outgoing.item.id)) items.push(outgoing.item);
-    return foldTurns(items, running);
-  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, running]);
+    return foldTurns(items);
+  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying]);
   useLayoutEffect(() => {
     if (!outgoing) return;
     pinned.current = true;
