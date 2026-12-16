@@ -1201,6 +1201,33 @@ describe("the window's chat", () => {
     expect(reads(1)).toBe((before[0] ?? 0) + 1);
   });
 
+  it("reads no chat again while the chats it keeps change at once", async () => {
+    const working = (n: number) =>
+      chatSeed(n, {
+        status: "working",
+        items: [{ kind: "user", id: "u1", text: "Hi", comments: [], delivery: "turn" }],
+      });
+    const { store, client } = setup({ agents: [CODEX], chats: [working(1), working(2)] });
+    await flush();
+    store.openChat(chatSeed(2).id);
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    const reads = calls(client, "chat.get").length;
+    for (let index = 0; index < 5; index++) {
+      for (const n of [1, 2]) {
+        client.simulateChat(chatSeed(n).id, [
+          { type: "item", item: { kind: "agent", id: "a1", text: `Word ${index}` } },
+        ]);
+      }
+    }
+    await flush();
+    expect(calls(client, "chat.get")).toHaveLength(reads);
+    for (const n of [1, 2]) {
+      expect(store.chat(chatSeed(n).id).state.get().chat?.items.at(-1)).toMatchObject({ text: "Word 4" });
+    }
+  });
+
   it("starts a new chat at once from a chat it is still reading", async () => {
     const { store } = setup({ agents: [CODEX], chats: Array.from({ length: 35 }, (_, index) => chatSeed(index + 1)) });
     await flush();
