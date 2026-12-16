@@ -4,6 +4,7 @@ import { topologyFingerprint } from "./fingerprint";
 import type { Mesh } from "./mesh";
 import type { SceneNode } from "./node";
 import type { SceneDescription } from "./scene";
+import { stripScene } from "./test-fixture";
 
 /** A `cells` × `cells` grid on the XY plane, one meter wide, lifted by `lift(vertex)` along Z. */
 function grid(cells: number, lift: (vertex: number) => number = () => 0, flip = false): Mesh {
@@ -56,6 +57,36 @@ function scene(meshes: Record<string, Mesh>): SceneDescription {
 }
 
 describe("diffScenes", () => {
+  it("measures a morph-only edit on the requested frame, once per source vertex across seams", () => {
+    const before = stripScene();
+    const after = stripScene();
+    const clip = before.clips[0];
+    if (!clip) throw new Error("Missing strip clip");
+    clip.tracks = clip.tracks.filter((track) => track.property !== "weights");
+    expect(diffScenes(before, after).meshes[0]).toMatchObject({ change: "same", moved: 0 });
+    const start = diffScenes(before, after, { clip: clip.name, frame: 0 });
+    expect(start.maxDistance).toBe(0);
+    const middle = diffScenes(before, after, { clip: clip.name, frame: 15 });
+    expect(middle.meshes[0]).toMatchObject({ change: "moved", vertices: 6, moved: 2 });
+    expect(middle.maxDistance).toBeCloseTo(0.05, 6);
+    expect(middle.meshes[0]?.newer?.slice(0, 4)).toEqual(new Float32Array(4));
+    const last = diffScenes(before, after, { clip: clip.name, frame: 30 });
+    expect(last.maxDistance).toBeCloseTo(0.1, 6);
+    expect(diffScenes(before, after).maxDistance).toBe(0);
+  });
+
+  it("uses each clip's frame rate and rejects a frame that only one version contains", () => {
+    const before = stripScene();
+    const after = stripScene();
+    const clip = before.clips[0];
+    if (!clip) throw new Error("Missing strip clip");
+    clip.fps = 15;
+    clip.frameCount = 16;
+    expect(diffScenes(before, after, { clip: clip.name, frame: 15 }).maxDistance).toBeGreaterThan(0.5);
+    expect(() => diffScenes(before, after, { clip: clip.name, frame: 16 })).toThrow(/frame/i);
+    expect(() => diffScenes(before, after, { clip: "Bend", frame: 1 })).toThrow(/clip/i);
+  });
+
   it("measures each vertex against the same vertex while the triangles stay", () => {
     const diff = diffScenes(scene({ Body: grid(2) }), scene({ Body: grid(2, (vertex) => (vertex === 4 ? 0.02 : 0)) }));
     const [body] = diff.meshes;

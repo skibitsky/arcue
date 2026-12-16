@@ -69,7 +69,14 @@ export { collectTransferables } from "./scene";
 export type { Skeleton } from "./skeleton";
 export { skeletonNodes } from "./skeleton";
 export type { MeshPose, PosedMesh } from "./skinning";
-export { jointMatrices, meshSkinMatrices, PosedVertexCache, posedVertex, representativeVertices } from "./skinning";
+export {
+  jointMatrices,
+  meshPoseAt,
+  meshSkinMatrices,
+  PosedVertexCache,
+  posedVertex,
+  representativeVertices,
+} from "./skinning";
 export type {
   AxisDirection,
   CoordinateAxes,

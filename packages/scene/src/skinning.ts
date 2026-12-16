@@ -1,5 +1,7 @@
 import { IDENTITY, multiplyInto, transformPointInto } from "./mat4";
 import type { Mesh } from "./mesh";
+import type { Pose } from "./pose";
+import type { SceneDescription } from "./scene";
 import type { Skeleton } from "./skeleton";
 
 /** Each joint's world matrix times its inverse bind matrix, 16 values per joint. */
@@ -38,6 +40,39 @@ export interface MeshPose {
   bindMatrix: ArrayLike<number> | null;
   nodeWorld: ArrayLike<number>;
   morphWeights: Float32Array;
+}
+
+/** The deformation used for both pin coordinates and per-source-vertex comparisons. */
+export function meshPoseAt(
+  scene: SceneDescription,
+  node: number,
+  index: number,
+  pose: Pose,
+  worlds: Float64Array,
+): MeshPose {
+  const mesh = scene.meshes[index];
+  if (!mesh) throw new RangeError("Missing mesh for pose.");
+  const skeleton = mesh.skeleton === null ? undefined : scene.skeletons[mesh.skeleton];
+  const { bindMatrix } = mesh;
+  return {
+    skin:
+      mesh.joints && mesh.weights && skeleton && bindMatrix
+        ? meshSkinMatrices(jointMatrices(skeleton, worlds), bindMatrix)
+        : null,
+    bindMatrix,
+    nodeWorld: worlds.subarray(node * 16, node * 16 + 16),
+    morphWeights: pose.morphWeights[index] ?? new Float32Array(),
+  };
+}
+
+/** A source vertex shared by several rendered corners is measured once. Unused vertices stay at rest. */
+export function posedSourcePositions(mesh: Mesh, pose: MeshPose): Float32Array {
+  const points = mesh.restPositions.slice();
+  const representatives = representativeVertices(mesh.sourceVertex, mesh.sourceVertexCount);
+  representatives.forEach((rendered, source) => {
+    if (rendered >= 0) posedVertex(mesh, rendered, pose, points, source * 3);
+  });
+  return points;
 }
 
 /**

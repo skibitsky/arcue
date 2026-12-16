@@ -807,10 +807,11 @@ export class ArcueCore {
         const asset = this.#asset(args.assetId);
         await this.#earlier(asset, args.from);
         await this.#earlier(asset, args.to);
-        const { from, to, diff } = asset.diffOf(args.from, args.to);
+        const { from, to, diff } = asset.diffOf(args.from, args.to, args.pose);
         return {
           from,
           to,
+          ...(args.pose ? { pose: args.pose } : {}),
           threshold: diff.threshold,
           meshes: diff.meshes.map(({ mesh, change, vertices, moved, maxDistance, older, newer }) => ({
             mesh,

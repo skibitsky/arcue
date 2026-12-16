@@ -15,9 +15,8 @@ import {
   clampToClip,
   defaultPartView,
   frameToSeconds,
-  jointMatrices,
   lastFrame,
-  meshSkinMatrices,
+  meshPoseAt,
   poseAt,
   posedVertex,
   secondsToFrame,
@@ -1054,17 +1053,7 @@ export class ThreeViewport implements Viewport {
     const scene = model.scene;
     const pose = poseAt(scene, at.clip, at.seconds);
     const worlds = worldMatrices(scene.nodes, pose);
-    const skeleton = runtime.data.skeleton === null ? undefined : scene.skeletons[runtime.data.skeleton];
-    const bindMatrix = runtime.data.bindMatrix;
-    const meshPose = {
-      skin:
-        runtime.posedMesh.joints && skeleton && bindMatrix
-          ? meshSkinMatrices(jointMatrices(skeleton, worlds), bindMatrix)
-          : null,
-      bindMatrix,
-      nodeWorld: worlds.subarray(runtime.node * 16, runtime.node * 16 + 16),
-      morphWeights: pose.morphWeights[runtime.index] ?? new Float32Array(),
-    };
+    const meshPose = meshPoseAt(scene, runtime.node, runtime.index, pose, worlds);
     try {
       const context = anchorContext({
         scene,

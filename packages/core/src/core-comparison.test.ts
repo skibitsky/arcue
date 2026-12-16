@@ -35,6 +35,39 @@ async function start(test: ChatTest, comparison = original, chatId = test.chatId
 }
 
 describe("the view a chat started from", () => {
+  it("reports posed motion separately from the cached rest heatmap and rejects missing frames", async () => {
+    const test = await setupChat();
+    const {
+      assetId,
+      window: { client },
+    } = test;
+    await test.platform.writeFile(
+      HERO,
+      fakeAsset({ ...heroSpec, clips: [{ name: "Armature|Charge", frames: 31, bones: ["Hero"] }] }),
+    );
+    const { version } = await client.execute("asset.reload", { assetId });
+    const pair = { assetId, from: HERO_VERSION, to: version };
+    const rest = await client.query("scene.diff", pair);
+    expect(rest.meshes[0]).toMatchObject({ change: "same", moved: 0 });
+    const pose = { clip: "Armature|Charge", frame: 30 };
+    const posed = await client.query("scene.diff", { ...pair, pose, distances: true });
+    expect(posed.pose).toEqual(pose);
+    expect(posed.meshes[0]).toMatchObject({
+      change: "moved",
+      vertices: 9,
+      moved: 6,
+      maxDistance: expect.closeTo(4, 6),
+    });
+    expect(posed.meshes[0]?.newer).toHaveLength(9);
+    await expect(client.query("scene.diff", { ...pair, pose: { ...pose, frame: 31 } })).rejects.toMatchObject({
+      code: "invalid-input",
+    });
+    await expect(
+      client.query("scene.diff", { ...pair, pose: { ...pose, clip: "Armature|Run" } }),
+    ).rejects.toMatchObject({ code: "invalid-input" });
+    expect(await client.query("scene.diff", pair)).toEqual(rest);
+  });
+
   it.each([false, true])("measures both 10 mm saves from the artist's original frame (overlap %s)", async (overlap) => {
     const turns: TurnScript[] = [];
     const test = await setupChat({

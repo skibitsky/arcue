@@ -1,4 +1,12 @@
-import type { AssetStatus, AssetSummary, Comment, ReviewCandidate, ReviewFile, ViewState } from "@arcue/protocol";
+import type {
+  AssetStatus,
+  AssetSummary,
+  Comment,
+  QueryArgs,
+  ReviewCandidate,
+  ReviewFile,
+  ViewState,
+} from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
 import type { SceneDescription, SceneDiff } from "@arcue/scene";
 import { diffScenes } from "@arcue/scene";
@@ -9,6 +17,7 @@ import type { EarlierReview } from "./relink";
 import type { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { compositionFilePath } from "./review-store";
+import { resolveTime } from "./scene-lookup";
 import { Serial } from "./serial";
 import { type ChatCause, TURN_GRACE_MS } from "./version-history";
 
@@ -300,10 +309,19 @@ export class OpenAsset {
     return this.#holds(version);
   }
 
-  /** What changed from one version on screen or held to another, measured once per pair. */
-  diffOf(from: string, to: string | undefined): { from: string; to: string; diff: SceneDiff } {
+  /** Cache the rest heatmap per pair. Never retain a full set of vertex distances for every animation frame. */
+  diffOf(
+    from: string,
+    to: string | undefined,
+    pose?: QueryArgs<"scene.diff">["pose"],
+  ): { from: string; to: string; diff: SceneDiff } {
     const older = this.sceneOf(from);
     const newer = this.sceneOf(to);
+    if (pose) {
+      resolveTime(older.scene, { kind: "frame", ...pose });
+      resolveTime(newer.scene, { kind: "frame", ...pose });
+      return { from: older.version, to: newer.version, diff: diffScenes(older.scene, newer.scene, pose) };
+    }
     const key = `${older.version} ${newer.version}`;
     const known = this.#diffs.get(key);
     if (known) return known;

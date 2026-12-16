@@ -9,6 +9,7 @@ import {
   chatSummarySchema,
   comparisonStartSchema,
 } from "./agents";
+import { indexSchema } from "./anchors";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
 import { changeEntrySchema } from "./changes";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
@@ -28,6 +29,7 @@ const assetRef = { assetId: assetIdSchema };
 export const sceneDescriptionSchema = z.custom<SceneDescription>();
 
 const versionIdSchema = z.string().min(1);
+const poseSchema = z.object({ clip: z.string().min(1), frame: indexSchema });
 
 /** Numbers the transports carry as a Float32Array. */
 export const float32Schema = z.custom<Float32Array>((value) => value instanceof Float32Array, "Expected numbers.");
@@ -150,16 +152,18 @@ export const queries = {
   }),
   "scene.diff": query({
     description:
-      "Tell what changed at rest between an earlier version of the asset, one asset.list names in earlierVersions or changes.list shows, and the version on screen or another such version: each mesh by node path, whether it is the same, moved, remeshed, added or removed, how many of its vertices moved and how far the farthest moved, in meters. A remeshed mesh is measured to the other version's surface. distances adds each vertex's distance, for drawing.",
+      "Compare two versions at rest, or at the same clip and frame with pose. Each mesh is matched by node path. Reports additions, removals, remeshing, how many source vertices moved and their maximum distance in meters. A remeshed mesh is measured to the other surface. distances adds per-vertex distances.",
     input: z.object({
       ...assetRef,
       from: versionIdSchema,
       to: versionIdSchema.optional(),
       distances: z.boolean().optional(),
+      pose: poseSchema.optional(),
     }),
     output: z.object({
       from: versionIdSchema,
       to: versionIdSchema,
+      pose: poseSchema.optional(),
       /** Distances up to this many meters count as unmoved. */
       threshold: z.number().nonnegative(),
       meshes: z.array(meshDiffSchema),

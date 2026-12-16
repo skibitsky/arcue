@@ -1426,13 +1426,14 @@ export class FakeCoreClient implements CoreClient {
       const start = Math.max(0, end - CHANGES_PAGE);
       return { changes: changes.slice(start, end).reverse(), earlier: start > 0 ? String(start) : null };
     },
-    "scene.diff": ({ assetId, from, to, distances }) => {
+    "scene.diff": ({ assetId, from, to, distances, pose }) => {
       const older = this.#sceneOf(assetId, from);
       const newer = this.#sceneOf(assetId, to);
-      const { meshes, threshold } = diffScenes(older.scene, newer.scene);
+      const { meshes, threshold } = diffScenes(older.scene, newer.scene, pose);
       return {
         from: older.version,
         to: newer.version,
+        ...(pose ? { pose } : {}),
         threshold,
         meshes: meshes.map(({ older, newer, ...mesh }) => (distances ? { ...mesh, older, newer } : mesh)),
       };
