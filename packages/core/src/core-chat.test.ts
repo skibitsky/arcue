@@ -293,7 +293,7 @@ describe("chat", () => {
     const { version } = (await test.core.client.query("asset.list", {})).assets[0] ?? { version: null };
     expect(start.input[1]?.text).toMatch(
       new RegExp(
-        `^<arcue-review>\\nThe person is looking at "Hero.fbx" \\(${HERO}\\), version ${version?.slice(0, 7)}\\.\\n\\n"Hero.fbx", as its file describes it:\\nThe model has 1 mesh`,
+        `^<arcue-review>\\nThe person is looking at "Hero.fbx" \\("${HERO}"\\), version ${version?.slice(0, 7)}\\.\\n\\n"Hero.fbx", as its file describes it:\\nThe model has 1 mesh`,
       ),
     );
     expect(start.input[1]?.text?.endsWith(`\n\n${prompt}\n</arcue-review>`)).toBe(true);
@@ -439,7 +439,7 @@ describe("chat", () => {
       .keptCalls("turn/start")
       .map((call) => (call.params as { input: { type: string; text?: string }[] }).input[1]?.text);
     const { version } = (await test.core.client.query("asset.list", {})).assets[0] ?? { version: null };
-    const view = `The person is looking at "Hero.fbx" (${HERO}), version ${version?.slice(0, 7)}: the rest pose, from the left side, in wireframe.`;
+    const view = `The person is looking at "Hero.fbx" ("${HERO}"), version ${version?.slice(0, 7)}: the rest pose, from the left side, in wireframe.`;
     expect(contexts[0]).toMatch(/\n\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh, /);
     expect(contexts[0]?.startsWith(`<arcue-review>\n${view}\n\n`)).toBe(true);
     expect(contexts[1]).toBe(`<arcue-review>\n${view}\n</arcue-review>`);

@@ -109,7 +109,7 @@ describe("a chat across models", () => {
     expect(fake.keptCalls("thread/start")[0]?.params).toMatchObject({ cwd: "/app-data", sandbox: "read-only" });
     expect(fake.turns.at(-1)).toMatchObject({ cwd: "/app-data", sandbox: { type: "readOnly" } });
     expect(contexts(test)[0]).toBe(
-      '<arcue-review>\nNo model is on the person\'s screen.\n\nOpen in other tabs: "Hero.fbx" (/work/game/Assets/Art/Hero.fbx).\n</arcue-review>',
+      '<arcue-review>\nNo model is on the person\'s screen.\n\nOpen in other tabs: "Hero.fbx" ("/work/game/Assets/Art/Hero.fbx").\n</arcue-review>',
     );
     expect(state.items.some((item) => item.kind === "notice")).toBe(false);
 
@@ -142,7 +142,7 @@ describe("a chat across models", () => {
     expect(state.items.at(-1)).toMatchObject({ kind: "user", text: "On the rock", comments: [] });
     expect(state.model).toMatchObject({ name: "Rock.fbx", path: ROCK });
     expect(test.fake().turns.map((turn) => turn.cwd)).toEqual(["/work/game", "/work/props"]);
-    expect(contexts(test)[1]).toContain(`The person sent this about "Rock.fbx" (${ROCK}), which is closed now.`);
+    expect(contexts(test)[1]).toContain(`The person sent this about "Rock.fbx" ("${ROCK}"), which is closed now.`);
     finish();
     await test.untilIdle();
   });
@@ -164,7 +164,7 @@ describe("a chat across models", () => {
     ]);
     expect(state.model).toMatchObject({ asset: rockKey, name: "Rock.fbx" });
     expect(contexts(test)[1]).toMatch(
-      /^<arcue-review>\nThe person is looking at "Rock.fbx" \(\/work\/props\/Rock.fbx\)/,
+      /^<arcue-review>\nThe person is looking at "Rock.fbx" \("\/work\/props\/Rock.fbx"\)/,
     );
     expect(contexts(test)[1]).toContain('"Rock.fbx", as its file describes it:');
     test.clock.advance(2_000);
@@ -193,7 +193,7 @@ describe("a chat across models", () => {
     finish();
     await test.untilIdle();
     expect(storedChat(test.sql(), test.chatId)?.head).not.toHaveProperty("working");
-    expect(turnContexts(test.fake()).at(-1)).toContain(`The person is looking at "Hero.fbx" (${HERO})`);
+    expect(turnContexts(test.fake()).at(-1)).toContain(`The person is looking at "Hero.fbx" ("${HERO}")`);
     expect(turnContexts(test.fake()).at(-1)).not.toContain("as its file describes it");
   });
 
@@ -338,7 +338,7 @@ describe("a chat across models", () => {
     await test.send("Two");
     const state = await test.untilIdle();
     expect(lines(state.items)).toEqual(["Hero.fbx"]);
-    expect(turnContexts(test.fake()).at(-1)).toContain(`The person is looking at "Striker.fbx" (${STRIKER})`);
+    expect(turnContexts(test.fake()).at(-1)).toContain(`The person is looking at "Striker.fbx" ("${STRIKER}")`);
     expect(storedChat(test.sql(), test.chatId)?.head).toMatchObject({ asset: key, path: STRIKER });
   });
 
@@ -407,7 +407,7 @@ describe("what the agent hears of models", () => {
     ]);
     expect(
       all.map((context) => /Open in other tabs: .*|No model is open in another tab\./.exec(context)?.[0] ?? null),
-    ).toEqual([null, `Open in other tabs: "Rock.fbx" (${ROCK}).`, "No model is open in another tab.", null, null]);
+    ).toEqual([null, `Open in other tabs: "Rock.fbx" ("${ROCK}").`, "No model is open in another tab.", null, null]);
     const stored = storedChat(test.sql(), test.chatId)?.head;
     expect(stored).toMatchObject({ compactions: 1, open: { conversation: "thread-1#1", models: HERO } });
     const key = await later.core.assetKey(later.assetId);

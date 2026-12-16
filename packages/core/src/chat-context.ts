@@ -153,7 +153,7 @@ export function describeScreen(
   view: ViewState | null,
 ): string {
   const version = model.version === null ? "" : `, version ${model.version.slice(0, 7)}`;
-  const shown = `The person is looking at ${quotedName(model.name)} (${oneLine(model.path, PATH_CHARS)})${version}`;
+  const shown = `The person is looking at ${quotedName(model.name)} (${quotedPath(model.path)})${version}`;
   const seen = describeView(scene, view);
   return seen === null ? `${shown}.` : `${shown}: ${seen}.`;
 }
@@ -193,16 +193,26 @@ export function describeHistory(changes: readonly Change[], chatId: string): str
 /** The models open in other tabs than the one the person looks at, by name and path, or that none is. */
 export function describeOpen(models: readonly { name: string; path: string }[]): string {
   if (models.length === 0) return "No model is open in another tab.";
-  const listed = models.map(({ name, path }) => `${quotedName(name)} (${oneLine(path, PATH_CHARS)})`);
+  const listed = models.map(({ name, path }) => `${quotedName(name)} (${quotedPath(path)})`);
   return `Open in other tabs: ${listed.join(", ")}.`;
 }
 
 /**
- * A name from the model file as the agent reads it: in quotes, on one line, without control characters and at most
- * `NAME_CHARS` long, so that a file can only name its parts, never add lines of its own to what Arcue says.
+ * A name from the model file as the agent reads it: a JSON string on one line, without control characters, at most
+ * `NAME_CHARS` long and with `<` and `>` escaped, so that a file can only name its parts, never add lines of its own to
+ * what Arcue says or close its tags.
  */
 export function quotedName(name: string): string {
-  return JSON.stringify(oneLine(name, NAME_CHARS));
+  return quoted(name, NAME_CHARS);
+}
+
+/** A file's path as the agent reads it, quoted as a name is. */
+export function quotedPath(path: string): string {
+  return quoted(path, PATH_CHARS);
+}
+
+function quoted(text: string, limit: number): string {
+  return JSON.stringify(oneLine(text, limit)).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
 }
 
 /** Text on one line, without control or formatting characters, shortened to `limit` characters. */
