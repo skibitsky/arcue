@@ -527,6 +527,8 @@ export class WorkspaceStore {
     if (newChat !== undefined && newChat !== chat && drafts?.[newChat] !== undefined) {
       this.#named.add(newChat);
       this.#fresh = newChat;
+    } else if (chat && drafts?.[chat] !== undefined) {
+      this.#fresh = chat;
     }
     const id = chat ?? current.id;
     this.#setChat({ id, list: renaming !== undefined && renaming.chatId !== id });

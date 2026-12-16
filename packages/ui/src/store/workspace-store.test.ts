@@ -1053,6 +1053,23 @@ describe("the window's chat", () => {
     expect(calls(client, "chat.send")).toHaveLength(1);
   });
 
+  it("goes back on New chat to the new chat with text that showed as the window closed", async () => {
+    const first = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    const fresh = first.store.state.get().chat.id;
+    first.store.setDraft(fresh, "Half a thought");
+    const saved = first.store.savedChat();
+
+    const { store } = setup({ agents: [CODEX], chats: [chatSeed(1)] });
+    store.restoreChat(saved);
+    await flush();
+    await store.currentChat().load();
+    store.openChat(chatSeed(1).id);
+    store.newChat();
+    expect(store.state.get().chat.id).toBe(fresh);
+    expect(store.draft(fresh)).toBe("Half a thought");
+  });
+
   it("moves the text of a chat another window deleted before the text of the new chat it goes back to", async () => {
     const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
     await flush();
