@@ -774,6 +774,7 @@ const CODEX: AgentStatus = {
   progress: null,
   bundled: true,
   ownSignIn: false,
+  windowsSandbox: null,
   models: [],
 };
 

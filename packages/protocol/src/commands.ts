@@ -242,6 +242,21 @@ export const commands = {
     input: z.object({ provider: agentProviderIdSchema }),
     output: z.void(),
   }),
+  "agent.setUpWindowsSandbox": command({
+    description:
+      "Start an agent's one-time Windows sandbox setup, which keeps its commands to the person's folders and in which Windows asks the person to allow it; agent.changed reports how it goes.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
+  "agent.skipWindowsSandbox": command({
+    description: "Go on without an agent's Windows sandbox until Arcue starts again, as when Windows doesn't allow it.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema }),
+    output: z.void(),
+  }),
   "agent.install": command({
     description:
       "Download the agent's program Arcue supports for this computer, as when it is missing or outdated, then start it; agent.changed reports the progress.",

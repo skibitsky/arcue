@@ -648,6 +648,12 @@ export class ArcueCore {
           await provider.useOwnSignIn(true);
         }),
       ),
+      registry.handleCommand("agent.setUpWindowsSandbox", async (args) => {
+        await this.#agent(args.provider, (provider) => provider.setUpWindowsSandbox());
+      }),
+      registry.handleCommand("agent.skipWindowsSandbox", async (args) => {
+        await this.#agent(args.provider, async (provider) => provider.skipWindowsSandbox());
+      }),
       registry.handleCommand("agent.install", async (args) => {
         await this.#agent(args.provider, (provider) => provider.install());
       }),

@@ -137,6 +137,26 @@ describe("agents", () => {
     });
   });
 
+  it("sets up Codex's Windows sandbox when the person asks, or goes on without it", async () => {
+    const test = await setup({
+      prepare: (fake) => {
+        fake.platformOs = "windows";
+        fake.windowsSandbox = "updateRequired";
+        fake.windowsSetup = { success: false, error: "The user declined UAC" };
+      },
+    });
+    const sandbox = async () => (await test.window.client.query("agent.status", {})).providers[0]?.windowsSandbox;
+    await test.window.client.execute("agent.check", { provider: "codex" });
+    await test.settle();
+    expect(await sandbox()).toBe("needed");
+    await test.window.client.execute("agent.setUpWindowsSandbox", { provider: "codex" });
+    await test.settle();
+    expect(test.fake().calls("windowsSandbox/setupStart")).toHaveLength(1);
+    expect(await sandbox()).toBe("failed");
+    await test.window.client.execute("agent.skipWindowsSandbox", { provider: "codex" });
+    expect(await sandbox()).toBeNull();
+  });
+
   it("signs out of Arcue's own sign-in and stays on it, so the next sign-in can be another account", async () => {
     const test = await setup({ ownSignIn: true, ownSignedIn: true });
     await test.window.client.execute("agent.check", { provider: "codex" });
