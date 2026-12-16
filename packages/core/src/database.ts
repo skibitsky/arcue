@@ -36,7 +36,8 @@ export const MIGRATIONS: readonly Migration[] = [
         root TEXT,
         seen_at INTEGER NOT NULL,
         look TEXT,
-        look_version TEXT
+        look_version TEXT,
+        moving_until INTEGER
       ) STRICT;
       CREATE INDEX asset_path ON asset (path);
     `),
