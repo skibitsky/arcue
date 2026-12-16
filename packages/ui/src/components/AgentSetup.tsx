@@ -1,5 +1,5 @@
 import type { AgentStatus } from "@arcue/protocol";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentInfo, COMING_AGENTS } from "../agents";
 import type { AgentsStore } from "../store/chat";
 import { useSelect } from "../store/observable";
@@ -27,7 +27,7 @@ export function AgentSetup({
         <h2 className="chat-setup-title">Chat with an agent about this model</h2>
         <p className="chat-setup-sub">It sees your comments, the frame and the camera, and can save new versions.</p>
         {status ? (
-          connected && status.windowsSandbox !== null ? (
+          asksWindows(status, connected) ? (
             <WindowsSandbox agents={agents} status={status} />
           ) : (
             <SetupCard agents={agents} status={status} adopting={adopting} />
@@ -113,40 +113,57 @@ function SetupCard({ agents, status, adopting }: { agents: AgentsStore; status: 
   );
 }
 
+/**
+ * Whether the chat waits for the agent's one-time Windows sandbox setup: once the agent is connected and can run, so
+ * that a failed or missing agent still shows what fixes it.
+ */
+export function asksWindows(status: AgentStatus, connected: boolean): boolean {
+  const runs = status.state === "ready" || status.state === "stopped" || status.state === "starting";
+  return connected && runs && status.windowsSandbox !== null;
+}
+
 /** The agent's one-time Windows sandbox setup, in which Windows asks the person to allow it. */
 function WindowsSandbox({ agents, status }: { agents: AgentsStore; status: AgentStatus }) {
-  const { provider, name } = status;
+  const error = useSelect(agents.state, (view) => view.error);
+  const card = useRef<HTMLElement>(null);
+  const { provider, name, windowsSandbox } = status;
   const info = agentInfo(provider);
+  useEffect(() => {
+    const section = card.current;
+    if (!windowsSandbox || !section || section.contains(document.activeElement)) return;
+    if (document.activeElement === document.body) section.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [windowsSandbox]);
   const why = (
     <p className="chat-card-text chat-faint">
       Windows asks once, so {name} can change files only in your model's folder.
     </p>
   );
-  const notNow = (label: string) => (
+  const notNow = (
     <button type="button" className="chat-btn is-quiet" onClick={() => void agents.skipWindowsSandbox(provider)}>
-      {label}
+      Not now
     </button>
   );
+  const failure = windowsSandbox === "failed" ? (error ?? "Windows didn't finish the setup.") : null;
   return (
-    <section className="chat-card" aria-label={name} aria-busy={status.windowsSandbox === "running"}>
+    <section className="chat-card" aria-label={name} ref={card}>
       <div className="chat-card-head">
         <b>{name}</b>
         <span className="chat-faint">{info.company}</span>
       </div>
-      {status.windowsSandbox === "running" ? (
+      {windowsSandbox === "running" ? (
         <>
           <div className="chat-wait" role="status">
             <span className="chat-spin" />
-            Click Yes in the Windows prompt
+            Allow it in the Windows prompt
           </div>
           {why}
-          <div className="chat-btns">{notNow("Cancel")}</div>
+          <div className="chat-btns">{notNow}</div>
         </>
-      ) : status.windowsSandbox === "failed" ? (
+      ) : failure ? (
         <>
           <p className="chat-alert-line" role="alert">
             <Icon name="alert" />
-            <span>Windows didn't finish setting it up.</span>
+            <span>{failure}</span>
           </p>
           {why}
           <div className="chat-btns">
@@ -154,7 +171,7 @@ function WindowsSandbox({ agents, status }: { agents: AgentsStore; status: Agent
               <Icon name="refresh" />
               Try again
             </button>
-            {notNow("Not now")}
+            {notNow}
           </div>
         </>
       ) : (
@@ -165,9 +182,9 @@ function WindowsSandbox({ agents, status }: { agents: AgentsStore; status: Agent
             className="chat-primary is-wide"
             onClick={() => void agents.setUpWindowsSandbox(provider)}
           >
-            Continue
+            Allow in Windows
           </button>
-          <div className="chat-btns">{notNow("Not now")}</div>
+          <div className="chat-btns">{notNow}</div>
         </>
       )}
     </section>
