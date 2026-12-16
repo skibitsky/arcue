@@ -27,7 +27,7 @@ import { queuedComments } from "../store/history";
 import { Store, useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { AgentPicker, useMinute } from "./AgentMenu";
-import { AgentSetup, DownloadButton, SigningIn } from "./AgentSetup";
+import { AgentSetup, asksWindows, DownloadButton, SigningIn } from "./AgentSetup";
 import { ChangeHistory } from "./ChangeHistory";
 import { CommentChip, Fold, Item, type ItemContext, ModelLine, useElapsed, useQueuedCount } from "./ChatItems";
 import { ChatList, listedName, MAX_CHAT_NAME, NameField } from "./ChatList";
@@ -96,7 +96,7 @@ export function ChatPanel({
   }, [agents, provider]);
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
-  const setup = status !== null && (!connected || status.state === "missing" || status.windowsSandbox !== null);
+  const setup = status !== null && (!connected || status.state === "missing" || asksWindows(status, connected));
   const copy = setup || (status === null && !agentsUnknown);
   const list = listShown && !setup && status !== null;
   const showsHistory = history && !list;

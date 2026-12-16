@@ -211,10 +211,17 @@ export class AgentsStore {
 
   /** Starts the agent's one-time Windows sandbox setup, in which Windows asks the person to allow it. */
   setUpWindowsSandbox(provider: AgentProviderId): Promise<void> {
+    const before = this.state.get().providers?.find((entry) => entry.provider === provider)?.windowsSandbox ?? null;
     this.#patchStatus(provider, { windowsSandbox: "running" });
-    return this.#run(`setUpWindowsSandbox:${provider}`, () =>
-      this.#client.execute("agent.setUpWindowsSandbox", { provider }),
-    );
+    return this.#run(`setUpWindowsSandbox:${provider}`, async () => {
+      try {
+        await this.#client.execute("agent.setUpWindowsSandbox", { provider });
+      } catch (error) {
+        const now = this.state.get().providers?.find((entry) => entry.provider === provider)?.windowsSandbox;
+        if (now === "running") this.#patchStatus(provider, { windowsSandbox: before === "needed" ? "failed" : before });
+        throw error;
+      }
+    });
   }
 
   /** Goes on without the agent's Windows sandbox until Arcue starts again. */

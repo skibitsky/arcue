@@ -65,6 +65,10 @@ export const configReadResult = z.looseObject({
   config: z.looseObject({
     model: z.string().min(1).nullish().catch(null),
     model_reasoning_effort: z.string().min(1).nullish().catch(null),
+    windows: z
+      .looseObject({ sandbox: z.string().nullish().catch(null) })
+      .nullish()
+      .catch(null),
   }),
 });
 export type CodexSettings = z.output<typeof configReadResult>["config"];
