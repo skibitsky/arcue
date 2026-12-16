@@ -15,3 +15,23 @@ type Transferable = object;
 declare function structuredClone<Value>(value: Value, options?: { transfer?: Transferable[] }): Value;
 
 declare const crypto: { getRandomValues<Bytes extends Uint8Array>(array: Bytes): Bytes };
+
+interface AbortSignal {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener(type: "abort", listener: () => void): void;
+}
+
+interface AbortController {
+  readonly signal: AbortSignal;
+  abort(reason?: unknown): void;
+}
+
+declare var AbortController: { prototype: AbortController; new (): AbortController };
+
+// Vite and Vitest inline a file imported with `?raw` as its text, such as the skill Arcue gives agents.
+declare module "*.md?raw" {
+  const text: string;
+  export default text;
+}

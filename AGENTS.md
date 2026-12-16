@@ -11,6 +11,7 @@ Arcue is a desktop app for reviewing 3D models and animations and handing anchor
 | `packages/import-fbx` | The FBX importer on ufbx compiled to WebAssembly. |
 | `packages/blend` | `@arcue/blend`, published to npm: reads `.blend` files directly and samples their actions into clips, with its own output types. |
 | `packages/import-blend` | The Blender importer: maps `@arcue/blend`'s output to the scene description. |
+| `packages/agents` | The agents Arcue's chat talks to: Codex's app server over JSON-RPC, its threads and sign-in, and a fake Codex for tests. |
 | `packages/core` | `Platform`, the command registry, and all review state. |
 | `packages/platform-node` | `NodePlatform` on Node's file system, the worker_threads import worker, and the `arcue` socket server, for Node hosts. |
 | `packages/viewport` | The 3D view: three.js rendering, tools, picking, screenshots. |
