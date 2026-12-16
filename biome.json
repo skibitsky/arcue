@@ -27,6 +27,30 @@
       }
     }
   },
+  "overrides": [
+    {
+      "includes": ["packages/core/src/**", "!**/*.test.*"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "setTimeout": "Use platform.clock.setTimer.",
+                  "setInterval": "Use platform.clock.setTimer.",
+                  "setImmediate": "Use platform.clock.setTimer.",
+                  "clearTimeout": "Use the cancellation function returned by platform.clock.setTimer.",
+                  "clearInterval": "Use the cancellation function returned by platform.clock.setTimer.",
+                  "clearImmediate": "Use the cancellation function returned by platform.clock.setTimer."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "assist": {
     "enabled": true,
     "actions": {

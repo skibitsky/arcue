@@ -11,13 +11,15 @@
     "icons": "node scripts/generate-icons.mjs",
     "dev": "pnpm --filter @arcue/web dev",
     "typecheck": "tsc -p tsconfig.json && pnpm -r --no-bail typecheck",
-    "lint": "biome check .",
+    "lint": "biome check . && node scripts/check-boundaries.ts",
     "format": "biome check --write .",
     "test": "vitest run"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
     "@types/node": "catalog:",
+    "lightningcss": "^1.33.0",
+    "rolldown": "^1.2.12",
     "sharp": "^0.35.5",
     "typescript": "catalog:",
     "vitest": "catalog:"
