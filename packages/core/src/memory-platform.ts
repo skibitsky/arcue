@@ -5,6 +5,7 @@ import { dirname, findGitRoot, joinPath, normalizePath, pathInside } from "./pat
 import type {
   AgentHost,
   Clock,
+  Database,
   DirectoryEntry,
   FileChange,
   FileStat,
@@ -56,6 +57,8 @@ export interface MemoryPlatformOptions {
   lockTimeoutMs?: number;
   /** Runs agents. Without it, as in the web host, the person cannot chat with an agent. */
   agents?: AgentHost;
+  /** Opens a database for the core, as a host opens `arcue.db`. Without it, as in the web host, the core keeps none. */
+  openDatabase?: () => Database;
   /** Whether the files last only while the host runs, as in the web host, rather than stand in for a disk, as in tests. */
   transient?: boolean;
 }
@@ -81,6 +84,7 @@ export class MemoryPlatform implements Platform {
   readonly #locks = new Map<string, LockQueue>();
   readonly #lockTimeoutMs: number | undefined;
   readonly agents: AgentHost | undefined;
+  readonly openDatabase: (() => Database) | undefined;
   readonly transient: boolean;
 
   constructor(options: MemoryPlatformOptions = {}) {
@@ -91,6 +95,7 @@ export class MemoryPlatform implements Platform {
     this.#startImportWorker = options.startImportWorker;
     this.#lockTimeoutMs = options.lockTimeoutMs;
     this.agents = options.agents;
+    this.openDatabase = options.openDatabase;
     this.transient = options.transient ?? false;
     for (const [path, data] of Object.entries(options.files ?? {})) this.#write(this.#resolve(path, true), data);
     for (const [path, target] of Object.entries(options.symlinks ?? {})) this.#link(path, target);
@@ -195,6 +200,11 @@ export class MemoryPlatform implements Platform {
 
   findWorkspaceRoot(path: string): Promise<string | null> {
     return findGitRoot(path, (candidate) => this.exists(candidate));
+  }
+
+  async sameFile(a: string, b: string): Promise<boolean> {
+    const first = this.#resolve(a, true);
+    return this.#entries.has(first) && first === this.#resolve(b, true);
   }
 
   async lock(folder: string, name: string): Promise<Unlock> {

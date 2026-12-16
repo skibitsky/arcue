@@ -57,6 +57,10 @@ function comment(fields: Partial<Comment>): Comment {
   };
 }
 
+function keyedReview(review: ReviewFile, key: string | undefined): ReviewFile {
+  return key === undefined ? review : { ...review, asset: { ...review.asset, key } };
+}
+
 function reviewWith(comments: Comment[]): ReviewFile {
   return {
     ...emptyReview("Assets/Old/Hero.fbx"),
@@ -268,6 +272,37 @@ describe("moveReview", () => {
     const touched = serializeReview({ ...reviewWith([loose]), asset: { path: "Assets/New/Striker.fbx" } });
     const busy = new MemoryPlatform({ files: { ...files(), [`${NEW}/review.json`]: touched } });
     await expect(moveReview(busy, { ...move, replaceUntouched: true })).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("returns the key the moved review keeps, its own or the replaced review's, and the replaced key it drops", async () => {
+    const K = "asset_01m4gp93004tff59tdwh9edd1r";
+    const K2 = "asset_01m4gp93004tff59tdwh9edd2s";
+    const untouched = emptyReview("Assets/New/Striker.fbx");
+    const moved = reviewWith([comment({})]);
+    const cases: [string | undefined, string | undefined, { key?: string; replaced?: string }][] = [
+      [K, K2, { key: K, replaced: K2 }],
+      [undefined, K2, { key: K2 }],
+      [K, undefined, { key: K }],
+      [K, K, { key: K }],
+      [undefined, undefined, {}],
+    ];
+    for (const [own, replacedKey, expected] of cases) {
+      const platform = new MemoryPlatform({
+        files: {
+          ...files(keyedReview(moved, own)),
+          [`${NEW}/review.json`]: serializeReview(keyedReview(untouched, replacedKey)),
+        },
+      });
+      await expect(moveReview(platform, { ...move, replaceUntouched: true })).resolves.toEqual({
+        key: expected.key,
+        replaced: expected.replaced,
+      });
+      await expect(platform.readText(`${NEW}/review.json`)).resolves.toContain(
+        expected.key ?? "Round the shell's rim.",
+      );
+    }
+    const alone = new MemoryPlatform({ files: files(keyedReview(moved, K)) });
+    await expect(moveReview(alone, move)).resolves.toEqual({ key: K, replaced: undefined });
   });
 
   it("moves a review in the app data folder, for models outside a repository", async () => {

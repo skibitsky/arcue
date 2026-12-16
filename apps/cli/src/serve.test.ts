@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ArcueCore, ManualClock } from "@arcue/core";
-import { connectToCore, fromNativePath, NodePlatform, readBridgeInfo } from "@arcue/platform-node";
+import { connectToCore, DATABASE_FILE, fromNativePath, NodePlatform, readBridgeInfo } from "@arcue/platform-node";
 import type { FakeCore } from "@arcue/platform-node/test";
 import { startFakeCore, writeLastCoreFile } from "@arcue/platform-node/test";
 import type { CoreClient, IncomingRequest } from "@arcue/protocol";
@@ -241,6 +241,7 @@ describe("arcue serve", () => {
 
   it("serves the web UI, index.html for the root, with long caching only for hashed assets", async () => {
     const { url } = await serve();
+    expect(existsSync(join(userData, DATABASE_FILE))).toBe(true);
 
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", cache: "no-cache" });
     expect(await get(url, "/assets/index-abc.js")).toMatchObject({

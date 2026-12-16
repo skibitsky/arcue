@@ -44,6 +44,7 @@ import {
 } from "@arcue/protocol";
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
+import { AssetKeys } from "./asset-keys";
 import { blockedBy, ChatService, type SentRound } from "./chat";
 import { describeModel, describeView } from "./chat-context";
 import { CommentIds } from "./comment-ids";
@@ -62,6 +63,8 @@ import {
 import type { AssetFiles, FileStats, ReadFile } from "./composition-load";
 import { buildAssetScene, readAssetFiles, sameStats } from "./composition-load";
 import { withCopies } from "./copies-platform";
+import type { ArcueDatabase } from "./database";
+import { startDatabase } from "./database";
 import { isReadableImage, readableImageExtensions } from "./file-search";
 import { versionIdOf } from "./hash";
 import type { CompositionEdit } from "./history";
@@ -91,7 +94,7 @@ import {
   volumeThere,
 } from "./relink";
 import type { ReviewMove } from "./review-move";
-import { isUntouched, moveReview, relabelMembers } from "./review-move";
+import { isUntouched, relabelMembers } from "./review-move";
 import type { ReviewChange } from "./review-session";
 import { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
@@ -288,7 +291,10 @@ export class ArcueCore {
   /** Agents whose sign-in `agent.connect` is starting. */
   readonly #startingSignIn = new Set<AgentProviderId>();
   readonly #chats: ChatService;
+  /** Arcue's own database, where the host keeps one; null in a browser. */
+  #database: ArcueDatabase | null = null;
   readonly #history: VersionHistory;
+  readonly #assetKeys: AssetKeys;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
   #holds = 0;
@@ -297,6 +303,7 @@ export class ArcueCore {
   /** Creates the core, reads its settings and watches them. */
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
+    await core.#openDatabase();
     await core.#settings.start(core.#onError);
     await core.#applySignIns();
     return core;
@@ -323,6 +330,11 @@ export class ArcueCore {
     this.#onError = options.onError ?? reportListenerError;
     const log = options.log ?? (() => undefined);
     this.#log = log;
+    this.#assetKeys = new AssetKeys(
+      options.platform,
+      () => this.#database,
+      (error) => this.#onError(error),
+    );
     this.#history = new VersionHistory(options.platform, {
       limits: () => keepLimits(this.#settings.current),
       collected: (location) => this.#copiesCollected(location),
@@ -458,7 +470,28 @@ export class ArcueCore {
     }
     this.#assets.clear();
     this.#settings.dispose();
+    this.#database?.close();
+    this.#database = null;
     for (const unregister of this.#unregister.splice(0)) unregister();
+  }
+
+  /**
+   * The permanent key of an open asset's model, which outlives its tab and follows its review through renames. A model
+   * without one gets it now, saved in its review.json.
+   */
+  async assetKey(assetId: string): Promise<string> {
+    return this.#track(this.#assetKeys.key(this.#asset(assetId).session));
+  }
+
+  /**
+   * Opens Arcue's database where the host keeps one, on this build's schema. What went wrong with it goes to `onError`,
+   * and the core starts without it or with it read only.
+   */
+  async #openDatabase(): Promise<void> {
+    this.#database = await startDatabase(this.#platform, {
+      log: this.#log,
+      warn: (message) => this.#onError(new Error(message)),
+    });
   }
 
   #registerHandlers(): void {
@@ -1206,7 +1239,9 @@ export class ArcueCore {
     }
     this.#offer(asset);
     this.#watchAsset(asset);
-    void this.#load(asset).catch(() => undefined);
+    void this.#load(asset)
+      .catch(() => undefined)
+      .then(() => this.#recordSeen(asset));
     return { assetId: asset.id, shown: shownAs(placed) };
   }
 
@@ -1277,7 +1312,7 @@ export class ArcueCore {
     try {
       if ((await this.#platform.stat(reviewFilePath(move.to))) !== null) return "none";
       if (!(await reviewedModelGone(this.#platform, move.from, move.fromModel))) return "refused";
-      await moveReview(this.#platform, move);
+      await this.#assetKeys.moveReview(move);
       return "moved";
     } catch (error) {
       if (hasCode(error, "not-found")) return "none";
@@ -1336,7 +1371,7 @@ export class ArcueCore {
           if (!(await reviewedModelGone(this.#platform, earlier, from))) {
             throw new ArcueError("conflict", `${basename(from)} still exists, so its review stays with it.`);
           }
-          await moveReview(this.#platform, {
+          await this.#assetKeys.moveReview({
             from: earlier,
             fromModel: from,
             to: asset.location,
@@ -1350,6 +1385,7 @@ export class ArcueCore {
       this.#chats.reload(asset.id);
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic: false });
       await this.#load(asset, true).catch(() => undefined);
+      this.#recordSeen(asset);
     });
   }
 
@@ -1456,6 +1492,30 @@ export class ArcueCore {
       void task().catch(() => undefined);
     });
     asset.retries.set(kind, retry);
+  }
+
+  /**
+   * Records in Arcue's database where the asset's model is, when it has a key, in the background. Callers run it after
+   * the model loads, so it never holds up what the person waits for. A reviews lock another Arcue kept busy makes it
+   * try again later.
+   */
+  #recordSeen(asset: OpenAsset): void {
+    void this.#track(
+      this.#assetKeys.record(asset.session).then(
+        () => this.#retrySucceeded(asset, "seen"),
+        (error: unknown) => {
+          if (hasCode(error, "timeout")) this.#retryLater(asset, "seen", async () => this.#recordSeen(asset));
+          else if (
+            !asset.ending &&
+            !hasCode(error, "conflict") &&
+            !hasCode(error, "forbidden") &&
+            !hasCode(error, "not-found")
+          ) {
+            this.#onError(error);
+          }
+        },
+      ),
+    );
   }
 
   /** Lets the next retry of a kind of work wait one second again, since that work succeeded. */
@@ -1693,7 +1753,7 @@ export class ArcueCore {
           await asset.session.moveTo(location, async () => {
             if (how.kind === "rename") renamed.undo = await this.#renameModel(from, path);
             if (!(await this.#platform.exists(reviewFilePath(asset.location)))) return;
-            await moveReview(this.#platform, {
+            await this.#assetKeys.moveReview({
               from: asset.location,
               fromModel: from,
               to: location,
@@ -1731,6 +1791,7 @@ export class ArcueCore {
       this.registry.emit("asset.updated", { asset: asset.summary });
       this.registry.emit("review.relinked", { assetId: asset.id, from, automatic });
       await this.#load(asset, true).catch(() => undefined);
+      this.#recordSeen(asset);
     });
   }
 

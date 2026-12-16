@@ -215,6 +215,7 @@ export async function startServer(options: ServeOptions): Promise<ArcueServer> {
       appDataDir: fromNativePath(userData),
       startImportWorker: () => startNodeImportWorker(options.importWorkerEntry, options.onError),
       lockTimeoutMs: options.lockTimeoutMs,
+      database: true,
       ...(options.agents
         ? {
             agents: new NodeAgentHost({

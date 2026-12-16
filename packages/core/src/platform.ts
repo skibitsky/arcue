@@ -47,6 +47,37 @@ export interface AgentHost {
   readonly tools?: ToolServer | null;
 }
 
+/** A value SQLite keeps in a column or binds to a `?` parameter. */
+export type SqlValue = null | number | bigint | string | Uint8Array;
+
+/** One row a statement returned, by column name. */
+export type SqlRow = Readonly<Record<string, SqlValue>>;
+
+/**
+ * Arcue's own SQLite database, `arcue.db` in the app data folder, which keeps what belongs to the install rather than to
+ * one model, such as projects and chats. Every core that uses the same app data folder opens the same file in WAL mode:
+ * reading never waits, and a write waits a few seconds at most for another core's write to end, then throws. Calls are
+ * synchronous, so a transaction never spans an `await`. Statements take positional `?` parameters.
+ */
+export interface Database {
+  /** Runs SQL that returns no rows, such as a schema change, `BEGIN` or `COMMIT`. */
+  exec(sql: string): void;
+  /** Runs one statement; `changes` counts the rows it inserted, updated or deleted. */
+  run(sql: string, params?: readonly SqlValue[]): { changes: number };
+  /** The first row one statement returns, or undefined when it returns none. */
+  get(sql: string, params?: readonly SqlValue[]): SqlRow | undefined;
+  /** Every row one statement returns. */
+  all(sql: string, params?: readonly SqlValue[]): SqlRow[];
+  /** Lets go of the file. Calls after it throw. */
+  close(): void;
+  /**
+   * Copies the database, which is on schema `schema`, into a backup file beside it with `VACUUM INTO`, replacing an
+   * earlier backup of that schema, and removes the backups of all but the newest `keep` schemas. Returns the backup's
+   * file name. Absent for a database that is no file of its own.
+   */
+  backUp?(schema: number, keep: number): string;
+}
+
 /**
  * Everything the core needs from its host, and the only way it reaches files, time, workers or the clipboard.
  * Paths are absolute and use "/" separators, such as "/work/game/Hero.fbx", "C:/work/Hero.fbx" or
@@ -107,6 +138,19 @@ export interface Platform {
   writeClipboard(text: string): Promise<void>;
   /** Runs agents, on hosts that can, such as the desktop app. Without it the person cannot chat with an agent. */
   readonly agents?: AgentHost;
+  /**
+   * Opens Arcue's database, on hosts that keep one, such as the desktop app; absent in a browser. The core opens it once
+   * as it starts, holding the lock `database` of `appDataDir`, and closes it as it stops. A file SQLite can't read as a
+   * database is moved aside and a new one starts, which `log` hears about, unless another core has it open. Throws when
+   * the file can't be opened at all, or can't be read while another core has it open.
+   */
+  openDatabase?(log: (message: string) => void): Database;
+  /**
+   * Whether two paths reach the same file or folder, as through a link, or as two spellings of one name on a file
+   * system that ignores case. False when either is missing. Without it, the core takes two paths for one only when they
+   * are spelled alike.
+   */
+  sameFile?(a: string, b: string): Promise<boolean>;
   /**
    * True where files last only while the host runs, as in the web host's memory. The core then keeps no copies of
    * earlier versions, which would only fill that memory, and shows only the versions it holds.

@@ -30,9 +30,16 @@ export interface ReviewMove {
   toModel: string;
   /**
    * Lets the move replace a review at the new place that holds nothing but the versions opening the model recorded, as
-   * when someone continues an earlier review on a model they have just opened.
+   * when someone continues an earlier review on a model they have just opened. The moved review takes the key of the
+   * review it replaces when it has none of its own.
    */
   replaceUntouched?: boolean;
+}
+
+/** The keys a move leaves: the one the moved review keeps, and that of a review it replaced when it differs. */
+export interface MovedKeys {
+  key: string | undefined;
+  replaced: string | undefined;
 }
 
 /**
@@ -43,9 +50,10 @@ export interface ReviewMove {
  * before anything changes, and a failure after the rename moves the folder back. When the model moved to another
  * folder or took another name, the composition's paths are rewritten so they still find the same files, and the ids
  * `review.json` keeps for those files follow them. The caller holds the reviews lock of both locations, which is one
- * lock since a review moves only inside its reviews root.
+ * lock since a review moves only inside its reviews root, and records the keys it returns with `AssetKeys.moved`
+ * before it lets go.
  */
-export async function moveReview(platform: Platform, move: ReviewMove): Promise<void> {
+export async function moveReview(platform: Platform, move: ReviewMove): Promise<MovedKeys> {
   const { from, to } = move;
   const source = reviewFilePath(from);
   await checkReviewPath(platform, from, source);
@@ -56,13 +64,15 @@ export async function moveReview(platform: Platform, move: ReviewMove): Promise<
   const review = parseReview(await platform.readText(source), source);
   checkSavable(review, from);
   const composition = await movedComposition(platform, move, review);
-  await clearTarget(platform, move);
+  const replaced = await clearTarget(platform, move);
+  const key = review.asset.key ?? replaced?.asset.key;
   await prepareArcueFolder(platform, to);
   await platform.rename(from.folder, to.folder);
   const compositionPath = compositionFilePath(to);
   try {
     if (composition.text !== null) await writeReviewFile(platform, to, compositionPath, composition.text);
-    const moved = relabelMembers({ ...review, asset: { ...review.asset, path: to.assetPath } }, composition.labels);
+    const asset = { ...review.asset, path: to.assetPath, ...(key === undefined ? {} : { key }) };
+    const moved = relabelMembers({ ...review, asset }, composition.labels);
     await writeReviewFile(platform, to, reviewFilePath(to), serializeReview(savedReview(moved, review.revision + 1)));
   } catch (error) {
     const undo = async () => {
@@ -78,6 +88,8 @@ export async function moveReview(platform: Platform, move: ReviewMove): Promise<
     throw error;
   }
   await removeEmptyFolders(platform, from);
+  const replacedKey = replaced?.asset.key;
+  return { key, replaced: replacedKey === key ? undefined : replacedKey };
 }
 
 /**
@@ -93,19 +105,22 @@ export function isUntouched(review: ReviewFile): boolean {
   );
 }
 
-async function clearTarget(platform: Platform, move: ReviewMove): Promise<void> {
+/** Clears the review folder at the new place, and returns the untouched review it replaced, if any. */
+async function clearTarget(platform: Platform, move: ReviewMove): Promise<ReviewFile | null> {
   const { folder } = move.to;
   const stat = await platform.stat(folder);
-  if (stat === null) return;
+  if (stat === null) return null;
   const name = basename(move.toModel);
   if (stat.kind !== "directory") throw new ArcueError("conflict", `${folder} is in the way of ${name}'s review.`);
   const entries = await platform.list(folder);
   const log = entries.some((entry) => entry.name === CHANGES_FOLDER);
+  let replaced: ReviewFile | null = null;
   if (entries.length > 0) {
     const hasReview = entries.some((entry) => entry.name === "review.json");
     const onlyReview =
       hasReview && entries.every((entry) => entry.name === "review.json" || entry.name === CHANGES_FOLDER);
-    const untouched = hasReview && (await untouchedReview(platform, move.to));
+    replaced = hasReview ? await untouchedReview(platform, move.to) : null;
+    const untouched = replaced !== null;
     if (!(move.replaceUntouched === true && onlyReview && untouched)) {
       throw new ArcueError(
         "conflict",
@@ -117,14 +132,16 @@ async function clearTarget(platform: Platform, move: ReviewMove): Promise<void> 
   }
   if (log) await platform.remove(joinPath(folder, CHANGES_FOLDER));
   await removeReviewFile(platform, move.to, folder);
+  return replaced;
 }
 
-async function untouchedReview(platform: Platform, location: ReviewLocation): Promise<boolean> {
+async function untouchedReview(platform: Platform, location: ReviewLocation): Promise<ReviewFile | null> {
   const file = reviewFilePath(location);
   try {
-    return isUntouched(parseReview(await platform.readText(file), file));
+    const review = parseReview(await platform.readText(file), file);
+    return isUntouched(review) ? review : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

@@ -7,12 +7,15 @@ export { basename, dirname, findGitRoot, joinPath, normalizePath, pathInside } f
 export type {
   AgentHost,
   Clock,
+  Database,
   DirectoryEntry,
   EntryKind,
   FileChange,
   FileStat,
   ImportWorker,
   Platform,
+  SqlRow,
+  SqlValue,
   Unlock,
 } from "./platform";
 export { ghostFramesText } from "./prompt";

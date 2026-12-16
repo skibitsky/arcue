@@ -86,6 +86,7 @@ export class CoreService {
         appDataDir: fromNativePath(userData),
         startImportWorker: () => startNodeImportWorker(this.#options.importWorkerEntry, this.#onError),
         writeClipboard: (text) => this.#writeClipboard(text),
+        database: true,
         agents: new NodeAgentHost({
           clientVersion: version,
           dataFolder: userData,

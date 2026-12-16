@@ -17,7 +17,7 @@ import { ghostFramesSchema, partViewSchema } from "./view-state";
  * The newest `review.json` format this build knows. Raise it whenever review.json gains a field: a build refuses to
  * save over a review in a newer format than its own, since saving would drop the fields it does not know.
  */
-export const REVIEW_FORMAT = 3;
+export const REVIEW_FORMAT = 4;
 
 const timestampSchema = z.iso.datetime();
 const roundNumberSchema = z.int().positive();
@@ -173,6 +173,12 @@ export const reviewFileSchema = z
       path: z.string().min(1),
       /** The GUID in the Unity `.meta` file beside the model, read on every load and kept when the file goes away. */
       guid: unityGuidSchema.optional(),
+      /**
+       * The model's permanent key, given the first time Arcue needs one, such as when a chat links to the model. This
+       * build gives keys of `assetKeySchema`'s shape and reads any other, so a key a newer Arcue gave never keeps the
+       * review from opening.
+       */
+      key: z.string().min(1).optional(),
     }),
     versions: z.array(assetVersionSchema),
     comments: z.array(commentSchema),

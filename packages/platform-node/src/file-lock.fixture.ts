@@ -8,6 +8,9 @@ import { startBridgeServer } from "./bridge-server";
 import { runningCore } from "./core-connection";
 import type { FileLockOptions } from "./file-lock";
 import { acquireFileLock } from "./file-lock";
+import { fromNativePath } from "./native-paths";
+import { DATABASE_FILE, openNodeDatabase } from "./node-database";
+import { NodePlatform } from "./node-platform";
 import { startFakeCore } from "./test-cores";
 
 type LockSettings = Partial<Omit<FileLockOptions, "label" | "now">>;
@@ -30,6 +33,18 @@ export type FixtureCommand =
   | { mode: "exit"; lock: string; options?: LockSettings }
   | { mode: "open-handle"; path: string }
   | { mode: "watch"; folder: string }
+  /**
+   * Once it gets "go", starts a core on Node with Arcue's database in the data folder, reports the errors it heard of,
+   * and stops.
+   */
+  | { mode: "database-core"; userData: string }
+  /** Writes to Arcue's database in the data folder in a transaction that it holds for `ms`. */
+  | { mode: "database-hold"; userData: string; ms: number }
+  /**
+   * Opens Arcue's database in the data folder and says "open". On "close" it adds a row to its table `note`, closes the
+   * database and says "closed".
+   */
+  | { mode: "database-open"; userData: string }
   /** Starts the bridge of Arcue in the browser on a core in memory once it gets "go". */
   | { mode: "serve-start"; userData: string; url: string }
   /**
@@ -195,6 +210,44 @@ async function main(): Promise<void> {
       }
       await done;
       await started?.close();
+      return;
+    }
+    case "database-core": {
+      await ready();
+      const errors: string[] = [];
+      const core = await ArcueCore.start({
+        platform: new NodePlatform({
+          appDataDir: fromNativePath(command.userData),
+          database: true,
+          startImportWorker: () => {
+            throw new Error("This core imports nothing.");
+          },
+        }),
+        onError: (error) => errors.push(error instanceof Error ? error.message : String(error)),
+      });
+      core.dispose();
+      void send({ errors });
+      return;
+    }
+    case "database-hold": {
+      const db = openNodeDatabase(join(command.userData, DATABASE_FILE), () => undefined);
+      db.exec("BEGIN IMMEDIATE");
+      db.run("CREATE TABLE IF NOT EXISTS held (pid INTEGER)");
+      db.run("INSERT INTO held (pid) VALUES (?)", [process.pid]);
+      await send("held");
+      await sleep(command.ms);
+      db.exec("COMMIT");
+      db.close();
+      return;
+    }
+    case "database-open": {
+      const db = openNodeDatabase(join(command.userData, DATABASE_FILE), () => undefined);
+      const close = received("close");
+      await send("open");
+      await close;
+      db.run("INSERT INTO note (text) VALUES (?)", ["written as it closed"]);
+      db.close();
+      await send("closed");
       return;
     }
     case "exit": {
