@@ -2384,6 +2384,39 @@ describe("a chat across models", () => {
     expect(within(reopened).getAllByRole("button", { name: /^Comment \d/ })).toHaveLength(2);
   });
 
+  it("takes the model a relink handed the chat's key over to as the chat's own, whatever its older lines say", async () => {
+    const before = "asset_01kc0000000000000000000099";
+    const handedOver = stoneChat({
+      items: (stoneChat().items ?? []).map((item) =>
+        item.kind === "model" || item.kind === "user" ? { ...item, asset: before } : item,
+      ),
+    });
+    const elsewhere: FakeChatSeed = {
+      id: "chat_01kc0000000000000000000010",
+      title: "Triangle budget",
+      preview: "How many triangles?",
+      models: [],
+      updatedAt: NOW.getTime() - 120_000,
+      items: [{ kind: "user", id: "u9", text: "How many triangles?", comments: [], delivery: "turn" }],
+    };
+    const { panel, store, session } = await renderChat([handedOver, elsewhere]);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    const message = within(panel).getByText("Fix these").closest(".cm-user") as HTMLElement;
+    expect(within(message).getAllByRole("button", { name: /^Comment \d/ })).toHaveLength(2);
+    act(() => store.openNewTab());
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    await act(async () => {
+      store.openChat(elsewhere.id);
+      await flush();
+    });
+    await act(async () => {
+      store.openChat(CHAT_ID);
+      await flush();
+    });
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+  });
+
   it("gives the count of comments a message carried on a model the chat can't find, in plain words", async () => {
     const lost = { ...stoneChat(), models: [] };
     const items = (lost.items ?? []).map((item) => (item.kind === "user" ? { ...item, asset: "asset_lost" } : item));

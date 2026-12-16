@@ -10,7 +10,7 @@ import type {
 } from "@arcue/protocol";
 import { isAgentPage } from "../agents";
 import type { SessionState } from "./asset-session";
-import { Store } from "./observable";
+import { type Readable, Store } from "./observable";
 
 function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -268,6 +268,11 @@ export function openModelOf(state: Pick<SessionState, "summary" | "review">): Op
   };
 }
 
+/** The models the window's tabs show, by asset id. */
+export type OpenModels = Readonly<Record<string, OpenModel>>;
+
+const NO_OPEN_MODELS = new Store<OpenModels>({});
+
 /** A model a chat is on, by its key, and its path when the window knows it. */
 export interface ChatOn {
   key: string;
@@ -275,17 +280,49 @@ export interface ChatOn {
   path: string | null;
 }
 
+/** The id of the model line the core shows before a message that moves the chat on to another model. */
+export function lineIdOf(itemId: string): string {
+  return `${itemId}:model`;
+}
+
 /**
- * The model the chat is on: its latest model line, named as the chat's state names it when that is the same model, or
- * the chat's state's model when no line is in the part the window has. Null before the chat was on any model.
+ * The model the chat is on: its state's model, the model of its latest message where Arcue last saw it, whatever
+ * older lines say; else its latest model line in the part the window has. Null before the chat was on any model.
  */
 export function chatModelOf(chat: Pick<ChatState, "items" | "model">): ChatOn | null {
   const { model } = chat;
+  if (model) return { key: model.asset, name: model.name, path: model.path };
   const line = chat.items.findLast((item) => item.kind === "model");
-  if (line === undefined || line.asset === model?.asset) {
-    return model ? { key: model.asset, name: model.name, path: model.path } : null;
+  return line?.kind === "model" ? { key: line.asset, name: line.name, path: null } : null;
+}
+
+/**
+ * The model a new message goes on from without a line of its own: the model of the latest line that stays before it.
+ * The line of a message that failed to send moves with that message, so it never counts. The chat's latest line stands
+ * for the chat's model when no tab has its key, as after a relink handed the model's key over. With no line in the part
+ * the window has, the chat's model; with only lines that move, none.
+ */
+function lineModelOf(
+  chat: Pick<ChatState, "items" | "model">,
+  isOpen: (key: string) => boolean,
+): { key: string; path: string | null } | null {
+  const { items, model } = chat;
+  const moving = new Set<string>();
+  let latest = true;
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item?.kind === "user" && item.failed !== undefined) moving.add(lineIdOf(item.id));
+    if (item?.kind !== "model") continue;
+    if (moving.has(item.id)) {
+      latest = false;
+      continue;
+    }
+    if (model && (item.asset === model.asset || (latest && !isOpen(item.asset)))) {
+      return { key: model.asset, path: model.path };
+    }
+    return { key: item.asset, path: null };
   }
-  return { key: line.asset, name: line.name, path: null };
+  return latest && model ? { key: model.asset, path: model.path } : null;
 }
 
 /** Whether a tab shows the model: by key when both have one, else by path. */
@@ -294,10 +331,22 @@ function showsModel(open: OpenModel, model: { key: string | null; path: string |
   return model.path !== null && model.path === open.path;
 }
 
-/** Whether a message from the tab would move the chat on to another model, which a model line marks. */
-export function movesOn(chat: Pick<ChatState, "items" | "model">, shown: OpenModel | null): boolean {
+/** Whether a tab of the window, or the one on screen, shows the model with the key. */
+function opener(shown: OpenModel | null, models: OpenModels): (key: string) => boolean {
+  return (key) => shown?.key === key || Object.values(models).some((model) => model.key === key);
+}
+
+/**
+ * Whether a message from the tab would move the chat on to another model, which a model line marks: its model is not
+ * that of the latest line that stays before it. `models` are the window's tabs; the one on screen counts without them.
+ */
+export function movesOn(
+  chat: Pick<ChatState, "items" | "model">,
+  shown: OpenModel | null,
+  models: OpenModels = {},
+): boolean {
   if (shown === null) return false;
-  const on = chatModelOf(chat);
+  const on = lineModelOf(chat, opener(shown, models));
   return on === null || !showsModel(shown, on);
 }
 
@@ -306,14 +355,18 @@ export function movesOn(chat: Pick<ChatState, "items" | "model">, shown: OpenMod
  * chat's: the tab's model's name, or null. A message on its way counts as sent, so the line shows after it when the tab
  * shows another model than it went with.
  */
-export function pendingModelLine(view: Pick<ChatView, "chat" | "outgoing">, shown: OpenModel | null): string | null {
+export function pendingModelLine(
+  view: Pick<ChatView, "chat" | "outgoing">,
+  shown: OpenModel | null,
+  models: OpenModels = {},
+): string | null {
   const { chat, outgoing } = view;
   if (chat === null || chat.frozen !== null || shown === null) return null;
   const sentFrom = outgoing?.model ?? null;
   if (sentFrom !== null) {
     return sentFrom.assetId === shown.assetId || showsModel(shown, sentFrom) ? null : shown.name;
   }
-  return movesOn(chat, shown) ? shown.name : null;
+  return movesOn(chat, shown, models) ? shown.name : null;
 }
 
 /** A message the person sent that the chat shows before the core does. */
@@ -399,6 +452,8 @@ export class ChatSession {
   readonly chatId: string;
   readonly state = new Store<ChatView>(EMPTY_CHAT_VIEW);
   readonly #client: CoreClient;
+  /** The models the window's tabs show, which tell whether a message moves the chat on. */
+  readonly #models: Readable<OpenModels>;
   /** When a page that failed to read may be asked for again. */
   #earlierAfter = 0;
   /** Whether something showed the chat, so that it is read again after a reconnect, also when its first read failed. */
@@ -413,9 +468,10 @@ export class ChatSession {
   readonly #running = new Map<string, Promise<void>>();
   readonly #answering = new Map<string, Promise<boolean>>();
 
-  constructor(chatId: string, client: CoreClient) {
+  constructor(chatId: string, client: CoreClient, models: Readable<OpenModels> = NO_OPEN_MODELS) {
     this.chatId = chatId;
     this.#client = client;
+    this.#models = models;
   }
 
   /**
@@ -586,7 +642,7 @@ export class ChatSession {
           },
           at: Date.now(),
           model,
-          line: model !== null && chat !== null && movesOn(chat, model) ? model.name : null,
+          line: model !== null && chat !== null && movesOn(chat, model, this.#models.get()) ? model.name : null,
         }
       : null;
     this.state.patch({ sending: true, error: null, outgoing });

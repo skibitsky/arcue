@@ -566,7 +566,8 @@ function Conversation({
   const sendsTurn = (outgoing !== null && outgoing.item.delivery === "turn") || retrying !== null;
   const running = (state !== null && state.status !== "idle") || sendsTurn;
   const comes = useSelect(store.bringing, (view) => view.chatId === chat.chatId);
-  const pending = useSelect(chat.state, (view) => (comes ? null : pendingModelLine(view, model)));
+  const models = useSelect(store.models, (open) => open);
+  const pending = useSelect(chat.state, (view) => (comes ? null : pendingModelLine(view, model, models)));
   const entries = useMemo(() => {
     const items = [...earlierItems, ...(stateItems ?? [])].flatMap((item) =>
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
@@ -583,6 +584,8 @@ function Conversation({
     return shownEntries;
   }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, running, pending]);
   const lastItem = entries.findLastIndex((entry) => entry.kind !== "line");
+  const lastLine = entries.findLastIndex((entry) => entry.kind === "item" && entry.item.kind === "model");
+  const chatModel = state?.model ?? null;
   useLayoutEffect(() => {
     if (!outgoing) return;
     pinned.current = true;
@@ -662,6 +665,7 @@ function Conversation({
                   last={index === lastItem}
                   idle={idle && !waiting}
                   context={context}
+                  chatModel={entry.item.kind === "user" && index > lastLine ? chatModel : null}
                 />
               </li>
             ),

@@ -370,7 +370,7 @@ export class WorkspaceStore {
   chat(chatId: string): ChatSession {
     let chat = this.#chats.get(chatId);
     if (chat) return chat;
-    chat = new ChatSession(chatId, this.client);
+    chat = new ChatSession(chatId, this.client, this.models);
     this.#chats.set(chatId, chat);
     this.#trimChats();
     return chat;

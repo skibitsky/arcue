@@ -1276,7 +1276,10 @@ describe("a chat across models", () => {
     store.openNewTab();
     const chat = store.chat(chatSeed(2).id);
     await chat.load();
-    chat.apply(2, [{ type: "item", item: { kind: "model", id: "m9", asset: STONE_KEY, name: "StoneResonator.fbx" } }]);
+    chat.apply(2, [
+      { type: "item", item: { kind: "model", id: "m9", asset: STONE_KEY, name: "StoneResonator.fbx" } },
+      { type: "state", ...IDLE, model: STONE_MODEL },
+    ]);
     store.openChat(chatSeed(2).id);
     expect(store.state.get().active).toBe(session.assetId);
     expect(calls(client, "asset.open")).toHaveLength(1);
