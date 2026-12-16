@@ -292,6 +292,32 @@ describe("a chat across models", () => {
     expect(state.model).toMatchObject({ name: "Rock.fbx" });
   });
 
+  it("names the model each waiting message is about, in the chat's queue and as it is taken out", async () => {
+    const { test, finish } = await held({ files: PROPS });
+    const rock = await openAsset(test, ROCK);
+    await test.send("Start");
+    await test.settle();
+    await test.send("On the rock", { assetId: rock, when: "queue" });
+    await test.send("With no model", { assetId: null, when: "queue" });
+    await test.send("On the hero", { when: "queue" });
+    const rockKey = await test.core.assetKey(rock);
+    const hero = await test.core.assetKey(test.assetId);
+    const { queue } = await test.state();
+    expect(queue.map(({ text, asset }) => ({ text, asset }))).toEqual([
+      { text: "On the rock", asset: rockKey },
+      { text: "With no model", asset: undefined },
+      { text: "On the hero", asset: hero },
+    ]);
+    const taken = await test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: queue[0]?.id ?? "" });
+    expect(taken.queued).toEqual({ id: queue[0]?.id, text: "On the rock", asset: rockKey });
+    finish();
+    await test.settle();
+    finish();
+    await test.settle();
+    finish();
+    await test.untilIdle();
+  });
+
   it("follows a model renamed between messages, in the chat and the list, without a new model line", async () => {
     const test = await setupChat();
     const moved: EventPayload<"chat.model">[] = [];

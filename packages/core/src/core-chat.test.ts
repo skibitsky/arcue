@@ -669,7 +669,7 @@ describe("chat", () => {
     await test.send("Never mind", { when: "queue" });
     const [queued] = (await test.state()).queue;
     expect(await test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: queued?.id ?? "" })).toEqual({
-      queued: { id: queued?.id, text: "Never mind" },
+      queued: { id: queued?.id, text: "Never mind", asset: await test.core.assetKey(test.assetId) },
     });
     expect((await test.state()).queue).toEqual([]);
   });

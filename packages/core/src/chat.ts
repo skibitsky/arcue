@@ -569,7 +569,7 @@ export class ChatService {
     if (chat.queue.length === 0) chat.state = { ...chat.state, paused: false };
     this.#setState(chat, {});
     this.#save(chat);
-    return { id: removed.id, text: removed.text };
+    return shownQueued(removed);
   }
 
   answer(chatId: string, itemId: string, answer: ChatAnswer): void {
@@ -2225,9 +2225,7 @@ export class ChatService {
 
   /** The queue as windows show it, marking messages that carry comments already saved as sent. */
   #shownQueue(chat: Chat): ChatQueued[] {
-    return chat.queue.flatMap(({ id, text, input, itemId, comments }) =>
-      itemId !== undefined ? [] : input !== null && comments.length > 0 ? [{ id, text, held: true }] : [{ id, text }],
-    );
+    return chat.queue.flatMap((entry) => (entry.itemId !== undefined ? [] : [shownQueued(entry)]));
   }
 
   /**
@@ -2761,6 +2759,16 @@ function headWithKeys(head: Head, keys: ReadonlyMap<string, string>): Head {
         : item,
     ),
     ...(head.asset === undefined ? {} : { asset: key(head.asset) }),
+  };
+}
+
+/** A waiting message as windows show it: its model, and whether it carries comments already saved as sent. */
+function shownQueued({ id, text, input, comments, asset }: Queued): ChatQueued {
+  return {
+    id,
+    text,
+    ...(input !== null && comments.length > 0 ? { held: true } : {}),
+    ...(asset === null ? {} : { asset }),
   };
 }
 
