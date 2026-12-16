@@ -252,6 +252,32 @@ describe("view commands", () => {
 });
 
 describe("comments", () => {
+  it("never labels an old pin or stroke with the new model version while its scene is loading", async () => {
+    const { client, session, viewport } = await openStone();
+    const shown = Promise.withResolvers<void>();
+    const original = viewport.setScene.bind(viewport);
+    viewport.setScene = async (scene) => {
+      await shown.promise;
+      await original(scene);
+    };
+    const version = session.state.get().version;
+    await client.simulateExport(session.assetId);
+    await flush();
+    expect(session.state.get().version).not.toBe(version);
+    expect(session.showsCurrentScene()).toBe(false);
+    viewport.emit("pinPlaced", { anchor: POINT });
+    expect(session.state.get().box).toBeNull();
+    viewport.emit("regionPainted", {
+      overlayId: null,
+      anchor: { kind: "region", mesh: POINT.mesh, vertices: [[1, 3]], triangles: [[0, 0]] },
+    });
+    expect(session.state.get().box).toBeNull();
+    shown.resolve();
+    await flush();
+    viewport.emit("pinPlaced", { anchor: POINT });
+    expect(session.state.get().box).toMatchObject({ anchorVersion: session.state.get().version, target: POINT });
+  });
+
   it("opens a box on a pin, then creates the comment with context, screenshot and version", async () => {
     const { client, session, viewport } = await openStone();
     viewport.emit("pinPlaced", { anchor: POINT });
@@ -404,6 +430,22 @@ describe("comments", () => {
     expect(update).toMatchObject({ time: { kind: "none" }, version: "3f9a2c1" });
     expect(update).toHaveProperty("context");
     expect(update).toHaveProperty("screenshot");
+  });
+
+  it("keeps the screenshot's version when the model reloads while a time edit encodes", async () => {
+    const { client, session, viewport } = await openStone();
+    session.selectComment("c7");
+    session.removeBoxChip("time");
+    const encoding = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    viewport.screenshot = () => encoding.promise;
+    const version = session.state.get().version;
+    const saved = session.submitBox();
+    await client.simulateExport(session.assetId);
+    await flush();
+    expect(session.state.get().version).not.toBe(version);
+    encoding.resolve(new Uint8Array([137, 80, 78, 71]));
+    await saved;
+    expect(client.calls.find((call) => call.name === "comment.update")?.input).toMatchObject({ version });
   });
 
   it("reopens a resolved comment with a follow-up", async () => {

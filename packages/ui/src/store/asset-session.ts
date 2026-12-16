@@ -486,8 +486,12 @@ export class AssetSession {
     viewport.setLoop(loop);
     viewport.setHighlight(this.#highlightedMeshes());
     const unsubscribers = [
-      viewport.on("pinPlaced", ({ anchor }) => this.#openNew(anchor)),
-      viewport.on("regionPainted", ({ overlayId, anchor }) => this.#onRegionPainted(overlayId, anchor)),
+      viewport.on("pinPlaced", ({ anchor }) => {
+        if (this.showsCurrentScene()) this.#openNew(anchor);
+      }),
+      viewport.on("regionPainted", ({ overlayId, anchor }) => {
+        if (this.showsCurrentScene()) this.#onRegionPainted(overlayId, anchor);
+      }),
       viewport.on("overlayClicked", ({ id }) => {
         if (id !== NEW_COMMENT_OVERLAY) this.selectComment(id);
       }),
@@ -1516,24 +1520,15 @@ export class AssetSession {
     target: SpatialAnchor | null,
     anchorVersion: string | null,
   ): Promise<string> {
-    const capture = await this.#capture(time, target);
+    const capture = await this.#capture(time, target, anchorVersion);
     const { commentId } = await this.#client.execute("comment.create", {
       assetId: this.assetId,
       text,
       time,
       target,
       ...capture,
-      parts: this.state.get().parts,
-      version: this.#versionFor(target, anchorVersion),
     });
     return commentId;
-  }
-
-  /** The version a time or target was picked on: the target's when there is one, otherwise the version on screen. */
-  #versionFor(target: SpatialAnchor | null, anchorVersion: string | null): string {
-    const version = (target ? anchorVersion : null) ?? this.state.get().version;
-    if (!version) throw new ArcueError("unavailable", "The model is not loaded yet.");
-    return version;
   }
 
   async #saveEdit(box: CommentBox, text: string): Promise<void> {
@@ -1550,19 +1545,19 @@ export class AssetSession {
       ...(timeChanged ? { time: box.time } : {}),
       ...(targetChanged ? { target: box.target } : {}),
       ...(timeChanged || targetChanged
-        ? {
-            ...(await this.#capture(box.time, box.target)),
-            parts: this.state.get().parts,
-            version: this.#versionFor(targetChanged ? box.target : null, box.anchorVersion),
-          }
+        ? await this.#capture(box.time, box.target, targetChanged ? box.anchorVersion : null)
         : {}),
     };
     await this.#client.execute("comment.update", input);
   }
 
-  async #capture(time: TimeSelection, target: SpatialAnchor | null) {
+  async #capture(time: TimeSelection, target: SpatialAnchor | null, anchorVersion: string | null) {
     const viewport = this.#viewport;
-    if (!viewport) throw new ArcueError("unavailable", "The 3D view is not ready yet.");
+    const { version, parts } = this.state.get();
+    if (!viewport || !version || !this.showsCurrentScene())
+      throw new ArcueError("unavailable", "The 3D view is not ready yet.");
+    if (target && anchorVersion && anchorVersion !== version)
+      throw new ArcueError("conflict", "The model changed since you picked this spot.");
     const camera = viewport.getCamera();
     const context = viewport.computeContext(target, time);
     const ghosts = target ? viewport.ghostFrames({ time }) : null;
@@ -1575,6 +1570,8 @@ export class AssetSession {
         })
       : null;
     return {
+      version,
+      parts,
       camera,
       context,
       screenshot,
