@@ -1458,25 +1458,31 @@ export class ChatService {
 
   /**
    * The model line the message `itemId` on the model shows with, last in the conversation: none for a message on no
-   * model, or on the model of the latest line that stays before it. The line of a message that failed to send moves and
-   * goes with it, so it never counts.
+   * model, or on the model of the latest line before it besides its own, unless that line is a failed message's, which
+   * moves or goes with that message. Windows hide a line on the model of the line before it.
    */
   #lineFor(chat: Chat, key: string | null, itemId: string): Extract<ChatItem, { kind: "model" }> | null {
+    if (key === null) return null;
     const own = lineIdOf(itemId);
-    if (key === null || key === this.#stayingLine(chat, own)) return null;
+    const latest = chat.state.items.findLast((item) => item.kind === "model" && item.id !== own);
+    const on = latest?.kind === "model" ? latest.asset : chat.lineKey;
+    if (key === on && (latest === undefined || !this.#movingLines(chat).has(latest.id))) return null;
     return { kind: "model", id: own, asset: key, name: this.#modelOf(chat, key)?.name ?? "Model" };
   }
 
+  /** The model lines of the messages that failed to send, which move or go with them. */
+  #movingLines(chat: Chat): Set<string> {
+    return new Set(chat.queue.flatMap((entry) => (entry.itemId === undefined ? [] : [lineIdOf(entry.itemId)])));
+  }
+
   /**
-   * The model of the latest model line that stays where it is, besides the line `except`: the latest the conversation
-   * shows that is no line of a message that failed to send, which moves with that message; else, when the part the
-   * chat holds shows none, the latest line of a message that reached the agent.
+   * The model of the latest model line that stays where it is: the latest the conversation shows that is no line of a
+   * message that failed to send; else, when the part the chat holds shows none, the latest line of a message that
+   * reached the agent.
    */
-  #stayingLine(chat: Chat, except: string | null = null): string | null {
-    const moving = new Set(chat.queue.flatMap((entry) => (entry.itemId === undefined ? [] : [lineIdOf(entry.itemId)])));
-    const latest = chat.state.items.findLast(
-      (item) => item.kind === "model" && item.id !== except && !moving.has(item.id),
-    );
+  #stayingLine(chat: Chat): string | null {
+    const moving = this.#movingLines(chat);
+    const latest = chat.state.items.findLast((item) => item.kind === "model" && !moving.has(item.id));
     return latest?.kind === "model" ? latest.asset : chat.lineKey;
   }
 

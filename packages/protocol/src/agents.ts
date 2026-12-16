@@ -144,8 +144,8 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("agent"), id: itemIdSchema, text: z.string() }),
   /**
    * The chat moved on to a model, by its permanent key and its file name then: the messages after it are about it. The
-   * line shows just before the message that brought it, the chat's first with a model or one on another model than the
-   * line before, with that message's id and ":model".
+   * line shows just before the message that brought it, with that message's id and ":model", as `ChatState.model`
+   * says. A window hides it when the line before it is on the same model.
    */
   z.object({ kind: z.literal("model"), id: itemIdSchema, asset: z.string().min(1), name: z.string() }),
   z.object({
@@ -248,9 +248,10 @@ export const chatStateSchema = z.object({
   /**
    * The model of the chat's latest model line that stays, where Arcue last saw it: the model its latest message with a
    * model was about, besides messages that failed to send, whose lines move with them. Null before the chat's first
-   * message with a model. A message gets a model line when its model differs from the latest line in `items` that is
-   * not the line of a message that failed to send (`<id>:model` for a user item `<id>` with `failed`), or from this
-   * model when `items` show no such line.
+   * message with a model. A message on a model gets a model line when the latest line in `items` is on another model
+   * or is the line of a message that failed to send (`<id>:model` for a user item `<id>` with `failed`), which moves or
+   * goes with it; with no line in `items`, when it is not on this model. A window hides a line on the same model as the
+   * line before it, so a message shows a line when its model differs from the latest line before it.
    */
   model: chatModelSchema.nullable().default(null),
 });

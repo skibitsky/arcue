@@ -36,6 +36,11 @@ function lines(items: readonly ChatItem[]): string[] {
   return items.flatMap((item) => (item.kind === "model" ? [item.name] : []));
 }
 
+/** The ids of the model lines and messages, in order. */
+function shownIds(items: readonly ChatItem[]): string[] {
+  return items.flatMap((item) => (item.kind === "model" || item.kind === "user" ? [item.id] : []));
+}
+
 /** A setup whose turns wait for `finish`, and whose chats are named at once. */
 async function held(more: Parameters<typeof setupChat>[0] = {}): Promise<{ test: ChatTest; finish(): void }> {
   const turns: TurnScript[] = [];
@@ -239,7 +244,7 @@ describe("a chat across models", () => {
     });
   });
 
-  it("gives a message a model line only when its model differs from the latest line that stays, not a failed message's", async () => {
+  it("gives a message after a failed one on another model a line of its own model, which stays when that one goes", async () => {
     const test = await setupChat({ files: PROPS });
     const rock = await openAsset(test, ROCK);
     const hero = await test.core.assetKey(test.assetId);
@@ -253,23 +258,34 @@ describe("a chat across models", () => {
     test.fake().refuseTurn = () => null;
     await test.send("Two", { itemId: "arcue:user:two" });
     state = await test.untilIdle();
-    expect(state.items.filter((item) => item.kind === "model").map((item) => item.id)).toEqual([
+    expect(shownIds(state.items)).toEqual([
       "arcue:user:one:model",
+      "arcue:user:one",
       "arcue:user:rock:model",
+      "arcue:user:rock",
+      "arcue:user:two:model",
+      "arcue:user:two",
     ]);
+    expect(state.items.find((item) => item.id === "arcue:user:two:model")).toEqual(modelLine("arcue:user:two", hero));
     expect(state.model).toMatchObject({ asset: hero });
 
     await test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: "arcue:user:rock" });
     state = await test.state();
-    expect(userTexts(state.items)).toEqual(["One", "Two"]);
-    expect(lines(state.items)).toEqual(["Hero.fbx"]);
+    expect(shownIds(state.items)).toEqual([
+      "arcue:user:one:model",
+      "arcue:user:one",
+      "arcue:user:two:model",
+      "arcue:user:two",
+    ]);
+    expect(state.model).toMatchObject({ asset: hero });
+    await test.send("Three", { itemId: "arcue:user:three" });
     await test.send("On the rock again", { assetId: rock, itemId: "arcue:user:rock2" });
     state = await test.untilIdle();
-    expect(lines(state.items)).toEqual(["Hero.fbx", "Rock.fbx"]);
+    expect(lines(state.items)).toEqual(["Hero.fbx", "Hero.fbx", "Rock.fbx"]);
     expect(state.model).toMatchObject({ name: "Rock.fbx" });
   });
 
-  it("moves a failed message's model line with it when it is sent again, after messages on the model before it", async () => {
+  it("moves a failed message to the end with its line when it is sent again, after a message with a line of its own", async () => {
     const test = await setupChat({ files: PROPS });
     const rock = await openAsset(test, ROCK);
     await test.send("One", { itemId: "arcue:user:one" });
@@ -282,14 +298,66 @@ describe("a chat across models", () => {
     await test.untilIdle();
     await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:rock" });
     const state = await test.untilIdle();
-    expect(state.items.filter((item) => item.kind === "model" || item.kind === "user").map((item) => item.id)).toEqual([
+    expect(shownIds(state.items)).toEqual([
       "arcue:user:one:model",
       "arcue:user:one",
+      "arcue:user:two:model",
       "arcue:user:two",
       "arcue:user:rock:model",
       "arcue:user:rock",
     ]);
     expect(state.model).toMatchObject({ name: "Rock.fbx" });
+  });
+
+  it("gives a message on a failed message's model a line of its own, which it keeps as the chat opens again and that one moves", async () => {
+    const test = await setupChat({ files: PROPS });
+    const rock = await openAsset(test, ROCK);
+    const rockKey = await test.core.assetKey(rock);
+    await test.send("One", { itemId: "arcue:user:one" });
+    await test.untilIdle();
+    test.fake().refuseTurn = () => new FakeRpcError(-32603, "Codex had a problem.");
+    await test.send("On the rock", { assetId: rock, itemId: "arcue:user:rock" });
+    await test.untilIdle();
+    test.fake().refuseTurn = () => null;
+    await test.send("Rock two", { assetId: rock, itemId: "arcue:user:rock2" });
+    let state = await test.untilIdle();
+    expect(shownIds(state.items)).toEqual([
+      "arcue:user:one:model",
+      "arcue:user:one",
+      "arcue:user:rock:model",
+      "arcue:user:rock",
+      "arcue:user:rock2:model",
+      "arcue:user:rock2",
+    ]);
+    expect(state.items.find((item) => item.id === "arcue:user:rock2:model")).toEqual(
+      modelLine("arcue:user:rock2", rockKey, "Rock.fbx"),
+    );
+    await test.send("Rock three", { assetId: rock, itemId: "arcue:user:rock3" });
+    state = await test.untilIdle();
+    expect(state.items.some((item) => item.id === "arcue:user:rock3:model")).toBe(false);
+
+    const later = await restartChat(test);
+    state = await later.state();
+    expect(shownIds(state.items)).toEqual([
+      "arcue:user:one:model",
+      "arcue:user:one",
+      "arcue:user:rock2:model",
+      "arcue:user:rock2",
+      "arcue:user:rock3",
+      "arcue:user:rock:model",
+      "arcue:user:rock",
+    ]);
+    await later.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:rock" });
+    state = await later.untilIdle();
+    expect(shownIds(state.items)).toEqual([
+      "arcue:user:one:model",
+      "arcue:user:one",
+      "arcue:user:rock2:model",
+      "arcue:user:rock2",
+      "arcue:user:rock3",
+      "arcue:user:rock",
+    ]);
+    expect(state.model).toMatchObject({ asset: rockKey });
   });
 
   it("names the model each waiting message is about, in the chat's queue and as it is taken out", async () => {
