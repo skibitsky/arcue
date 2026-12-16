@@ -2,6 +2,7 @@ import type { CompositionFile, ReviewFile, RoundData } from "@arcue/protocol";
 import type { Importer } from "@arcue/scene";
 import { describe, expect, it, vi } from "vitest";
 import type { ArcueCore } from "./core";
+import { parseJsonc } from "./jsonc";
 import { emptyReview, serializeReview } from "./review-store";
 import type { FakeAssetSpec, FakeWindow, SecondCore, TestCore } from "./test-support";
 import {
@@ -520,7 +521,7 @@ describe("two cores and the settings", () => {
       b.core.client.execute("settings.set", { coordinates: "z-up-blender" }),
     ]);
     const both = { authorName: "Ana", coordinates: "z-up-blender" };
-    await expect(readJson(a.platform, SETTINGS)).resolves.toEqual(both);
+    expect(parseJsonc(await a.platform.readText(SETTINGS))).toMatchObject(both);
     await vi.waitFor(async () => {
       await expect(a.core.client.query("settings.get", {})).resolves.toEqual(both);
       await expect(b.core.client.query("settings.get", {})).resolves.toEqual(both);

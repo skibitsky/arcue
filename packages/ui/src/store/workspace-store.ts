@@ -9,7 +9,7 @@ import type {
   FileRole,
   IncomingRequest,
   Settings,
-  VersionSettings,
+  VersionHistorySettings,
   ViewLayout,
   ViewState,
 } from "@arcue/protocol";
@@ -692,15 +692,21 @@ export class WorkspaceStore {
   }
 
   /** Sets how many versions of each model Arcue keeps copies of, or how much space they may take. */
-  async setVersions(change: VersionSettings): Promise<void> {
+  async setVersionHistory(change: VersionHistorySettings): Promise<void> {
     const previous = this.state.get().settings;
     if (!previous) return;
-    const versions: VersionSettings = { ...previous.versions, ...change };
-    if (previous.versions?.keep === versions.keep && previous.versions?.limitMB === versions.limitMB) return;
-    const optimistic = { ...previous, versions };
+    const versionHistory: VersionHistorySettings = { ...previous.versionHistory, ...change };
+    const before = previous.versionHistory;
+    if (
+      before?.maxVersionsPerModel === versionHistory.maxVersionsPerModel &&
+      before?.maxMegabytesPerModel === versionHistory.maxMegabytesPerModel
+    ) {
+      return;
+    }
+    const optimistic = { ...previous, versionHistory };
     this.state.patch({ settings: optimistic });
     try {
-      this.state.patch({ settings: await this.client.execute("settings.set", { versions: change }) });
+      this.state.patch({ settings: await this.client.execute("settings.set", { versionHistory: change }) });
     } catch (error) {
       if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
       this.notify({ message: messageOf(error), kind: "alert" });

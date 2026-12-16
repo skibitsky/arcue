@@ -524,6 +524,12 @@ describe("chat", () => {
     const plain = without.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(plain).not.toHaveProperty("config");
     expect(plain.developerInstructions).not.toContain("MCP server");
+    for (const instructions of [thread.developerInstructions, plain.developerInstructions]) {
+      expect(instructions).toContain(
+        "Arcue's own settings are in /app-data/settings.json, with a comment above each one",
+      );
+      expect(instructions).toContain("leave each agent's connected and ownSignIn to Arcue");
+    }
   });
 
   it("logs each turn with its timings: the message, the first text, every step and how the turn ended", async () => {

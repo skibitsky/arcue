@@ -1267,15 +1267,15 @@ describe("Workspace", () => {
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "100" }));
     await act(() => flush());
     expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
-      versions: { keep: 100 },
+      versionHistory: { maxVersionsPerModel: 100 },
     });
     await user.click(within(dialog).getByRole("button", { name: "Space for versions: 2 GB" }));
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "500 MB" }));
     await act(() => flush());
     expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
-      versions: { limitMB: 500 },
+      versionHistory: { maxMegabytesPerModel: 500 },
     });
-    expect(store.state.get().settings?.versions).toEqual({ keep: 100, limitMB: 500 });
+    expect(store.state.get().settings?.versionHistory).toEqual({ maxVersionsPerModel: 100, maxMegabytesPerModel: 500 });
     expect(within(dialog).getByText(/the original is always kept/)).toBeTruthy();
   });
 
