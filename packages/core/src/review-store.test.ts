@@ -1,14 +1,8 @@
 import { REVIEW_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { MemoryPlatform } from "./memory-platform";
-import {
-  emptyReview,
-  loadReview,
-  locateReview,
-  parseReview,
-  prepareArcueFolder,
-  serializeReview,
-} from "./review-store";
+import { emptyReview, loadReview, locateReview, parseReview, serializeReview } from "./review-store";
+import { lockReviews } from "./review-writer";
 
 describe("locateReview", () => {
   const platform = new MemoryPlatform({
@@ -116,7 +110,7 @@ describe("prepareArcueFolder", () => {
     });
     await platform.mkdir("/elsewhere");
     const location = await locateReview(platform, "/work/game/Assets/Hero.fbx");
-    await prepareArcueFolder(platform, location);
+    await lockReviews(platform, location, (writer) => writer.prepareArcueFolder());
     await expect(platform.list("/elsewhere")).resolves.toEqual([]);
   });
 
@@ -125,11 +119,11 @@ describe("prepareArcueFolder", () => {
       files: { "/work/game/.git/HEAD": "ref", "/work/game/.arcue/objects/.gitignore": "*\n" },
     });
     const location = await locateReview(platform, "/work/game/Assets/Hero.fbx");
-    await prepareArcueFolder(platform, location);
+    await lockReviews(platform, location, (writer) => writer.prepareArcueFolder());
     await expect(platform.readText("/work/game/.arcue/.gitignore")).resolves.toBe("*\n");
     await platform.remove("/work/game/.arcue/.gitignore");
     await platform.writeFile("/work/game/.arcue/reviews/README.md", "shared");
-    await prepareArcueFolder(platform, location);
+    await lockReviews(platform, location, (writer) => writer.prepareArcueFolder());
     await expect(platform.exists("/work/game/.arcue/.gitignore")).resolves.toBe(false);
   });
 });

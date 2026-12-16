@@ -2,7 +2,7 @@ import type { ReviewFile } from "@arcue/protocol";
 import { ArcueError, COMPOSITION_FILE_NAME, REVIEW_FORMAT, reviewFileSchema, reviewFormat } from "@arcue/protocol";
 import { insideWithoutLinks } from "./links";
 import { basename, joinPath, normalizePath, pathInside } from "./paths";
-import type { Platform, Unlock } from "./platform";
+import type { Platform } from "./platform";
 
 export const REVIEW_SCHEMA_VERSION = 1;
 
@@ -76,11 +76,6 @@ function rootless(path: string): string {
   return path.slice(1);
 }
 
-/** Holds the lock of the reviews root the location is in. Every write and move under that root holds it. */
-export function lockReviews(platform: Platform, location: ReviewLocation): Promise<Unlock> {
-  return platform.lock(location.workspaceRoot ?? platform.appDataDir, REVIEWS_LOCK);
-}
-
 /** The model a review is for, as an absolute path. */
 export function modelPathOf(location: ReviewLocation): string {
   return location.workspaceRoot === null ? location.assetPath : joinPath(location.workspaceRoot, location.assetPath);
@@ -100,37 +95,6 @@ export async function checkReviewPath(platform: Platform, location: ReviewLocati
   if (pathInside(location.folder, path) === null || !(await insideWithoutLinks(platform, root, path))) {
     throw new ArcueError("conflict", `${path} is outside the review folder or reached through a symbolic link.`);
   }
-}
-
-export async function writeReviewFile(
-  platform: Platform,
-  location: ReviewLocation,
-  path: string,
-  data: string | Uint8Array,
-): Promise<void> {
-  await checkReviewPath(platform, location, path);
-  await platform.writeFileAtomic(path, data);
-}
-
-export async function removeReviewFile(platform: Platform, location: ReviewLocation, path: string): Promise<void> {
-  await checkReviewPath(platform, location, path);
-  await platform.remove(path);
-}
-
-/**
- * Call before writing into a review folder. When the repository has no `.arcue/` folder yet, or only one that a failed
- * first write left empty, or that holds only the objects folder, which copies written before the reviews lock may have
- * made, it writes `.arcue/.gitignore` containing `*`, so git ignores the reviews until someone deletes that file to
- * share them. An `.arcue/` folder with anything else in it, or a link, is left as it is, the repository's own
- * `.gitignore` is never touched, and outside a repository nothing happens.
- */
-export async function prepareArcueFolder(platform: Platform, location: ReviewLocation): Promise<void> {
-  if (location.workspaceRoot === null) return;
-  const folder = joinPath(location.workspaceRoot, ARCUE_FOLDER);
-  const stat = await platform.stat(folder);
-  if (stat !== null && stat.kind !== "directory") return;
-  if (stat !== null && (await platform.list(folder)).some((entry) => entry.name !== OBJECTS_FOLDER)) return;
-  await platform.writeFileAtomic(joinPath(folder, ".gitignore"), "*\n");
 }
 
 /** The asset's composition file, which the review folder keeps beside `review.json`, so nothing lands beside the model. */

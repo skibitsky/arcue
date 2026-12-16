@@ -2,8 +2,9 @@ import type { Comment, CompositionFile, ReviewFile } from "@arcue/protocol";
 import { REVIEW_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { MemoryPlatform } from "./memory-platform";
-import { moveReview, relabelMembers } from "./review-move";
+import { moveReview as moveLockedReview, type ReviewMove, relabelMembers } from "./review-move";
 import { emptyReview, reviewLocationIn, serializeReview } from "./review-store";
+import { lockReviews } from "./review-writer";
 import { camera } from "./test-support";
 
 const REPO = "/work/game";
@@ -95,7 +96,27 @@ function files(review: ReviewFile = reviewWith([comment({})])): Record<string, s
 
 const move = { from: at(OLD_MODEL), fromModel: OLD_MODEL, to: at(NEW_MODEL), toModel: NEW_MODEL };
 
+function moveReview(platform: MemoryPlatform, move: ReviewMove) {
+  return lockReviews(platform, move.to, (writer) => moveLockedReview(platform, writer, move));
+}
+
 describe("moveReview", () => {
+  it("refuses another root or destination before clearing the target", async () => {
+    const platform = new MemoryPlatform({ files: files() });
+    await platform.mkdir(NEW);
+    const other = reviewLocationIn(platform.appDataDir, null, "/files/Hero.fbx");
+    await lockReviews(platform, move.to, async (writer) => {
+      await expect(moveLockedReview(platform, writer, { ...move, from: other })).rejects.toMatchObject({
+        code: "internal",
+      });
+    });
+    await lockReviews(platform, move.from, async (writer) => {
+      await expect(moveLockedReview(platform, writer, move)).rejects.toMatchObject({ code: "internal" });
+    });
+    await expect(platform.exists(NEW)).resolves.toBe(true);
+    await expect(platform.exists(`${OLD}/review.json`)).resolves.toBe(true);
+  });
+
   it("refuses a review root replaced by a symlink before moving a review", async () => {
     const platform = new MemoryPlatform({ files: files() });
     await platform.rename(`${REPO}/.arcue/reviews`, "/outside/reviews");

@@ -5,6 +5,7 @@ import { joinPath } from "./paths";
 import type { Platform } from "./platform";
 import type { ReviewLocation } from "./review-store";
 import { ARCUE_FOLDER, OBJECTS_FOLDER } from "./review-store";
+import type { ReviewWriter } from "./review-writer";
 
 /** How old an object must be before a collection may remove it, so one written for a change not yet recorded stays. */
 export const OBJECT_GRACE_MS = 60 * 60 * 1000;
@@ -114,11 +115,8 @@ export async function changeLogsUnder(platform: Platform, root: string): Promise
  * Removes the objects no change log under the reviews root keeps, once they are older than `OBJECT_GRACE_MS`. The
  * caller holds the root's reviews lock. Returns how many it removed. A log it can't read rejects, and removes nothing.
  */
-export async function collectObjects(
-  platform: Platform,
-  location: ReviewLocation,
-  limits: KeepLimits,
-): Promise<number> {
+export async function collectObjects(platform: Platform, writer: ReviewWriter, limits: KeepLimits): Promise<number> {
+  const location = writer.location;
   const folder = await copiesFolder(platform, location);
   if (folder === null || (await platform.stat(folder))?.kind !== "directory") return 0;
   const sizes = new Map<string, number>();
@@ -142,7 +140,7 @@ export async function collectObjects(
     const path = joinPath(folder, name);
     const stat = await platform.stat(path);
     if (stat?.kind !== "file" || now - stat.modifiedMs < OBJECT_GRACE_MS) continue;
-    await platform.remove(path);
+    await writer.removeObject(name);
     removed++;
   }
   return removed;

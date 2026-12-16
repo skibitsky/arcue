@@ -7,6 +7,7 @@ import type { ComputeChange } from "./review-session";
 import { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { emptyReview, loadReview, reviewFilePath, serializeReview } from "./review-store";
+import type { ReviewFiles } from "./review-writer";
 import { RecordingPlatform } from "./test-support";
 
 const location = {
@@ -425,18 +426,88 @@ describe("ReviewSession and the reviews lock", () => {
     expect(platform.log.filter((entry) => entry.op === "lock")).toHaveLength(locks);
   });
 
-  it("holds the lock around a composition write in a compute that saves no review", async () => {
+  it("prepares a composition edit under the lock without saving review.json", async () => {
     const { platform, session } = await lockedSession();
     const composition = `${repository.folder}/composition.json`;
-    await session.run(async () => {
-      await platform.forCore("core-1").writeFileAtomic(composition, "{}");
-      return { next: null, result: undefined };
-    });
+    await session.run(() => ({
+      next: null,
+      result: undefined,
+      prepare: (files) => files.write(composition, "{}"),
+    }));
     expect(platform.log.filter((entry) => entry.actor === "core-1").map(({ op, path }) => `${op} ${path}`)).toEqual([
       "lock /work/game\nreviews",
       `writeAtomic ${composition}`,
       "unlock /work/game\nreviews",
     ]);
+  });
+
+  it("prepares only the winning compute and revokes its file access after cleanup", async () => {
+    const { platform, session, holds } = await lockedSession();
+    const path = `${repository.folder}/screenshots/c1.png`;
+    const previous = `${repository.folder}/screenshots/c0.png`;
+    await platform.writeFile(previous, "old");
+    const revisions: number[] = [];
+    const writers: ReviewFiles[] = [];
+    await session.run(async (review) => {
+      revisions.push(review.revision);
+      if (review.revision === 3) await platform.writeFile(REVIEW, serializeReview({ ...review, revision: 4 }));
+      return {
+        ...dismiss(review),
+        prepare: async (files) => {
+          writers.push(files);
+          await files.write(path, String(review.revision));
+        },
+        afterSave: async (files) => {
+          writers.push(files);
+          await files.remove(previous);
+        },
+      };
+    });
+    expect(revisions).toEqual([3, 4]);
+    expect(ops(platform)).toEqual(["lock", "writeAtomic", "writeAtomic", "remove", "unlock"]);
+    expect(holds()).toBe(false);
+    expect(writers).toHaveLength(2);
+    for (const files of writers) {
+      expect(files).not.toHaveProperty("saveReview");
+      expect(files).not.toHaveProperty("clearTarget");
+      await expect(files.write(path, "late")).rejects.toMatchObject({ code: "internal" });
+      await expect(files.remove(path)).rejects.toMatchObject({ code: "internal" });
+    }
+    await expect(platform.readText(path)).resolves.toBe("4");
+    await expect(platform.exists(previous)).resolves.toBe(false);
+    expect(session.review.revision).toBe(5);
+  });
+
+  it("restores prepared files on save failure and revokes the rollback writer even under another lock", async () => {
+    const { platform, session, holds } = await lockedSession();
+    const path = `${repository.folder}/composition.json`;
+    await platform.writeFile(path, "old");
+    const rollback: ReviewFiles[] = [];
+    platform.fail = (op, file) => op === "write" && file === REVIEW;
+    await expect(
+      session.run((review) => ({
+        ...dismiss(review),
+        prepare: (files) => files.write(path, "updated"),
+        rollback: async (files) => {
+          rollback.push(files);
+          await files.write(path, "old");
+        },
+      })),
+    ).rejects.toThrow(/refused/);
+    expect(ops(platform)).toEqual(["lock", "writeAtomic", "writeAtomic", "unlock"]);
+    expect(holds()).toBe(false);
+    expect(session.review.revision).toBe(3);
+    const [expired] = rollback;
+    if (!expired) throw new Error("No rollback ran.");
+    platform.fail = null;
+    await session.run(() => ({
+      next: null,
+      result: undefined,
+      prepare: async () => {
+        await expect(expired.write(path, "late")).rejects.toMatchObject({ code: "internal" });
+      },
+    }));
+    await expect(platform.readText(path)).resolves.toBe("old");
   });
 
   it("keeps the lock while it starts over after outside writes, and lets go when it gives up", async () => {

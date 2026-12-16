@@ -1,11 +1,19 @@
 import { CHANGES_FORMAT, type Change } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { writeChange } from "./change-log";
+import { changesFolder, writeChange } from "./change-log";
 import { ManualClock } from "./manual-clock";
 import { MemoryPlatform } from "./memory-platform";
-import { changeLogsUnder, collectObjects, keptObjects, OBJECT_GRACE_MS, sha256Of } from "./objects";
+import {
+  changeLogsUnder,
+  collectObjects as collectLocked,
+  type KeepLimits,
+  keptObjects,
+  OBJECT_GRACE_MS,
+  sha256Of,
+} from "./objects";
 import type { DirectoryEntry } from "./platform";
-import { reviewLocationIn } from "./review-store";
+import { type ReviewLocation, reviewLocationIn } from "./review-store";
+import { lockReviews } from "./review-writer";
 
 const ROOT = "/work/game";
 const sha = (letter: string) => letter.repeat(64);
@@ -25,9 +33,21 @@ function change(number: number, files: string[]): Change {
   };
 }
 
-async function log(platform: MemoryPlatform, folder: string, versions: string[][]): Promise<void> {
-  for (const [number, files] of versions.entries())
-    await writeChange(platform, folder, change(number, files), "append");
+function at(name: string): ReviewLocation {
+  const location = reviewLocationIn("/app-data", ROOT, `${ROOT}/${name}`);
+  if (!location) throw new Error(`${name} is outside the repository.`);
+  return location;
+}
+
+async function log(platform: MemoryPlatform, location: ReviewLocation, versions: string[][]): Promise<void> {
+  await lockReviews(platform, location, async (writer) => {
+    for (const [number, files] of versions.entries())
+      await writeChange(platform, writer, change(number, files), "append");
+  });
+}
+
+function collectObjects(platform: MemoryPlatform, location: ReviewLocation, limits: KeepLimits) {
+  return lockReviews(platform, location, (writer) => collectLocked(platform, writer, limits));
 }
 
 /** Fails to list one folder, once, as a busy or locked folder does. */
@@ -56,8 +76,9 @@ describe("copies of earlier versions", () => {
 
   it("keeps the newest versions within the limits, and the original whatever they say", async () => {
     const platform = new MemoryPlatform();
-    const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
-    await log(platform, folder, [
+    const location = at("Hero.fbx");
+    const folder = changesFolder(location);
+    await log(platform, location, [
       ["a", "1"],
       ["b", "1"],
       ["c", "1"],
@@ -83,9 +104,12 @@ describe("copies of earlier versions", () => {
 
   it("counts a version that comes back once", async () => {
     const platform = new MemoryPlatform();
-    const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
-    await log(platform, folder, [["a"], ["b"], ["c"]]);
-    await writeChange(platform, folder, { ...change(3, ["b"]), to: "v1" }, "append");
+    const location = at("Hero.fbx");
+    const folder = changesFolder(location);
+    await log(platform, location, [["a"], ["b"], ["c"]]);
+    await lockReviews(platform, location, (writer) =>
+      writeChange(platform, writer, { ...change(3, ["b"]), to: "v1" }, "append"),
+    );
     expect([...(await keptObjects(platform, folder, { versions: 2, bytes: 1000 }, () => 1))].sort()).toEqual(
       ["a", "b", "c"].map(sha).sort(),
     );
@@ -93,20 +117,23 @@ describe("copies of earlier versions", () => {
 
   it("counts the bytes of a version's files that are copies of each other once", async () => {
     const platform = new MemoryPlatform();
-    const folder = `${ROOT}/.arcue/reviews/Hero.fbx/changes`;
-    await log(platform, folder, [["a"], ["b"], ["c"]]);
-    await writeChange(
-      platform,
-      folder,
-      {
-        ...change(3, ["d"]),
-        files: [
-          { file: "Hero.fbx", sha256: sha("d"), size: 1 },
-          { file: "Left.png", sha256: sha("e"), size: 6 },
-          { file: "Right.png", sha256: sha("e"), size: 6 },
-        ],
-      },
-      "append",
+    const location = at("Hero.fbx");
+    const folder = changesFolder(location);
+    await log(platform, location, [["a"], ["b"], ["c"]]);
+    await lockReviews(platform, location, (writer) =>
+      writeChange(
+        platform,
+        writer,
+        {
+          ...change(3, ["d"]),
+          files: [
+            { file: "Hero.fbx", sha256: sha("d"), size: 1 },
+            { file: "Left.png", sha256: sha("e"), size: 6 },
+            { file: "Right.png", sha256: sha("e"), size: 6 },
+          ],
+        },
+        "append",
+      ),
     );
     const size = (value: string) => (value === sha("e") ? 6 : 1);
     expect([...(await keptObjects(platform, folder, { versions: 100, bytes: 9 }, size))].sort()).toEqual(
@@ -117,9 +144,9 @@ describe("copies of earlier versions", () => {
   it("finds the logs of every review folder under a root, also in a folder named like a review's own", async () => {
     const platform = new MemoryPlatform();
     const reviews = `${ROOT}/.arcue/reviews`;
-    await log(platform, `${reviews}/Hero.fbx/changes`, [["a"]]);
+    await log(platform, at("Hero.fbx"), [["a"]]);
     await platform.writeFile(`${reviews}/Hero.fbx/review.json`, "{}");
-    await log(platform, `${reviews}/chat/Bug.fbx/changes`, [["b"]]);
+    await log(platform, at("chat/Bug.fbx"), [["b"]]);
     await platform.writeFile(`${reviews}/chat/Bug.fbx/review.json`, "{}");
     await platform.writeFile(`${reviews}/Hero.fbx/chat/000000.jsonl`, "{}");
     expect((await changeLogsUnder(platform, reviews)).sort()).toEqual(
@@ -130,9 +157,8 @@ describe("copies of earlier versions", () => {
   it("removes the copies no log keeps once they are an hour old", async () => {
     const clock = new ManualClock(Date.UTC(2026, 11, 15));
     const platform = new MemoryPlatform({ clock });
-    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
-    if (!location) throw new Error("Hero.fbx has a review folder.");
-    await log(platform, `${location.folder}/changes`, [["a"], ["b"], ["c"]]);
+    const location = at("Hero.fbx");
+    await log(platform, location, [["a"], ["b"], ["c"]]);
     await platform.writeFile(`${location.folder}/review.json`, "{}");
     for (const letter of ["a", "b", "c", "f"])
       await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
@@ -149,10 +175,9 @@ describe("copies of earlier versions", () => {
   it("keeps every copy a line it can't read mentions, and clears what a stopped write left behind", async () => {
     const clock = new ManualClock(Date.UTC(2026, 11, 15));
     const platform = new MemoryPlatform({ clock });
-    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
-    if (!location) throw new Error("Hero.fbx has a review folder.");
+    const location = at("Hero.fbx");
     const changes = `${location.folder}/changes`;
-    await log(platform, changes, [["a"], ["b"], ["c"]]);
+    await log(platform, location, [["a"], ["b"], ["c"]]);
     const newer = { id: "change_x", kind: "merge", parts: [{ sha256: sha("d") }, { sha256: sha("e") }] };
     const lines = (await platform.readText(`${changes}/000000.jsonl`)).trimEnd();
     await platform.writeFile(`${changes}/000000.jsonl`, `${lines}\n${JSON.stringify(newer)}\n`);
@@ -170,14 +195,13 @@ describe("copies of earlier versions", () => {
   it("removes nothing when a folder under the reviews root can't be listed", async () => {
     const clock = new ManualClock(Date.UTC(2026, 11, 15));
     const platform = new FlakyList({ clock });
-    const hero = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
-    const bug = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Bug/Bug.fbx`);
-    if (!hero || !bug) throw new Error("Hero.fbx and Bug.fbx have review folders.");
+    const hero = at("Hero.fbx");
+    const bug = at("Bug/Bug.fbx");
     for (const [location, letter] of [
       [hero, "a"],
       [bug, "b"],
     ] as const) {
-      await log(platform, `${location.folder}/changes`, [[letter]]);
+      await log(platform, location, [[letter]]);
       await platform.writeFile(`${location.folder}/review.json`, "{}");
       await platform.writeFile(`${ROOT}/.arcue/objects/${sha(letter)}`, letter);
     }
@@ -192,10 +216,9 @@ describe("copies of earlier versions", () => {
   it("keeps every copy a newer Arcue's line mentions, also in fields this build does not know", async () => {
     const clock = new ManualClock(Date.UTC(2026, 11, 15));
     const platform = new MemoryPlatform({ clock });
-    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
-    if (!location) throw new Error("Hero.fbx has a review folder.");
+    const location = at("Hero.fbx");
     const changes = `${location.folder}/changes`;
-    await log(platform, changes, [["a"]]);
+    await log(platform, location, [["a"]]);
     const newer = {
       format: CHANGES_FORMAT + 1,
       ...change(1, ["b"]),
@@ -212,9 +235,8 @@ describe("copies of earlier versions", () => {
   it("collects nothing in an objects folder reached through a link", async () => {
     const clock = new ManualClock(Date.UTC(2026, 11, 15));
     const platform = new MemoryPlatform({ clock, symlinks: { [`${ROOT}/.arcue/objects`]: "/disk2/objects" } });
-    const location = reviewLocationIn(platform.appDataDir, ROOT, `${ROOT}/Hero.fbx`);
-    if (!location) throw new Error("Hero.fbx has a review folder.");
-    await log(platform, `${location.folder}/changes`, [["a"]]);
+    const location = at("Hero.fbx");
+    await log(platform, location, [["a"]]);
     await platform.writeFile(`${location.folder}/review.json`, "{}");
     await platform.writeFile(`/disk2/objects/${sha("f")}`, "f");
     clock.advance(OBJECT_GRACE_MS);
