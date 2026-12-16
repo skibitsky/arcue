@@ -73,7 +73,7 @@ export function ChatPanel({
   }, [agents, provider]);
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
-  const setup = status !== null && (!connected || status.state === "missing");
+  const setup = status !== null && (!connected || status.state === "missing" || status.windowsSandbox !== null);
   const limit = useMemo(() => trailingLimit(state), [state]);
   const [triedAgain, setTriedAgain] = useState<string | null>(null);
   const [boxFocus, setBoxFocus] = useState(0);
@@ -170,6 +170,7 @@ export function ChatPanel({
         <AgentSetup
           agents={agents}
           status={status}
+          connected={connected}
           adopting={settings?.agents?.[status.provider]?.connected === undefined}
         />
       ) : (

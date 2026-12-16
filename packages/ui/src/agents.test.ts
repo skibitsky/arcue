@@ -16,6 +16,7 @@ function codex(plan: string | null): AgentStatus {
     installable: false,
     bundled: false,
     ownSignIn: false,
+    windowsSandbox: null,
   };
 }
 
