@@ -47,6 +47,13 @@ const fake = vi.hoisted(() => {
         state.renderer.width = width;
         state.renderer.height = height;
       },
+      setDrawingBufferSize: (width: number, height: number, ratio: number) => {
+        state.renderer.width = width;
+        state.renderer.height = height;
+        state.renderer.ratio = ratio;
+      },
+      getViewport: <Out extends { set(x: number, y: number, width: number, height: number): Out }>(out: Out) =>
+        out.set(0, 0, state.renderer.width, state.renderer.height),
       getRenderTarget: () => null,
       setRenderTarget: () => {},
       shadowMap: { autoUpdate: true },
@@ -521,6 +528,33 @@ describe("playback", () => {
 });
 
 describe("screenshots", () => {
+  it("uses the existing high-DPI buffer when the screenshot fits, then restores the full viewport", async () => {
+    await view.setScene(stripScene());
+    runFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    const resize = vi.spyOn(fake.renderer, "setDrawingBufferSize");
+    const setSize = vi.spyOn(fake.renderer, "setSize");
+    fake.renderer.setPixelRatio(2);
+    await view.screenshot({ width: 601, height: 451 });
+    expect(setSize).not.toHaveBeenCalled();
+    expect(resize).not.toHaveBeenCalled();
+    expect(fake.renderer.viewports.slice(-2)).toEqual([
+      [0, 0, 300.5, 225.5],
+      [0, 0, 400, 300],
+    ]);
+    await view.screenshot({ width: 900, height: 600 });
+    expect(resize.mock.calls).toEqual([
+      [900, 600, 1],
+      [400, 300, 2],
+    ]);
+    view.setSkeletonVisible(true);
+    await view.screenshot({ width: 600, height: 450 });
+    expect(resize.mock.calls.slice(-2)).toEqual([
+      [600, 450, 1],
+      [400, 300, 2],
+    ]);
+  });
+
   it("restores the pose, tint and renderer size when rendering fails", async () => {
     const scene = stripScene();
     await view.setScene(scene);
@@ -535,7 +569,7 @@ describe("screenshots", () => {
       { id: "c1", number: 1, state: "draft", anchor: region(scene, [0]), selected: false },
     ];
     await expect(
-      view.screenshot({ width: 64, height: 48, time: { kind: "frame", clip: BEND, frame: 0 }, overlays }),
+      view.screenshot({ width: 640, height: 480, time: { kind: "frame", clip: BEND, frame: 0 }, overlays }),
     ).rejects.toThrow("The GPU went away.");
     expect(applyPose).toHaveBeenLastCalledWith(expect.objectContaining({ name: BEND }), 0.5);
     expect([fake.renderer.width, fake.renderer.height]).toEqual([400, 300]);

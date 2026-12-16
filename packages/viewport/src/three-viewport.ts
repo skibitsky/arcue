@@ -1122,6 +1122,7 @@ export class ThreeViewport implements Viewport {
         height: Math.min(4096, Math.max(1, Math.round(options.height))),
         palette: this.palette,
         modelSize: model ? extentOf(model.scene.bounds).size : 1,
+        skeleton: this.skeletonVisible && !neutral,
         setPose: (clip, seconds) => {
           model?.applyPose(clip, seconds);
           if (model && this.skeletonVisible) this.skeleton?.update(model.worlds);
@@ -1391,11 +1392,12 @@ export class ThreeViewport implements Viewport {
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
     if (width <= 0 || height <= 0 || this.disposed) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+    if (this.sized && width === this.width && height === this.height && ratio === this.renderer.getPixelRatio()) return;
     this.width = width;
     this.height = height;
     this.sized = true;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
-    this.renderer.setSize(width, height, false);
+    this.renderer.setDrawingBufferSize(width, height, ratio);
     this.layoutPanes();
     this.frameUnframed();
     this.renderNow();

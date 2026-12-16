@@ -1,6 +1,6 @@
 import type { CameraAnchor, Clip } from "@arcue/scene";
 import type { Scene, Vector3, WebGLRenderer } from "three";
-import { Vector2 } from "three";
+import { Vector2, Vector4 } from "three";
 import { LABEL_FONT_SIZE, LABEL_HEIGHT, labelWidth, spreadLabels } from "./overlay/ghost-labels";
 import type { ResolvedAnchor } from "./render/anchor-points";
 import { anchorPoint, facesCamera } from "./render/anchor-points";
@@ -37,6 +37,7 @@ export interface ScreenshotInput<Entry extends ScreenshotEntry> {
   height: number;
   palette: Palette;
   modelSize: number;
+  skeleton: boolean;
   /** The time to render, or null for the time on screen. */
   pose: { clip: Clip | null; seconds: number } | null;
   setPose(clip: Clip | null, seconds: number): void;
@@ -62,12 +63,16 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
 
   const savedRatio = renderer.getPixelRatio();
   const savedSize = renderer.getSize(new Vector2());
+  const savedViewport = renderer.getViewport(new Vector4());
   const savedTarget = renderer.getRenderTarget();
+  // Skeleton dots use the renderer's pixel ratio. Other draws can use a rectangle in the current buffer.
+  const resize =
+    width > savedSize.x * savedRatio || height > savedSize.y * savedRatio || (input.skeleton && savedRatio !== 1);
   let pass: IdPass | null = null;
   try {
     renderer.setRenderTarget(null);
-    renderer.setPixelRatio(1);
-    renderer.setSize(width, height, false);
+    if (resize) renderer.setDrawingBufferSize(width, height, 1);
+    else renderer.setViewport(0, 0, width / savedRatio, height / savedRatio);
     renderer.render(input.scene, camera);
 
     const canvas = document.createElement("canvas");
@@ -76,7 +81,8 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
     const context = canvas.getContext("2d");
     if (context) {
       drawBackground(context, width, height, input.palette);
-      context.drawImage(renderer.domElement, 0, 0, width, height);
+      const source = renderer.domElement;
+      context.drawImage(source, 0, source.height - height, width, height, 0, 0, width, height);
       if (input.labels) {
         const projector = new Projector(camera, width, height);
         const labels = input.labels((point) => {
@@ -96,8 +102,8 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
     return canvas;
   } finally {
     pass?.dispose();
-    renderer.setPixelRatio(savedRatio);
-    renderer.setSize(savedSize.x, savedSize.y, false);
+    if (resize) renderer.setDrawingBufferSize(savedSize.x, savedSize.y, savedRatio);
+    renderer.setViewport(savedViewport.x, savedViewport.y, savedViewport.z, savedViewport.w);
     renderer.setRenderTarget(savedTarget);
   }
 }
