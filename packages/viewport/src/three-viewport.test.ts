@@ -366,6 +366,27 @@ describe("hover", () => {
     expect(hovers).toEqual([]);
   });
 
+  it.each(["cursor", "camera", "queued pose", "drawn pose", "model"])(
+    "discards an old hover after a change of %s and probes the current view",
+    async (change) => {
+      view.setClip(BEND);
+      fake.deferReads = true;
+      hoverAt(200, 150);
+      expect(fake.pendingReads).toHaveLength(1);
+      if (change === "cursor") send("pointermove", 230, 150, { buttons: 0 });
+      if (change === "camera") view.setCamera({ ...view.getCamera(), fov: 40 });
+      if (change === "model") await view.setScene(stripScene());
+      if (change.endsWith("pose")) view.setTime(0.25);
+      if (change === "drawn pose") runFrames();
+      fake.sample = { mesh: 0, triangle: 1, depth: 1 };
+      await resolveReads();
+      expect(hovers).toEqual([]);
+      runFrames();
+      await resolveReads();
+      expect(hovers).toMatchObject([{ vertices: surface(1).vertices }]);
+    },
+  );
+
   it("probes again when a drag ends", async () => {
     hoverAt(200, 150);
     await settle();
@@ -390,6 +411,24 @@ describe("hover", () => {
     runFrames();
     await settle();
     expect(hovers.at(-1)).toBeNull();
+  });
+
+  it("refreshes a stationary cursor after scrubbing and replacing the model", async () => {
+    hoverAt(200, 150);
+    await settle();
+    expect(hovers.at(-1)?.vertices).toEqual(surface(0).vertices);
+    fake.sample = NO_HIT;
+    view.setClip(BEND);
+    view.setTime(0.25);
+    runFrames();
+    runFrames();
+    await settle();
+    expect(hovers.at(-1)).toBeNull();
+    fake.sample = { mesh: 0, triangle: 1, depth: 1 };
+    await view.setScene(stripScene());
+    runFrames();
+    await settle();
+    expect(hovers.at(-1)?.vertices).toEqual(surface(1).vertices);
   });
 });
 
@@ -419,6 +458,18 @@ describe("pin visibility", () => {
     fake.sample = NO_HIT;
     await resolveReads();
     runFrames();
+    expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
+  });
+
+  it.each(["camera", "pose"])("never fades a pin with an older %s's depth sample", async (change) => {
+    if (change === "camera") view.setCamera({ ...view.getCamera(), fov: 40 });
+    else view.setClip(BEND);
+    runFrames();
+    fake.sample = NO_HIT;
+    await resolveReads();
+    expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
+    expect(fake.pendingReads).toHaveLength(1);
+    await resolveReads();
     expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
   });
 });

@@ -1165,10 +1165,6 @@ export class ThreeViewport implements Viewport {
       pane.moving = pane.rig.step(now);
       if (pane.moving) again = true;
     }
-    const hovered = this.pointer.pane;
-    if (hovered && !hovered.moving && !this.gesture && hovered.rig.revision !== hovered.hoverRevision) {
-      this.scheduleHover();
-    }
     this.renderNow();
     if (timeChanged) this.emitTime();
     if (again || this.stroke?.hasPending) this.requestRender();
@@ -1353,6 +1349,10 @@ export class ThreeViewport implements Viewport {
       }
     }
     for (const pane of this.panes) if (!pane.earlier) this.checkVisibility(pane);
+    const hovered = this.pointer.pane;
+    if (hovered && !this.playing && !hovered.moving && !this.gesture && hovered.version() !== hovered.hoverVersion) {
+      this.scheduleHover();
+    }
   }
 
   /** Shows the compared version in place of the shown one while the earlier pane draws, and the shown one otherwise. */
@@ -1574,7 +1574,7 @@ export class ThreeViewport implements Viewport {
    * is hidden.
    */
   private checkVisibility(pane: Pane): void {
-    if (this.contextLost || !this.model || !this.active) return;
+    if (this.contextLost || !this.model || !this.active || this.poseDirty) return;
     const version = pane.version();
     if (pane.visibilityInFlight || version === pane.visibilityVersion) return;
     const now = performance.now();
@@ -1595,7 +1595,7 @@ export class ThreeViewport implements Viewport {
     });
     Promise.all(reads)
       .then((groups) => {
-        if (this.disposed || token !== this.readToken || !this.panes.includes(pane)) return;
+        if (!this.currentRead(pane, version, token)) return;
         for (const { candidate, sample } of groups.flat()) {
           const resolved = candidate.entry.resolved;
           if (!resolved) continue;
@@ -1611,8 +1611,28 @@ export class ThreeViewport implements Viewport {
       .finally(() => {
         pane.visibilityInFlight = false;
         if (this.disposed || this.playing || !this.panes.includes(pane)) return;
-        if (pane.visibilityVersion !== pane.version()) this.checkVisibility(pane);
+        if (
+          pane.visibilityVersion !== pane.version() &&
+          !this.poseDirty &&
+          pane.rig.revision === pane.lastCameraRevision
+        ) {
+          this.placePins(pane);
+          this.checkVisibility(pane);
+        }
       });
+  }
+
+  /** A time change can already be queued while the pane still has the last drawn pose's version. */
+  private currentRead(pane: Pane, version: number, token: number): boolean {
+    return (
+      !this.disposed &&
+      !this.contextLost &&
+      this.active &&
+      token === this.readToken &&
+      !this.poseDirty &&
+      this.panes.includes(pane) &&
+      pane.version() === version
+    );
   }
 
   private judgeVisible(resolved: ResolvedAnchor, point: Vector3, depth: number, sample: IdSample): boolean {
@@ -1798,7 +1818,7 @@ export class ThreeViewport implements Viewport {
     const pane = this.pointer.pane;
     if (!this.model || !pane || this.gesture || this.disposed || this.contextLost || !this.active) return;
     if (pane.earlier) {
-      pane.hoverRevision = pane.rig.revision;
+      pane.hoverVersion = pane.version();
       this.overModel = false;
       this.updateBrush();
       this.updateCursor();
@@ -1811,20 +1831,21 @@ export class ThreeViewport implements Viewport {
     }
     this.ensurePose();
     pane.rig.view.updateMatrixWorld();
-    pane.idPass.render(this.stage.scene, pane.rig.view, pane.version());
-    const { x, y } = this.pointer;
+    const version = pane.version();
+    pane.idPass.render(this.stage.scene, pane.rig.view, version);
+    const pointer = this.pointer;
+    const { x, y } = pointer;
     const token = this.readToken;
-    pane.hoverRevision = pane.rig.revision;
+    pane.hoverVersion = version;
     this.hoverInFlight = true;
     pane.idPass
       .readAsync(x, y, 1, 1)
       .then((pixels) => {
-        if (this.disposed || this.pointer.pane !== pane) return;
-        if (token !== this.readToken) {
-          this.hoverAgain = true;
+        if (this.disposed || this.gesture || this.contextLost || this.pointer.pane !== pane) return;
+        if (this.pointer !== pointer || !this.currentRead(pane, version, token)) {
+          this.hoverAgain = !this.playing;
           return;
         }
-        if (this.gesture || this.contextLost) return;
         const pick = this.anchorFromSample(pane, pixels.at(x, y), x, y);
         this.overModel = pick !== null;
         this.updateBrush();
