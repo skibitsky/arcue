@@ -8,7 +8,13 @@ import { z } from "zod";
 const id = z.union([z.string(), z.number()]).transform(String);
 const optionalText = z.string().nullish();
 
-export const initializeResult = z.looseObject({ userAgent: optionalText });
+export const initializeResult = z.looseObject({ userAgent: optionalText, platformOs: optionalText });
+
+export const windowsSandboxReadiness = z.looseObject({ status: z.string() });
+
+export const windowsSandboxSetupStarted = z.looseObject({ started: z.boolean() });
+
+export const windowsSandboxSetupCompleted = z.looseObject({ success: z.boolean(), error: optionalText });
 
 export const accountReadResult = z.looseObject({
   account: z

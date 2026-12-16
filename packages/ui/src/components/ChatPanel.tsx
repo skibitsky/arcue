@@ -96,7 +96,7 @@ export function ChatPanel({
   }, [agents, provider]);
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
-  const setup = status !== null && (!connected || status.state === "missing");
+  const setup = status !== null && (!connected || status.state === "missing" || status.windowsSandbox !== null);
   const copy = setup || (status === null && !agentsUnknown);
   const list = listShown && !setup && status !== null;
   const showsHistory = history && !list;
@@ -229,6 +229,7 @@ export function ChatPanel({
           <AgentSetup
             agents={agents}
             status={status}
+            connected={connected}
             adopting={settings?.agents?.[status.provider]?.connected === undefined}
           />
         ) : (

@@ -2150,3 +2150,107 @@ function threadOptions(): ThreadOptions {
     resume: null,
   };
 }
+
+describe("Codex's Windows sandbox", () => {
+  function onWindows(readiness: FakeCodex["windowsSandbox"], prepare: (codex: FakeCodex) => void = () => undefined) {
+    const codexes: FakeCodex[] = [];
+    const test = setup({
+      start: async () => {
+        const codex = new FakeCodex();
+        codex.signedIn = true;
+        codex.platformOs = "windows";
+        codex.windowsSandbox = codexes[0]?.windowsSandbox ?? readiness;
+        prepare(codex);
+        codexes.push(codex);
+        return { channel: codex.channel };
+      },
+    });
+    const codex = () => {
+      const last = codexes.at(-1);
+      if (!last) throw new Error("Codex has not started.");
+      return last;
+    };
+    return { ...test, codex };
+  }
+
+  it("asks Windows once when Codex's sandbox needs it, and is ready after", async () => {
+    const { provider, codex, logs } = onWindows("updateRequired");
+    await provider.check();
+    await settle();
+    expect(provider.status.windowsSandbox).toBe("needed");
+    expect(logs).toContain("Codex's Windows sandbox: updateRequired");
+
+    codex().windowsSetup = null;
+    await provider.setUpWindowsSandbox();
+    expect(
+      codex()
+        .calls("windowsSandbox/setupStart")
+        .map((message) => message.params),
+    ).toEqual([{ mode: "elevated" }]);
+    expect(provider.status.windowsSandbox).toBe("running");
+    await provider.setUpWindowsSandbox();
+    expect(codex().calls("windowsSandbox/setupStart")).toHaveLength(1);
+
+    codex().finishWindowsSetup(true);
+    await settle();
+    expect(provider.status.windowsSandbox).toBeNull();
+    expect(codex().calls("windowsSandbox/readiness")).toHaveLength(2);
+  });
+
+  it("shows a setup Windows didn't finish as failed, and lets the person go on without it", async () => {
+    const { provider, codex } = onWindows("updateRequired");
+    await provider.check();
+    await settle();
+    codex().windowsSetup = { success: false, error: "The user declined UAC" };
+    await provider.setUpWindowsSandbox();
+    await settle();
+    expect(provider.status.windowsSandbox).toBe("failed");
+
+    provider.skipWindowsSandbox();
+    expect(provider.status.windowsSandbox).toBeNull();
+    await provider.restart();
+    await settle();
+    expect(codex().calls("windowsSandbox/readiness")).toHaveLength(1);
+    expect(provider.status.windowsSandbox).toBeNull();
+  });
+
+  it("stays out of the way when the person goes on while Windows still asks", async () => {
+    const { provider, codex } = onWindows("updateRequired");
+    await provider.check();
+    await settle();
+    codex().windowsSetup = null;
+    await provider.setUpWindowsSandbox();
+    provider.skipWindowsSandbox();
+    codex().finishWindowsSetup(false, "Cancelled");
+    await settle();
+    expect(provider.status.windowsSandbox).toBeNull();
+  });
+
+  it("needs nothing when the sandbox is ready, off, or Codex can't say", async () => {
+    for (const readiness of ["ready", "notConfigured"] as const) {
+      const { provider } = onWindows(readiness);
+      await provider.check();
+      await settle();
+      expect(provider.status.windowsSandbox).toBeNull();
+    }
+    const unknown = onWindows("updateRequired", (codex) =>
+      codex.handle("windowsSandbox/readiness", () => {
+        throw new FakeRpcError(-32600, "Invalid request: unknown variant `windowsSandbox/readiness`");
+      }),
+    );
+    await unknown.provider.check();
+    await settle();
+    expect(unknown.provider.status.windowsSandbox).toBeNull();
+    expect(unknown.provider.status.state).toBe("ready");
+  });
+
+  it("never asks about it on other systems", async () => {
+    const { provider, fake } = setup();
+    await provider.check();
+    await settle();
+    await provider.setUpWindowsSandbox();
+    expect(fake().calls("windowsSandbox/readiness")).toEqual([]);
+    expect(fake().calls("windowsSandbox/setupStart")).toEqual([]);
+    expect(provider.status.windowsSandbox).toBeNull();
+  });
+});

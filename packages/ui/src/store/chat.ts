@@ -209,8 +209,30 @@ export class AgentsStore {
     return this.#run(`signOut:${provider}`, () => this.#client.execute("agent.signOut", { provider }));
   }
 
+  /** Starts the agent's one-time Windows sandbox setup, in which Windows asks the person to allow it. */
+  setUpWindowsSandbox(provider: AgentProviderId): Promise<void> {
+    this.#patchStatus(provider, { windowsSandbox: "running" });
+    return this.#run(`setUpWindowsSandbox:${provider}`, () =>
+      this.#client.execute("agent.setUpWindowsSandbox", { provider }),
+    );
+  }
+
+  /** Goes on without the agent's Windows sandbox until Arcue starts again. */
+  skipWindowsSandbox(provider: AgentProviderId): Promise<void> {
+    this.#patchStatus(provider, { windowsSandbox: null });
+    return this.#run(`skipWindowsSandbox:${provider}`, () =>
+      this.#client.execute("agent.skipWindowsSandbox", { provider }),
+    );
+  }
+
   restart(provider: AgentProviderId): Promise<void> {
     return this.#run(`restart:${provider}`, () => this.#client.execute("agent.restart", { provider }));
+  }
+
+  /** Shows a change the core is about to report at once, so the window answers the click before the core does. */
+  #patchStatus(provider: AgentProviderId, change: Partial<AgentStatus>): void {
+    const status = this.state.get().providers?.find((entry) => entry.provider === provider);
+    if (status) this.#set({ ...status, ...change });
   }
 
   #set(status: AgentStatus): void {
