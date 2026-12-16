@@ -823,25 +823,101 @@ describe("CodexProvider", () => {
     expect(params).not.toHaveProperty("sandboxPolicy");
   });
 
-  it("starts the turn without its sandbox when Codex's settings refuse it, and logs why", async () => {
+  it("asks for a narrower sandbox when Codex's settings refuse a turn's, and never for none", async () => {
     const { provider, fake, logs } = setup();
-    fake().refuseTurn = (params) =>
-      params.sandboxPolicy
-        ? new FakeRpcError(-32600, "sandboxPolicy.writableRoots exceeds the selected workspace roots")
-        : null;
+    fake().networkAccess = true;
+    fake().refuseTurn = (params) => {
+      const policy = params.sandboxPolicy as { writableRoots?: unknown[]; networkAccess?: boolean } | undefined;
+      if (policy?.networkAccess) {
+        return new FakeRpcError(
+          -32600,
+          "sandboxPolicy exceeds the built-in permissions. Select an allowed permission profile.",
+        );
+      }
+      if ((policy?.writableRoots?.length ?? 0) > 0) {
+        return new FakeRpcError(-32600, "sandboxPolicy.writableRoots exceeds the selected workspace roots");
+      }
+      return null;
+    };
     const thread = await provider.openThread(threadOptions());
     const events = record(thread);
     await thread.start({
       ...input("one"),
-      folders: { cwd: "/work/props", access: "workspace-write", writable: ["/work/props"] },
+      folders: { cwd: "/work/props", access: "workspace-write", writable: ["/work/game"] },
     });
     await untilEnded(events);
-    const [refused, started] = fake().calls("turn/start");
-    expect(refused?.params).toHaveProperty("sandboxPolicy");
-    expect(started?.params).toMatchObject({ cwd: "/work/props" });
-    expect(started?.params).not.toHaveProperty("sandboxPolicy");
-    expect(logs.filter((line) => line.startsWith("Codex refused the turn's folders"))).toHaveLength(1);
+    const calls = fake().calls("turn/start");
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call.params).toHaveProperty("sandboxPolicy");
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      {
+        cwd: "/work/props",
+        sandbox: {
+          type: "workspaceWrite",
+          writableRoots: [],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false,
+        },
+      },
+    ]);
     expect(thread.access).toBe("workspace-write");
+    expect(logs.filter((line) => line.startsWith("Codex refused the turn's sandbox"))).toHaveLength(1);
+  });
+
+  it("keeps a turn in a folder Arcue only reads in to reading when Codex refuses its read-only sandbox", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().networkAccess = true;
+    fake().refuseTurn = (params) =>
+      (params.sandboxPolicy as { networkAccess?: boolean } | undefined)?.networkAccess
+        ? new FakeRpcError(
+            -32600,
+            "sandboxPolicy exceeds the built-in permissions. Select an allowed permission profile.",
+          )
+        : null;
+    const thread = await provider.openThread(threadOptions());
+    expect(thread.access).toBe("workspace-write");
+    const events = record(thread);
+    await thread.start({ ...input("one"), folders: { cwd: "/home/artist", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/home/artist", sandbox: { type: "readOnly", networkAccess: false } },
+    ]);
+    expect(thread.access).toBe("read-only");
+  });
+
+  it("starts no turn when Codex's settings refuse every sandbox Arcue may ask for, and says why", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().refuseTurn = (params) =>
+      params.sandboxPolicy ? new FakeRpcError(-32600, "managed requirements do not allow `:read-only`") : null;
+    const thread = await provider.openThread(threadOptions());
+    const started = thread.start({
+      ...input("one"),
+      folders: { cwd: "/home/artist", access: "workspace-write", writable: [] },
+    });
+    await expect(started).rejects.toMatchObject({
+      problem: { message: "ChatGPT's settings don't allow it to work in this model's folder." },
+    });
+    for (const call of fake().calls("turn/start")) expect(call.params).toHaveProperty("sandboxPolicy");
+    expect(fake().turns).toEqual([]);
+    expect(thread.running).toBe(false);
+    expect(thread.access).toBe("workspace-write");
+  });
+
+  it("asks a thread Codex keeps to its own sandbox only to read where the turn may not change files", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().appliedSandbox = { type: "dangerFullAccess" };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({ ...input("one"), folders: { cwd: "/work/props", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    await thread.start({ ...input("two"), folders: { cwd: "/home/artist", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/work/props", sandbox: { type: "dangerFullAccess" } },
+      { cwd: "/home/artist", sandbox: { type: "readOnly", networkAccess: false } },
+    ]);
+    expect(thread.access).toBe("read-only");
   });
 
   it("steers a running turn without moving its folder", async () => {

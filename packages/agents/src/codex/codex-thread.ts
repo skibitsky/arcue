@@ -89,6 +89,8 @@ const HISTORY_TIMEOUT_MS = 30_000;
 
 const HISTORY_TURNS_MAX = 20;
 
+const SANDBOX_REFUSED = "ChatGPT's settings don't allow it to work in this model's folder.";
+
 const DECISIONS = { accept: "accept", "accept-always": "acceptForSession", decline: "decline" } as const;
 
 /** An item's id in the chat: Codex can use an item id again in a later turn. */
@@ -233,19 +235,22 @@ export class CodexThread implements AgentThread {
         ...(input.effort === undefined ? {} : { effort: input.effort }),
         ...(folders === null ? {} : { cwd: folders.cwd }),
       };
+      const sandboxes = folders?.sandboxPolicy === undefined ? [null] : narrower(folders.sandboxPolicy);
       let result: unknown;
-      try {
-        const sandbox = folders?.sandboxPolicy;
-        result = await this.#host.rpc.request(
-          "turn/start",
-          sandbox === undefined ? params : { ...params, sandboxPolicy: sandbox },
-          { timeoutMs: START_TIMEOUT_MS },
-        );
-      } catch (error) {
-        if (folders?.sandboxPolicy === undefined || !refusedSandbox(error)) throw error;
-        this.#host.log(`Codex refused the turn's folders, so it keeps the ones it had: ${String(error)}`);
-        folders.access = this.#access;
-        result = await this.#host.rpc.request("turn/start", params, { timeoutMs: START_TIMEOUT_MS });
+      for (const [index, sandbox] of sandboxes.entries()) {
+        try {
+          result = await this.#host.rpc.request(
+            "turn/start",
+            sandbox === null ? params : { ...params, sandboxPolicy: sandbox },
+            { timeoutMs: START_TIMEOUT_MS },
+          );
+          if (folders !== null && sandbox !== null) folders.access = accessOf(sandbox);
+          break;
+        } catch (error) {
+          if (sandbox === null || !refusedSandbox(error)) throw error;
+          this.#host.log(`Codex refused the turn's sandbox: ${String(error)}`);
+          if (index === sandboxes.length - 1) throw new AgentProblemError(problem("other", SANDBOX_REFUSED));
+        }
       }
       turnId = turnResult.parse(result).turn.id;
     } catch (error) {
@@ -274,17 +279,20 @@ export class CodexThread implements AgentThread {
   /**
    * The folder and sandbox a turn asks Codex for: to change files in the folder and the writable ones, besides what
    * Codex's own policy lets it change, or only to read where the turn may not change files. A thread Codex keeps to
-   * reading takes only the folder.
+   * reading takes only the folder; one Codex keeps to its own policy is asked only to read where the turn may not
+   * change files.
    */
   #turnFolders(folders: TurnFolders): { cwd: string; sandboxPolicy?: Record<string, unknown>; access: ThreadAccess } {
     const { cwd } = folders;
     const sandbox = this.#sandbox;
-    if (sandbox.kind === "fixed") return { cwd, access: this.#access };
+    const writes = folders.access === "workspace-write" && this.#host.mayWrite(cwd);
+    if (sandbox.kind === "fixed") {
+      if (writes || this.#access === "read-only") return { cwd, access: this.#access };
+      return { cwd, sandboxPolicy: { type: "readOnly", networkAccess: false }, access: "read-only" };
+    }
     const base = sandbox.kind === "write" ? sandbox.policy : {};
     const networkAccess = base.networkAccess === true;
-    if (folders.access !== "workspace-write" || !this.#host.mayWrite(cwd)) {
-      return { cwd, sandboxPolicy: { type: "readOnly", networkAccess }, access: "read-only" };
-    }
+    if (!writes) return { cwd, sandboxPolicy: { type: "readOnly", networkAccess }, access: "read-only" };
     const kept = Array.isArray(base.writableRoots)
       ? base.writableRoots.filter((root): root is string => typeof root === "string")
       : [];
@@ -708,7 +716,25 @@ export class CodexThread implements AgentThread {
 
 /** Whether Codex refused a turn for the sandbox it asked for, as its managed settings can. */
 function refusedSandbox(error: unknown): boolean {
-  return error instanceof RpcError && /sandbox|writableRoots/i.test(error.message);
+  return error instanceof RpcError && /sandbox|writableRoots|managed requirements do not allow/i.test(error.message);
+}
+
+/**
+ * The sandbox a turn asks for, then each narrower one to ask for when Codex refuses it, as its managed settings may:
+ * without network access and the other folders, then only reading. Never a wider one, and never none, which would
+ * keep a wider sandbox from an earlier turn in another folder.
+ */
+function narrower(policy: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>>[] {
+  const readOnly = { type: "readOnly", networkAccess: false };
+  if (policy.type !== "workspaceWrite") return policy.networkAccess === false ? [policy] : [policy, readOnly];
+  const folderOnly = { ...policy, writableRoots: [], networkAccess: false };
+  const same =
+    policy.networkAccess === false && Array.isArray(policy.writableRoots) && policy.writableRoots.length === 0;
+  return same ? [policy, readOnly] : [policy, folderOnly, readOnly];
+}
+
+function accessOf(policy: Readonly<Record<string, unknown>>): ThreadAccess {
+  return policy.type === "workspaceWrite" ? "workspace-write" : "read-only";
 }
 
 /** The turn id of a notification Arcue couldn't otherwise read, so a turn it can't read still ends. */

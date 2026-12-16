@@ -96,6 +96,10 @@ export class FakeCodex {
   readonly asked: { id: number; method: string }[] = [];
   /** The folders the person's own Codex settings let a workspace-write sandbox change besides its folder. */
   writableRoots: string[] = [];
+  /** Whether the person's own Codex settings let a sandbox reach the network. */
+  networkAccess = false;
+  /** The sandbox a thread applies instead of the one Arcue asks for, as the person's Codex settings may force. */
+  appliedSandbox: Json | null = null;
   /** The folder and sandbox each turn in a kept thread ran with, in the order the turns started. */
   readonly turns: TurnSettings[] = [];
   /** The folder and sandbox of each thread, which `turn/start` changes for that turn and the ones after it. */
@@ -316,15 +320,16 @@ export class FakeCodex {
         if (this.archived.has(threadId)) throw new FakeRpcError(-32600, `thread ${threadId} is archived`);
         if (!this.threads.has(threadId)) this.threads.set(threadId, []);
         const sandbox =
-          params.sandbox === "read-only"
-            ? { type: "readOnly", networkAccess: false }
+          this.appliedSandbox ??
+          (params.sandbox === "read-only"
+            ? { type: "readOnly", networkAccess: this.networkAccess }
             : {
                 type: "workspaceWrite",
                 writableRoots: [...this.writableRoots],
-                networkAccess: false,
+                networkAccess: this.networkAccess,
                 excludeTmpdirEnvVar: false,
                 excludeSlashTmp: false,
-              };
+              });
         const cwd = typeof params.cwd === "string" ? params.cwd : null;
         this.#threadSettings.set(threadId, { cwd, sandbox });
         return { thread: { id: threadId, turns: [], status: { type: "idle" } }, model: "gpt-5.5", cwd, sandbox };
