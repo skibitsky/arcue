@@ -1143,7 +1143,7 @@ export class ChatService {
         text,
         context: round?.prompt ?? asset?.view ?? null,
         images: round?.images ?? [],
-        tag: round ? `arcue:round-${round.round}` : `arcue:message-${randomId()}`,
+        tag: round ? `arcue:round-${round.round}-${randomId()}` : `arcue:message-${randomId()}`,
       };
       carried = round ? { comments: [...round.comments], round: round.round } : { comments: [] };
       if (chat.inFlight?.itemId === itemId) {
@@ -1161,6 +1161,9 @@ export class ChatService {
     const described = this.#undescribed(chat, message.asset);
     const notes = [
       chat.briefing ? briefing(context, this.#tools, this.#settingsPath) : null,
+      context.path === null
+        ? null
+        : `The person sent this about ${quotedName(context.name)} (${oneLine(context.path, PATH_CHARS)}).`,
       described === null ? null : `${quotedName(context.name)}, as its file describes it:\n${described}`,
       chat.handoff === null
         ? null

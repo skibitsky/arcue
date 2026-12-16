@@ -278,11 +278,11 @@ describe("chat", () => {
       input: { type: string; text?: string; path?: string }[];
       clientUserMessageId: string;
     };
-    expect(start.clientUserMessageId).toBe("arcue:round-1");
+    expect(start.clientUserMessageId).toMatch(/^arcue:round-1-/);
     expect(start.input[0]).toEqual({ type: "text", text: "Fix these two", text_elements: [] });
     const prompt = await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`);
     expect(start.input[1]?.text).toMatch(
-      /^<arcue-review>\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh/,
+      /^<arcue-review>\nThe person sent this about "Hero.fbx" \(\/work\/game\/Assets\/Art\/Hero.fbx\).\n\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh/,
     );
     expect(start.input[1]?.text?.endsWith(`\n\n${prompt}\n</arcue-review>`)).toBe(true);
     expect(start.input.slice(2)).toEqual([{ type: "localImage", path: `${HERO_REVIEW}/rounds/round-1/${pinned}.png` }]);
@@ -421,9 +421,10 @@ describe("chat", () => {
       .keptCalls("turn/start")
       .map((call) => (call.params as { input: { type: string; text?: string }[] }).input[1]?.text);
     const view = "The person is looking at the rest pose, from the left side, in wireframe.";
-    expect(contexts[0]).toMatch(/^<arcue-review>\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh, /);
+    const about = 'The person sent this about "Hero.fbx" (/work/game/Assets/Art/Hero.fbx).';
+    expect(contexts[0]?.startsWith(`<arcue-review>\n${about}\n\n"Hero.fbx", as its file describes it:\n`)).toBe(true);
     expect(contexts[0]?.endsWith(`\n\n${view}\n</arcue-review>`)).toBe(true);
-    expect(contexts[1]).toBe(`<arcue-review>\n${view}\n</arcue-review>`);
+    expect(contexts[1]).toBe(`<arcue-review>\n${about}\n\n${view}\n</arcue-review>`);
   });
 
   it("gives Codex Arcue's own tools where the host has them, and says what they are for", async () => {
@@ -967,7 +968,9 @@ describe("chat", () => {
     const state = await test.untilIdle();
     expect(state.items[0]).toMatchObject({ id: "arcue:user:fix", comments: [commentId], round: 1 });
     expect(state.items[0]).not.toHaveProperty("failed");
-    expect(test.fake().keptCalls("turn/start")[0]?.params).toMatchObject({ clientUserMessageId: "arcue:round-1" });
+    expect(test.fake().keptCalls("turn/start")[0]?.params).toMatchObject({
+      clientUserMessageId: expect.stringMatching(/^arcue:round-1-/),
+    });
     const review = await test.window.client.query("review.get", { assetId: test.assetId });
     expect(review.rounds.map((round) => round.number)).toEqual([1]);
   });
