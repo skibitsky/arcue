@@ -523,6 +523,10 @@ describe("chat", () => {
       .filter((line) => line.startsWith("chat-trace "))
       .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>);
     expect(records.map((record) => record.event)).toEqual(["sent", "started", "first-text", "step", "turn"]);
+    expect(new Set(records.map((record) => record.chatId))).toEqual(new Set([test.chatId]));
+    expect(new Set(records.map((record) => record.traceId)).size).toBe(1);
+    expect(records[0]?.traceId).toMatch(/^trace_[0-9a-hjkmnp-tv-z]{26}$/);
+    expect(records[1]?.thread).toEqual(expect.any(String));
     expect(records[0]).toMatchObject({ asset: "Hero.fbx", mode: "turn", chars: 12 });
     expect(records[2]).toMatchObject({ afterMs: 1500 });
     expect(records[3]).toMatchObject({
@@ -1052,7 +1056,9 @@ describe("chat", () => {
 
   it("sends a new message while one that failed waits, and leaves that one for the person to send again", async () => {
     let refuse = true;
+    const logs: string[] = [];
     const test = await setup({
+      log: (line) => logs.push(line),
       prepare: (fake) => {
         fake.refuseTurn = () => (refuse ? new FakeRpcError(-32600, "refused") : null);
       },
@@ -1079,6 +1085,12 @@ describe("chat", () => {
     await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:taller" });
     await test.untilIdle();
     expect(texts()).toEqual(["Taller", "Wider", "Taller"]);
+    const turns = logs
+      .filter((line) => line.startsWith("chat-trace "))
+      .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>)
+      .filter((entry) => entry.event === "turn");
+    expect(turns.map((entry) => entry.outcome)).toEqual(["not sent", "completed", "completed"]);
+    expect(new Set(turns.map((entry) => entry.traceId)).size).toBe(3);
     const shown = (await test.state()).items.filter((item) => item.kind === "user" || item.kind === "model");
     expect(shown.map((item) => item.id)).toEqual(["arcue:user:wider:model", "arcue:user:wider", "arcue:user:taller"]);
   });

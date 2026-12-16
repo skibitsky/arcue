@@ -1932,7 +1932,8 @@ export class ChatService {
     }
     const item = chat.state.items.find((entry) => entry.id === message.itemId);
     if (item?.kind === "user") this.#add(chat, { ...item, ...carriedOf(message), failed });
-    this.#trace.notice(this.#name(chat), "error", `Not sent: ${failed}`);
+    this.#trace.notice(chat.id, this.#name(chat), "error", `Not sent: ${failed}`);
+    this.#trace.finish(chat.id, this.#name(chat), "not sent", null);
     chat.queue.unshift({ ...message, id: this.#id("queued"), failed });
     this.#refreshModel(chat);
     this.#setState(chat, { status: "idle", startedAt: null, paused: true });
@@ -2117,7 +2118,7 @@ export class ChatService {
         return;
       case "retrying":
         this.#setState(chat, { retrying: event.message });
-        this.#trace.retrying(this.#name(chat), event.message);
+        this.#trace.retrying(chat.id, this.#name(chat), event.message);
         return;
       case "compacted":
         chat.compactions++;
@@ -2130,7 +2131,7 @@ export class ChatService {
         if (started !== undefined) this.#startedTurn(chat, started, event.turn);
         if (event.late !== undefined) this.#arrived(chat, event.late, event.turn);
         if (chat.state.status === "idle") this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
-        this.#trace.started(chat.id, this.#name(chat));
+        this.#trace.started(chat.id, this.#name(chat), thread.id);
         return;
       }
       case "turn-ended": {

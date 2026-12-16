@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ManualClock } from "@arcue/core";
+import { ChatTrace } from "@arcue/core/test-support";
 import { describe, expect, it } from "vitest";
 import { parseLog, sessionReport } from "./session-report";
 
@@ -178,6 +180,41 @@ const older = lines([
 const time = (moment: number) => new Date(moment).toISOString().slice(11, 19);
 
 describe("sessionReport", () => {
+  it("keeps the first words and outcome of each overlapping turn through renames and steers", () => {
+    const clock = new ManualClock(ms("10:00:00.000"));
+    const log: string[] = [];
+    const writer = new ChatTrace(clock, (line) => log.push(`${new Date(clock.now()).toISOString()} info ${line}`));
+    const start = { event: "sent", mode: "turn", chars: 5, comments: 0, thread: null } as const;
+    const end = { kind: "turn", id: "end", outcome: "completed", durationMs: null } as const;
+    writer.sent("chat_A", "Hero.fbx", start);
+    clock.advance(1000);
+    writer.sent("chat_B", "Hero.fbx", start);
+    clock.advance(500);
+    writer.text("chat_B", "Hero.fbx");
+    clock.advance(500);
+    writer.item("chat_B", "Hero.fbx", end);
+    writer.sent("chat_A", "Other.fbx", { ...start, mode: "steer" });
+    clock.advance(9000);
+    writer.text("chat_A", "Renamed.fbx");
+    clock.advance(2000);
+    writer.item("chat_A", "Renamed.fbx", end);
+    const report = sessionReport({ logs: parseLog(log.join("\n"), "core.log"), rollouts: new Map(), since: 0, time });
+    expect(report).toContain("10:00:00 Hero.fbx: first words after 11 s, completed in 13 s");
+    expect(report).toContain("10:00:01 Hero.fbx: first words after 500 ms, completed in 1.0 s");
+    expect(report).toContain("the first words came 11 s after the message");
+    expect(report).not.toContain("did not end");
+  });
+
+  it("labels overlapping legacy turns as unknown without confusing later sends", () => {
+    const send = { event: "sent", mode: "turn", asset: "Hero.fbx" };
+    const end = { event: "turn", asset: "Hero.fbx", outcome: "completed", ms: 1000 };
+    const lines = [send, send, end, end, send, end].map((record, i) => trace(`10:00:0${i}.000`, record));
+    const report = sessionReport({ logs: parseLog(lines.join("\n"), "core.log"), rollouts: new Map(), since: 0, time });
+    expect(report.match(/unknown outcome/g)).toHaveLength(2);
+    expect(report.match(/completed in/g)).toHaveLength(1);
+    expect(report).not.toContain("did not end");
+  });
+
   it("leads with a step that hung, the window that never answered, and the calls that ran on", () => {
     const report = sessionReport({
       logs: parseLog(core, "core.log"),
