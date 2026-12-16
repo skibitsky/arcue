@@ -40,7 +40,7 @@ A mesh with shape keys keeps its shape twice: in `obj.data.vertices` and in its 
 
 ## Saving a .blend
 
-Save the fixed .blend in place, in the Blender version that `asset.exporter` names or the one the user works in, since a newer Blender upgrades the file. Arcue reloads it when it changes on disk.
+Save the fixed .blend in place, in the Blender version that `asset.exporter` names or the one the user works in, since a newer Blender upgrades the file. Arcue's notes list the Blenders on this computer with their versions. Arcue reloads the file when it changes on disk.
 
 - If the user has the file open in Blender, make the change in that Blender or ask the user to. Blender doesn't reload a file that changed on disk, so the user's next save would overwrite yours.
 - Keep the active scene, its active view layer, and each object's collections and visibility as they were. They decide which objects Arcue reads and which parts start hidden.

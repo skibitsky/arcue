@@ -317,6 +317,7 @@ export class ArcueCore {
   /** Creates the core, reads its settings and watches them. */
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
+    options.platform.agents?.blender?.find();
     await core.#openDatabase();
     await core.#settings.start(core.#onError);
     await core.#applySignIns();
@@ -746,6 +747,11 @@ export class ArcueCore {
       }),
       registry.handleCommand("agent.restart", async (args) => {
         await this.#agent(args.provider, (provider) => provider.restart());
+      }),
+      registry.handleCommand("blender.remember", (args) => {
+        const blender = this.#platform.agents?.blender;
+        if (!blender) throw new ArcueError("unavailable", "Arcue doesn't look for Blender here.");
+        return blender.remember(args.path);
       }),
       registry.handleQuery("chat.get", (args) => {
         const state = this.#chats.get(args.chatId);

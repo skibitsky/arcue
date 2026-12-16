@@ -686,6 +686,30 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
     },
   );
 
+  if (options.core !== undefined) {
+    server.registerTool(
+      "remember_blender",
+      {
+        title: "Remember where Blender is",
+        description:
+          "Tell Arcue where Blender is on this computer, once you found it where Arcue's notes said it found none, so that Arcue tells later chats. Arcue checks by its files that it is Blender and answers its version.",
+        inputSchema: z.object({
+          program: z
+            .string()
+            .trim()
+            .min(1)
+            .describe("Blender's program or macOS app, by its absolute path, such as /Applications/Blender.app."),
+        }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      async ({ program }) =>
+        withCore(options, async (core) => {
+          const found = await core.client.execute("blender.remember", { path: program });
+          return result(text(`Arcue keeps Blender ${found.version} at ${found.path} and tells later chats of it.`));
+        }),
+    );
+  }
+
   return server;
 }
 

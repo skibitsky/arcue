@@ -345,4 +345,5 @@ export const ARCUE_TOOL_TITLES: Readonly<Record<string, string>> = {
   resolve_comment: "Resolved a comment",
   reopen_comment: "Reopened a comment",
   send_round: "Sent your comments",
+  remember_blender: "Found Blender",
 };

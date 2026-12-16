@@ -1293,6 +1293,7 @@ export class FakeCoreClient implements CoreClient {
     },
     "agent.install": () => noAgents(),
     "agent.restart": () => noAgents(),
+    "blender.remember": () => noAgents(),
     "chat.send": (args) => this.#send(args),
     "chat.stop": ({ chatId }) =>
       this.#setChat(chatId, (chat) => {

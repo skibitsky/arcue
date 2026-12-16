@@ -26,6 +26,7 @@ import {
 } from "@arcue/protocol";
 import { z } from "zod";
 import {
+  describeBlenders,
   describeChanges,
   describeFacts,
   describeLook,
@@ -38,7 +39,7 @@ import {
 import { type ChatCheck, type ChatRecord, type ChatStore, PREVIEW_CHARS } from "./chat-store";
 import { ChatTrace } from "./chat-trace";
 import { basename, dirname, joinPath } from "./paths";
-import type { Clock, Platform } from "./platform";
+import type { BlenderHost, Clock, Platform } from "./platform";
 import { roundFolder } from "./review-store";
 import { Serial } from "./serial";
 import { SETTINGS_FILE } from "./settings";
@@ -267,6 +268,8 @@ interface Told {
   open: { conversation: string; models: string };
   /** The name of the model another chat works on too, which the person hears of once the agent took the message. */
   shared: string | null;
+  /** The Blenders the agent hears of with the message, in which of its conversations, when they changed. */
+  blender: { conversation: string; text: string } | null;
 }
 
 /** What the chat held before the agent took a steer, which it holds again when the agent never got the steer. */
@@ -275,6 +278,7 @@ interface Recall {
   linePath: string | null;
   briefed: { key: string; value: Briefed | null } | null;
   openTold: { conversation: string; models: string } | null;
+  blenderTold: { conversation: string; text: string } | null;
 }
 
 interface Chat {
@@ -334,6 +338,8 @@ interface Chat {
   newlyBriefed: Map<string, { at: number; value: string | null }>;
   /** The other open models the agent was told of last, in which of its conversations. */
   openTold: { conversation: string; models: string } | null;
+  /** The Blenders the agent was told of last, in which of its conversations; this core tells each conversation once. */
+  blenderTold: { conversation: string; text: string } | null;
   /** How often the agent summarized its conversation. */
   compactions: number;
   /** Whether the running turn heard that another chat works on one of its models. */
@@ -390,6 +396,7 @@ export class ChatService {
   readonly #tools: ToolServer | null;
   readonly #settingsPath: string;
   readonly #trace: ChatTrace;
+  readonly #blender: BlenderHost | null;
   /**
    * The version of each chat this core let go of, so its batches of changes go on from where windows are when it opens
    * again: each chat numbers its own, one after another.
@@ -418,6 +425,7 @@ export class ChatService {
     this.#tools = options.tools ?? null;
     this.#settingsPath = joinPath(options.platform.appDataDir, SETTINGS_FILE);
     this.#trace = new ChatTrace(this.#clock, options.log);
+    this.#blender = options.platform.agents?.blender ?? null;
   }
 
   /**
@@ -986,6 +994,7 @@ export class ChatService {
       briefed: new Map(),
       newlyBriefed: new Map(),
       openTold: null,
+      blenderTold: null,
       compactions: 0,
       sharedTold: false,
       readOnlyNoticed: null,
@@ -1560,7 +1569,9 @@ export class ChatService {
       .join("\n");
     const toldModels = chat.openTold?.conversation === conversation ? chat.openTold.models : "";
     if (models !== toldModels && (others.length > 0 || toldModels !== "")) notes.push(describeOpen(others));
-    const told: Told = { notes, briefed: null, open: { conversation, models }, shared: null };
+    const blender = await this.#blenderNews(chat, conversation);
+    if (blender !== null) notes.push(blender.text);
+    const told: Told = { notes, briefed: null, open: { conversation, models }, shared: null, blender };
     const name = asset?.name ?? model?.name ?? null;
     if (key !== null && name !== null && (turn || (!chat.sharedTold && !chat.turnModels.has(key)))) {
       if (this.#workingElsewhere(chat, key)) {
@@ -1594,6 +1605,25 @@ export class ChatService {
     }
     told.briefed = { key, value: { conversation, version, facts: now } };
     return told;
+  }
+
+  /**
+   * The Blenders on this computer, for a conversation that hasn't heard of them from this core or heard of others; null
+   * when it has, or while Arcue doesn't know yet.
+   */
+  async #blenderNews(chat: Chat, conversation: string): Promise<{ conversation: string; text: string } | null> {
+    if (this.#blender === null) return null;
+    let installs: Awaited<ReturnType<BlenderHost["installs"]>>;
+    try {
+      installs = await this.#blender.installs();
+    } catch (error) {
+      this.#options.log(`Arcue couldn't tell where Blender is: ${String(error)}`);
+      return null;
+    }
+    if (installs === null) return null;
+    const text = describeBlenders(installs);
+    const told = chat.blenderTold;
+    return told?.conversation === conversation && told.text === text ? null : { conversation, text };
   }
 
   /** What the agent was told of the model in this chat, as far as this core knows; null when nothing. */
@@ -1634,12 +1664,14 @@ export class ChatService {
       linePath: chat.linePath,
       briefed: key === undefined ? null : { key, value: chat.briefed.get(key) ?? null },
       openTold: chat.openTold,
+      blenderTold: chat.blenderTold,
     };
   }
 
   /** The agent never got a steer: the chat holds again what it held before the agent took it. */
   #forget(chat: Chat, before: Recall): void {
     chat.openTold = before.openTold;
+    chat.blenderTold = before.blenderTold;
     if (before.briefed !== null) {
       const { key, value } = before.briefed;
       chat.briefed.set(key, value);
@@ -1660,6 +1692,7 @@ export class ChatService {
       chat.newlyBriefed.set(key, { at: this.#clock.now(), value: JSON.stringify(value) });
     }
     chat.openTold = told.open;
+    if (told.blender !== null) chat.blenderTold = told.blender;
     chat.briefing = false;
     chat.handoff = null;
     chat.cutOff = null;
@@ -2911,7 +2944,7 @@ function instructions(tools: ToolServer | null, settings: string): string {
     "Arcue shows the model again whenever its file changes, so the person sees your edits. Comments are anchored to vertex numbers and mesh paths: keep the model's path and each mesh's name and parent, and when a change needs no new geometry, move vertices rather than adding, removing or reordering them.",
     "Don't write in .arcue/ except composition files: Arcue keeps its reviews there.",
     `Arcue's own settings are in ${settings}, with a comment above each one that says what it does and the values it takes. Arcue applies a saved edit at once. Change them only when the person asks, and leave each agent's connected and ownSignIn to Arcue.`,
-    "Run Blender from the PATH, or on macOS from /Applications/Blender.app/Contents/MacOS/Blender. When it isn't there, ask the person where it is rather than searching the disk.",
+    `Arcue's notes say where Blender is on this computer and which version each is: run Blender by that path. When they say Arcue found none, look where people install Blender, rather than search the whole disk${tools ? ", and give the path you find to remember_blender, so Arcue checks it and tells later chats" : ""}. When you can't find it, ask the person where it is.`,
     ...(tools
       ? [
           `Arcue's own tools, the ${tools.name} MCP server, reach this Arcue: use them to read comments, inspect the model, take screenshots and show a clip and frame. Give them a model's absolute path, since the folder you work in follows the model on screen. The arcue command can't reach Arcue from your sandbox.`,

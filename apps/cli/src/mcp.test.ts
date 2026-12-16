@@ -211,7 +211,35 @@ describe("arcue mcp", () => {
     expect(carded.map((tool) => tool.name).sort()).toEqual(["get_comments", "inspect_model"]);
     expect(ui("open_model")).toEqual({ resourceUri: MCP_VIEW_URI });
     expect(ui(WINDOW_CHANNEL_TOOL)).toEqual({ visibility: ["app"] });
-    expect(Object.keys(ARCUE_TOOL_TITLES).sort()).toEqual(names);
+    expect(Object.keys(ARCUE_TOOL_TITLES).sort()).toEqual([...names, "remember_blender"].sort());
+  });
+
+  it("lets an agent chat's agent tell the Arcue it is kept to where Blender is, and says when it isn't Blender", async () => {
+    const program = join(temp, "blender-4.2.3-linux-x64", "blender");
+    const desktop = await startFakeCore(userData, {
+      file: BRIDGE_INFO_FILE,
+      kind: "desktop",
+      locks: 1,
+      answers: {
+        "blender.remember": (input) => {
+          const { path } = input as { path: string };
+          if (path !== program) throw new ArcueError("invalid-input", `Arcue can't tell that ${path} is Blender.`);
+          return { path, version: "4.2.3" };
+        },
+      },
+    });
+    fakes.push(desktop);
+    const kept = await connect({ core: "desktop" });
+
+    const remembered = await call(kept, "remember_blender", { program: ` ${program} ` });
+    const refused = await call(kept, "remember_blender", { program: "/bin/ls" });
+
+    expect(texts(remembered)).toEqual([`Arcue keeps Blender 4.2.3 at ${program} and tells later chats of it.`]);
+    expect(refused.isError).toBe(true);
+    expect(texts(refused)).toEqual(["Arcue can't tell that /bin/ls is Blender."]);
+    expect(requestsNamed(desktop, "blender.remember")).toEqual([{ path: program }, { path: "/bin/ls" }]);
+    expect((await kept.listTools()).tools.map((tool) => tool.name)).toContain("remember_blender");
+    expect((await (await connect()).listTools()).tools.map((tool) => tool.name)).not.toContain("remember_blender");
   });
 
   it("serves the card and the view for the tools that show them", async () => {

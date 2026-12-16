@@ -19,6 +19,7 @@ import {
 import type { AgentHost } from "@arcue/core";
 import type { AgentProviderId, Unsubscribe } from "@arcue/protocol";
 import { ARCUE_GUIDE, writeSkill } from "./agent-guide";
+import { NodeBlenderHost } from "./blender";
 import { codexPlatform, type Fetch, installCodex, installedCodex } from "./codex-install";
 
 export interface NodeAgentHostOptions {
@@ -36,6 +37,8 @@ export interface NodeAgentHostOptions {
   log?: (message: string) => void;
   /** Arcue's own tools, which chats give their agent. */
   tools?: ToolServer | null;
+  /** Finds Blender for chats' agents. Defaults to one that looks on this computer and remembers in the data folder. */
+  blender?: NodeBlenderHost;
 }
 
 /** A command that runs an agent: the program, its arguments, and what to add to its environment. */
@@ -79,6 +82,7 @@ export class NodeAgentHost implements AgentHost {
   /** Where Arcue keeps the skills it gives agents, while it gives them its tools and has a data folder. */
   readonly #skills: string | null;
   readonly tools: ToolServer | null;
+  readonly blender: NodeBlenderHost;
   #shellPath: Promise<string | null> | null = null;
   #skillsWritten: Promise<void> | null = null;
 
@@ -92,6 +96,14 @@ export class NodeAgentHost implements AgentHost {
     const tools = options.tools ?? null;
     this.#skills = tools && options.dataFolder ? join(options.dataFolder, "agents", "skills") : null;
     this.tools = tools && this.#skills ? { ...tools, guide: ARCUE_GUIDE.name } : tools;
+    this.blender =
+      options.blender ??
+      new NodeBlenderHost({
+        ...(options.dataFolder ? { dataFolder: options.dataFolder } : {}),
+        env: this.#env,
+        log: this.#log,
+        searchPath: () => this.#searchPath(),
+      });
   }
 
   createProviders(context: { clock: AgentClock; log(message: string): void }): AgentProvider[] {
