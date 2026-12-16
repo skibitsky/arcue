@@ -30,7 +30,7 @@ import type { Bounds, SavedWindow, Session } from "./session";
 import { fitBounds } from "./session";
 
 export interface WindowManagerOptions {
-  core: CoreHost;
+  core: Pick<CoreHost, "requestPort">;
   log: Log;
   preload: string;
   icon: string;
@@ -65,7 +65,7 @@ class AppWindow {
   /** What `init` returns the first time; after a reload the window restores its last reported tabs. */
   firstInit: WindowInit;
   initialized = false;
-  ready = false;
+  renderer: "loading" | "listening" | "ready" = "loading";
   pendingOpens: string[] = [];
   pendingAdopts: string[] = [];
   closeAllowed = false;
@@ -175,11 +175,11 @@ export class WindowManager {
     window.on("unmaximize", boundsChanged);
     entry.contents.on("render-process-gone", (_event, details) => {
       log.error(`A window's renderer is gone (${details.reason}); reloading it`);
-      entry.ready = false;
+      entry.renderer = "loading";
       if (details.reason !== "clean-exit" && !window.isDestroyed()) window.reload();
     });
     entry.contents.on("did-start-loading", () => {
-      entry.ready = false;
+      entry.renderer = "loading";
     });
     void window
       .loadURL(this.#options.rendererUrl)
@@ -246,7 +246,7 @@ export class WindowManager {
   /** Sends every ready window the app's update state. */
   sendUpdateState(state: UpdateState): void {
     for (const entry of this.#windows.values()) {
-      if (entry.ready && !entry.contents.isDestroyed()) entry.contents.send(channels.updateState, state);
+      if (entry.renderer === "ready" && !entry.contents.isDestroyed()) entry.contents.send(channels.updateState, state);
     }
   }
 
@@ -293,7 +293,7 @@ export class WindowManager {
   }
 
   #flush(entry: AppWindow): void {
-    if (!entry.ready || entry.contents.isDestroyed()) return;
+    if (entry.renderer !== "ready" || entry.closing || entry.contents.isDestroyed()) return;
     const paths = entry.pendingOpens.splice(0);
     if (paths.length > 0) entry.contents.send(channels.openPaths, { paths });
     for (const assetId of entry.pendingAdopts.splice(0)) entry.contents.send(channels.adoptTab, { assetId });
@@ -302,7 +302,7 @@ export class WindowManager {
 
   #closeAssets(entry: AppWindow): Promise<void> {
     entry.closing ??= new Promise<void>((resolve) => {
-      if (!entry.ready || entry.contents.isDestroyed()) {
+      if (entry.renderer === "loading" || entry.contents.isDestroyed()) {
         resolve();
         return;
       }
@@ -373,6 +373,7 @@ export class WindowManager {
     ipcMain.on(channels.connectCore, (event) => {
       const entry = this.#sender(event);
       if (!entry) return;
+      if (entry.renderer === "loading") entry.renderer = "listening";
       const contents = entry.contents;
       entry.connections += 1;
       this.#options.core.requestPort(`window-${entry.id}`, `window-${entry.id}-${entry.connections}`, (port) => {
@@ -382,8 +383,8 @@ export class WindowManager {
     });
     ipcMain.on(channels.windowReady, (event) => {
       const entry = this.#sender(event);
-      if (!entry) return;
-      entry.ready = true;
+      if (!entry || entry.closing) return;
+      entry.renderer = "ready";
       entry.contents.send(channels.updateState, this.#options.updateState());
       this.#flush(entry);
     });
