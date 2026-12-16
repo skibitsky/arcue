@@ -12,9 +12,10 @@ export async function withDesktopTools<T>(
   args: string[],
   env: Record<string, string>,
   use: (client: Client) => Promise<T>,
+  cwd?: string,
 ): Promise<T> {
   const client = new Client({ name: "arcue-verification", version: "1" });
-  const transport = new StdioClientTransport({ command, args, env, stderr: "inherit" });
+  const transport = new StdioClientTransport({ command, args, env, cwd, stderr: "inherit" });
   try {
     await client.connect(transport, { timeout: 15_000 });
     const listed = await client.listTools(undefined, { timeout: 15_000 });
@@ -24,6 +25,8 @@ export async function withDesktopTools<T>(
       "open_model",
       "inspect_model",
       "screenshot",
+      "resolve_comment",
+      "reopen_comment",
       "remember_blender",
     ]) {
       if (!listed.tools.some((tool) => tool.name === name)) throw new Error(`The desktop MCP server lacks ${name}.`);

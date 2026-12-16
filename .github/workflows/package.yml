@@ -31,6 +31,8 @@ on:
       - "!**/*.test.ts"
       - "!**/vitest*.config.ts"
       - "!apps/desktop/e2e/**"
+      - apps/desktop/e2e/environment.ts
+      - packages/platform-node/src/session-env.ts
       - "!apps/desktop/release-notes/**"
       - "!apps/cli/e2e/**"
       - "!apps/cli/playwright.config.ts"

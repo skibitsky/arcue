@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { fromNativePath } from "@arcue/platform-node";
 import { type ChatState, roundDataSchema, type ViewState } from "@arcue/protocol";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import { expect, it } from "vitest";
@@ -45,7 +46,7 @@ async function ready(page: Page, file: string) {
         session?.currentFrame() === frame
       );
     },
-    { file, clip, frame },
+    { file: fromNativePath(file), clip, frame },
   );
   await page.getByLabel("Message to ChatGPT", { exact: true }).waitFor();
 }
@@ -60,7 +61,7 @@ async function pin(page: Page) {
   await page.getByLabel("Comments to send").getByText(note, { exact: true }).waitFor();
 }
 
-async function savedPin(work: string) {
+async function savedPin(work: string, message: string) {
   const folder = join(work, "game/.arcue/reviews/beetle.fbx/rounds/round-1");
   const round = roundDataSchema.parse(JSON.parse(await readFile(join(folder, "round.json"), "utf8")));
   expect(round.round).toBe(1);
@@ -73,18 +74,38 @@ async function savedPin(work: string) {
   expect(comment.screenshot).toBe(`${comment.id}.png`);
   const image = await readFile(join(folder, `${comment.id}.png`));
   expect(image.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  const input = z
+    .tuple([
+      z.object({ type: z.literal("text"), text: z.literal(message) }),
+      z.object({ type: z.literal("text"), text: z.string() }),
+      z.object({ type: z.literal("localImage"), path: z.string() }),
+    ])
+    .parse(JSON.parse(await readFile(join(work, "review-input.json"), "utf8")));
+  const prompt = (await readFile(join(folder, "prompt.md"), "utf8")).trim();
+  expect(input[1].text).toContain(prompt);
+  expect(prompt).toContain(`Clip "Walk", frame ${frame}`);
+  expect(prompt).toContain(`point on "${comment.target.mesh}"`);
+  expect(prompt).toContain(note);
+  expect(await realpath(input[2].path)).toBe(await realpath(join(folder, `${comment.id}.png`)));
   await writeFile(join(output, `${comment.id}.png`), image);
   await writeFile(join(output, "round.json"), JSON.stringify(round, null, 2));
-  return comment.id;
+  return { pinId: comment.id, image };
 }
 
 async function send(page: Page, text: string) {
   const id = await page.evaluate(() => window.arcueWindow.store.state.get().chat.id);
   const field = page.getByLabel("Message to ChatGPT", { exact: true });
   await field.fill(text);
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByText(text, { exact: true }).first().waitFor();
-  return id;
+  const button = page.getByRole("button", { name: "Send", exact: true });
+  await button.evaluate((element) =>
+    element.addEventListener("click", () => performance.mark("send"), { capture: true, once: true }),
+  );
+  await button.click();
+  await page.getByRole("list", { name: "Conversation" }).getByText(text, { exact: true }).waitFor();
+  const visibleMs = await page.evaluate(() =>
+    Math.round(performance.measure("send to visible message", "send").duration),
+  );
+  return { id, visibleMs };
 }
 
 function readChat(page: Page, chatId: string): Promise<ChatState> {
@@ -107,6 +128,7 @@ const toolConfig = z.object({
   mcp_servers: z.object({
     arcue: z.object({
       command: z.string(),
+      cwd: z.string(),
       args: z.array(z.string()),
       env: z.record(z.string(), z.string()),
       disabled_tools: z.array(z.string()),
@@ -114,57 +136,64 @@ const toolConfig = z.object({
   }),
 });
 
-async function render(app: ElectronApplication, file: string, data: string, config: string) {
+async function render(app: ElectronApplication, file: string, data: string, config: string, pinImage: Buffer) {
   const { arcue } = toolConfig.parse(JSON.parse(await readFile(config, "utf8"))).mcp_servers;
   expect(await realpath(arcue.command)).toBe(await realpath(electron));
   expect(arcue.args).toEqual([cli, "mcp", "--core", "desktop"]);
   expect(arcue.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", ARCUE_USER_DATA: data });
   expect(arcue.disabled_tools).toEqual(["send_round"]);
+  expect(await realpath(arcue.cwd)).toEqual(await realpath(dirname(file)));
   expect(await readFile(join(data, "agents/skills/arcue-app/SKILL.md"), "utf8")).toContain("name: arcue-app");
-  return withDesktopTools(electron, arcue.args, desktopEnv(data, arcue.env), async (client) => {
-    const models = await client.callTool({ name: "list_models", arguments: {} });
-    expect(models.isError).toBeFalsy();
-    expect(JSON.stringify(models.content)).toContain("beetle.fbx");
-    const feedback = await client.callTool({
-      name: "get_comments",
-      arguments: { path: file, status: ["sent"], screenshots: true },
-    });
-    expect(feedback.isError).toBeFalsy();
-    expect(JSON.stringify(feedback.content)).toContain(note);
-    expect(
-      z
+  return withDesktopTools(
+    electron,
+    arcue.args,
+    desktopEnv(data, arcue.env),
+    async (client) => {
+      const models = await client.callTool({ name: "list_models", arguments: {} });
+      expect(models.isError).toBeFalsy();
+      expect(JSON.stringify(models.content)).toContain("beetle.fbx");
+      const feedback = await client.callTool({
+        name: "get_comments",
+        arguments: { path: file, status: ["sent"], screenshots: true },
+      });
+      expect(feedback.isError).toBeFalsy();
+      expect(JSON.stringify(feedback.content)).toContain(note);
+      const images = z
         .array(z.looseObject({ type: z.string() }))
         .parse(feedback.content)
-        .filter((part) => part.type === "image"),
-    ).toHaveLength(1);
-    const start = performance.now();
-    const shot = await client.callTool({
-      name: "screenshot",
-      arguments: { path: file, clip, frame, width: 800, height: 500 },
-    });
-    const renderMs = Math.round(performance.now() - start);
-    expect(shot.isError).toBeFalsy();
-    const content = z.array(z.looseObject({ type: z.string() })).parse(shot.content);
-    expect(
-      content.some((part) => part.type === "text" && String(part.text).includes(`at clip "${clip}", frame ${frame}`)),
-    ).toBe(true);
-    const png = z
-      .object({ mimeType: z.literal("image/png"), data: z.string() })
-      .parse(content.find((part) => part.type === "image"));
-    const bytes = Buffer.from(png.data, "base64");
-    await writeFile(join(output, "frame-12.png"), bytes);
-    const pixels = await app.evaluate(({ nativeImage }, bytes) => {
-      const image = nativeImage.createFromBuffer(Buffer.from(bytes, "base64"));
-      const bitmap = image.toBitmap();
-      let lit = 0;
-      for (let index = 0; index < bitmap.length; index += 4) if ((bitmap[index + 1] ?? 0) > 90) lit++;
-      return { ...image.getSize(), bright: lit / (bitmap.length / 4) };
-    }, png.data);
-    expect(pixels).toMatchObject({ width: 800, height: 500 });
-    expect(pixels.bright).toBeGreaterThan(0.02);
-    expect(pixels.bright).toBeLessThan(0.9);
-    return { renderMs, ...pixels };
-  });
+        .filter((part) => part.type === "image");
+      expect(images).toHaveLength(1);
+      expect(images[0]?.data === pinImage.toString("base64"), "MCP returned the original pin screenshot").toBe(true);
+      const start = performance.now();
+      const shot = await client.callTool({
+        name: "screenshot",
+        arguments: { path: file, clip, frame, width: 800, height: 500 },
+      });
+      const renderMs = Math.round(performance.now() - start);
+      expect(shot.isError).toBeFalsy();
+      const content = z.array(z.looseObject({ type: z.string() })).parse(shot.content);
+      expect(
+        content.some((part) => part.type === "text" && String(part.text).includes(`at clip "${clip}", frame ${frame}`)),
+      ).toBe(true);
+      const png = z
+        .object({ mimeType: z.literal("image/png"), data: z.string() })
+        .parse(content.find((part) => part.type === "image"));
+      const bytes = Buffer.from(png.data, "base64");
+      await writeFile(join(output, "frame-12.png"), bytes);
+      const pixels = await app.evaluate(({ nativeImage }, bytes) => {
+        const image = nativeImage.createFromBuffer(Buffer.from(bytes, "base64"));
+        const bitmap = image.toBitmap();
+        let lit = 0;
+        for (let index = 0; index < bitmap.length; index += 4) if ((bitmap[index + 1] ?? 0) > 90) lit++;
+        return { ...image.getSize(), bright: lit / (bitmap.length / 4) };
+      }, png.data);
+      expect(pixels).toMatchObject({ width: 800, height: 500 });
+      expect(pixels.bright).toBeGreaterThan(0.02);
+      expect(pixels.bright).toBeLessThan(0.9);
+      return { renderMs, ...pixels };
+    },
+    arcue.cwd,
+  );
 }
 
 async function diagnostics(data: string) {
@@ -192,8 +221,14 @@ async function diagnostics(data: string) {
   const slow = logs
     .filter((line) => line.message.startsWith("ui-trace "))
     .map((line): unknown => JSON.parse(line.message.slice("ui-trace ".length)));
+  const { stdout } = await run(
+    process.execPath,
+    [join(desktop, "scripts/session-report.ts"), "--data", data, "--since", new Date(0).toISOString(), "--share"],
+    { env: desktopEnv(data) },
+  );
+  await writeFile(join(output, "signals.json"), stdout);
   await writeFile(join(output, "trace.json"), JSON.stringify({ events, slow }, null, 2));
-  return { report, events };
+  return { report, events, signals: JSON.parse(stdout) as unknown };
 }
 
 it("runs two chats on the same model, reaches the desktop tools and restores both turns", async () => {
@@ -205,7 +240,7 @@ it("runs two chats on the same model, reaches the desktop tools and restores bot
     HOME: work,
     USERPROFILE: work,
     FAKE_CODEX_SCENARIOS: "review,table",
-    FAKE_CODEX_TOOL_CONFIG: config,
+    FAKE_CODEX_CAPTURE: work,
   });
   const launch = () => _electron.launch({ executablePath: electron, args: [...rendererSwitches, desktop], env });
   let app: ElectronApplication | undefined;
@@ -228,16 +263,16 @@ it("runs two chats on the same model, reaches the desktop tools and restores bot
     await page.evaluate((camera) => window.arcueWindow.store.activeSession()?.setCamera(camera, false), camera);
     await pin(page);
     await page.screenshot({ path: join(output, "before.png"), scale: "css" });
-    const a = await send(page, first);
+    const { id: a, visibleMs: firstVisibleMs } = await send(page, first);
     const answer = page.getByRole("button", { name: "Only this frame" });
     await answer.waitFor();
     expect((await readChat(page, a)).status).toBe("waiting");
-    const pinId = await savedPin(work);
+    const { pinId, image } = await savedPin(work, first);
     await page.screenshot({ path: join(output, "question.png"), scale: "css" });
-    const renderInfo = await render(app, file, data, config);
+    const renderInfo = await render(app, file, data, config, image);
     await page.getByRole("button", { name: "New chat", exact: true }).click();
     await page.waitForFunction((id) => window.arcueWindow.store.state.get().chat.id !== id, a);
-    const b = await send(page, second);
+    const { id: b, visibleMs: secondVisibleMs } = await send(page, second);
     expect(a).not.toBe(b);
     await page.getByText("Another chat is also working on beetle.fbx.", { exact: true }).waitFor();
     await page.getByRole("table").waitFor();
@@ -266,7 +301,8 @@ it("runs two chats on the same model, reaches the desktop tools and restores bot
     await page.screenshot({ path: join(output, "restored.png"), scale: "css" });
     await app.close();
     app = undefined;
-    const { events, report } = await diagnostics(data);
+    const { events, report, signals } = await diagnostics(data);
+    expect(signals).toMatchObject({ turns: [{ outcome: "completed" }, { outcome: "completed" }] });
     expect(events.filter((event) => event.event === "sent").map((event) => event.comments)).toEqual([1, 0]);
     const turns = events.filter((event) => event.event === "turn");
     expect(turns).toHaveLength(2);
@@ -284,6 +320,7 @@ it("runs two chats on the same model, reaches the desktop tools and restores bot
       frame,
       provider: "fake Codex",
       render: renderInfo,
+      clickToVisibleMs: [firstVisibleMs, secondVisibleMs],
       chats: restored.map((chat) => ({ id: chat.chatId, items: chat.items.map((i) => ({ id: i.id, kind: i.kind })) })),
       restored: true,
     };

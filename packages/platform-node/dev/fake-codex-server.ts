@@ -13,11 +13,11 @@ import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing"
  */
 
 const fake = new FakeCodex();
-const toolConfig = process.env.FAKE_CODEX_TOOL_CONFIG;
-if (toolConfig) {
+const capture = process.env.FAKE_CODEX_CAPTURE;
+if (capture) {
   fake.beforeAnswer = (method, params) => {
     if ((method === "thread/start" || method === "thread/resume") && !params.ephemeral) {
-      writeFileSync(toolConfig, JSON.stringify(params.config ?? {}));
+      writeFileSync(join(capture, "tools.json"), JSON.stringify(params.config ?? {}));
     }
     return undefined;
   };
@@ -184,6 +184,7 @@ fake.onEphemeralTurn = async (turn) => {
 fake.onTurn = async (turn) => {
   const scenario = scenarios.shift() ?? new Set<Effect>();
   if (scenario.has("review")) {
+    if (capture) writeFileSync(join(capture, "review-input.json"), JSON.stringify(turn.input));
     const images = turn.input.flatMap((part) =>
       typeof part === "object" &&
       part &&
