@@ -159,10 +159,14 @@ describe("openNodeDatabase", () => {
 
   it("keeps a migrated file whose schema this SQLite can't parse, as a newer Arcue may write, and throws", () => {
     const db = connect();
-    db.exec("CREATE TABLE later (id TEXT) STRICT; PRAGMA user_version = 3; PRAGMA writable_schema = ON");
-    db.run("UPDATE sqlite_master SET sql = 'CREATE TABLE later (id TEXT) LATERSYNTAX' WHERE name = 'later'");
+    db.exec("CREATE TABLE later (id TEXT) STRICT; PRAGMA user_version = 3");
     db.close();
     open.splice(0);
+    const written = readFileSync(file);
+    const at = written.indexOf("CREATE TABLE later (id TEXT) STRICT");
+    expect(at).toBeGreaterThan(0);
+    written.write("CREATE TABLE later (id TEXT) LATERS", at);
+    writeFileSync(file, written);
     const before = readFileSync(file);
 
     expect(() => connect()).toThrow(/has a schema this build can't read, as a newer Arcue may have left it/);
