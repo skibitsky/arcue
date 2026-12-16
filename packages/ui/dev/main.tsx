@@ -20,7 +20,12 @@ const CODEX: AgentStatus = {
   state: "ready",
   version: "0.177.4",
   account: { label: "artist@example.com", plan: "plus" },
-  usage: null,
+  usage: {
+    windows: [
+      { minutes: 300, usedPercent: 34, resetsAt: Date.now() + 2.5 * 3_600_000 },
+      { minutes: 10_080, usedPercent: 12, resetsAt: Date.now() + 4 * 86_400_000 },
+    ],
+  },
   problem: null,
   installable: true,
   progress: null,
