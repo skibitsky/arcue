@@ -11,6 +11,8 @@ const LISTED_BONES = 200;
 const NAME_CHARS = 80;
 /** How much of a model's path the agent reads. */
 const PATH_CHARS = 1_000;
+/** Who wrote a model's look, as the agent hears it. */
+const LOOK_AUTHOR = "another model described it from screenshots";
 /** How much of a model's look the agent reads. */
 const LOOK_CHARS = 1_000;
 
@@ -111,8 +113,13 @@ export function describeFacts(name: string, facts: ModelFacts): string {
       `${count(facts.openComments, "comment")} sent before ${facts.openComments === 1 ? "is" : "are"} not resolved.`,
     );
   }
-  if (facts.look !== null) lines.push(`How it looks: ${oneLine(facts.look, LOOK_CHARS)}`);
+  if (facts.look !== null) lines.push(`How it looks, as ${LOOK_AUTHOR}: ${quotedLook(facts.look)}`);
   return lines.join("\n");
+}
+
+/** A model's look for an agent that heard of the model before it had one. */
+export function describeLook(name: string, look: string): string {
+  return `How ${quotedName(name)} looks, as ${LOOK_AUTHOR}: ${quotedLook(look)}`;
 }
 
 /** One line for each fact that differs between two versions of a model, empty when none does. */
@@ -142,7 +149,9 @@ export function describeChanges(before: ModelFacts, after: ModelFacts): string[]
   if (before.openComments !== after.openComments) {
     lines.push(`Comments sent before and not resolved: ${after.openComments} (was ${before.openComments}).`);
   }
-  if (after.look !== null && after.look !== before.look) lines.push(`How it looks: ${oneLine(after.look, LOOK_CHARS)}`);
+  if (before.look !== null && after.look !== null && after.look !== before.look) {
+    lines.push(`How it looks now, as ${LOOK_AUTHOR}: ${quotedLook(after.look)}`);
+  }
   return lines;
 }
 
@@ -209,6 +218,10 @@ export function quotedName(name: string): string {
 /** A file's path as the agent reads it, quoted as a name is. */
 export function quotedPath(path: string): string {
   return quoted(path, PATH_CHARS);
+}
+
+function quotedLook(look: string): string {
+  return quoted(look, LOOK_CHARS);
 }
 
 function quoted(text: string, limit: number): string {

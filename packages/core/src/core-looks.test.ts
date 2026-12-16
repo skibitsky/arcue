@@ -22,6 +22,13 @@ function looks(hold?: Promise<void>) {
   return { asked, prepare };
 }
 
+/** What Arcue added to each message the agent got. */
+function contexts(fake: FakeCodex): string[] {
+  return fake
+    .keptCalls("turn/start")
+    .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "");
+}
+
 /** Lets the window draw screenshots. */
 function drawing(window: FakeWindow): void {
   window.respond = ({ name }) => (name === "view.screenshot" ? { png } : undefined);
@@ -106,6 +113,25 @@ describe("a model's look in chats", () => {
     expect(test.sql().get("SELECT look_version FROM asset WHERE id = ?", [key])?.look_version).toBe(
       meshFingerprint(fakeScene(reshaped)),
     );
+  });
+
+  it("is told to the agent as news, not as a change of the model, when it was written after the agent heard of it", async () => {
+    const hold = Promise.withResolvers<void>();
+    const agent = looks(hold.promise);
+    const test = await setupChat({ prepare: agent.prepare });
+    drawing(test.window);
+    await test.send("Shorter horns");
+    await test.untilIdle();
+    hold.resolve();
+    await test.settle();
+    await test.send("And a longer tail");
+    await test.untilIdle();
+    const [first, second] = contexts(test.fake());
+    expect(first).not.toContain("looks");
+    expect(second).toContain(
+      `\nHow "Hero.fbx" looks, as another model described it from screenshots: ${JSON.stringify(LOOK)}`,
+    );
+    expect(second).not.toContain("What changed");
   });
 
   it("is read from the database by another core and after a restart, which ask for none", async () => {
