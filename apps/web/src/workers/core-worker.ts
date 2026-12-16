@@ -19,6 +19,7 @@ import { placeFile } from "./place-files";
 
 const clock: Clock = {
   now: () => Date.now(),
+  monotonicMs: () => Math.floor(performance.now()),
   setTimer(delayMs, callback) {
     const handle = setTimeout(callback, delayMs);
     return () => clearTimeout(handle);

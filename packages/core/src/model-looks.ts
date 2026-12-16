@@ -131,7 +131,7 @@ export class ModelLooks {
       return;
     }
     const failure = this.#failures.get(target.key);
-    if (failure?.fingerprint === fingerprint && this.#options.platform.clock.now() < failure.retryAt) return;
+    if (failure?.fingerprint === fingerprint && this.#options.platform.clock.monotonicMs() < failure.retryAt) return;
     if (this.#writable() === null) return;
     const agent = this.#options.agent();
     const choice = agent ? quickChoice(agent.status, { images: true }) : null;
@@ -182,9 +182,9 @@ export class ModelLooks {
     choice: { model: string; effort: string },
   ): Promise<void> {
     const { platform, log } = this.#options;
-    const started = platform.clock.now();
+    const started = platform.clock.monotonicMs();
     const before = this.#stored(target.key)?.fingerprint ?? null;
-    const folder = joinPath(platform.appDataDir, LOOKS_FOLDER, this.#folders.next(started));
+    const folder = joinPath(platform.appDataDir, LOOKS_FOLDER, this.#folders.next(platform.clock.now()));
     const until = Promise.withResolvers<void>();
     const cancelTimer = platform.clock.setTimer(LOOK_MS, until.resolve);
     this.#stops.add(until.resolve);
@@ -215,12 +215,12 @@ export class ModelLooks {
       this.#failures.delete(target.key);
       this.#kept.set(target.key, { fingerprint, look });
       this.#save(target.key, fingerprint, look, before, 1);
-      log(`Wrote the look of ${target.name} in ${platform.clock.now() - started} ms.`);
+      log(`Wrote the look of ${target.name} in ${platform.clock.monotonicMs() - started} ms.`);
     } catch (error) {
       if (this.#disposed) return;
       const previous = this.#failures.get(target.key);
       const count = previous?.fingerprint === fingerprint ? previous.count : 0;
-      const retryAt = platform.clock.now() + Math.min(MAX_RETRY_MS, RETRY_MS * 2 ** count);
+      const retryAt = platform.clock.monotonicMs() + Math.min(MAX_RETRY_MS, RETRY_MS * 2 ** count);
       this.#failures.set(target.key, { fingerprint, count: count + 1, retryAt });
       log(`Couldn't write the look of ${target.name}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {

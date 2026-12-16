@@ -1,17 +1,26 @@
 import type { Unsubscribe } from "@arcue/protocol";
 import type { AgentClock, ChannelClosed, LineChannel } from "../json-rpc";
 
-/** A clock whose time moves only when a test calls `advance`. */
+/** A clock with separate controls for elapsed time and the wall clock. */
 export class TestClock implements AgentClock {
-  #now = 1_800_000_000_000;
+  #epoch = 1_800_000_000_000;
+  #elapsed = 0;
   #timers: { at: number; callback: () => void; cancelled: boolean }[] = [];
 
   now(): number {
-    return this.#now;
+    return this.#epoch + this.#elapsed;
+  }
+
+  monotonicMs(): number {
+    return this.#elapsed;
+  }
+
+  jump(ms: number): void {
+    this.#epoch += ms;
   }
 
   setTimer(delayMs: number, callback: () => void): () => void {
-    const timer = { at: this.#now + delayMs, callback, cancelled: false };
+    const timer = { at: this.#elapsed + delayMs, callback, cancelled: false };
     this.#timers.push(timer);
     return () => {
       timer.cancelled = true;
@@ -19,8 +28,8 @@ export class TestClock implements AgentClock {
   }
 
   advance(ms: number): void {
-    this.#now += ms;
-    const due = this.#timers.filter((timer) => !timer.cancelled && timer.at <= this.#now);
+    this.#elapsed += ms;
+    const due = this.#timers.filter((timer) => !timer.cancelled && timer.at <= this.#elapsed);
     this.#timers = this.#timers.filter((timer) => !due.includes(timer));
     for (const timer of due) timer.callback();
   }

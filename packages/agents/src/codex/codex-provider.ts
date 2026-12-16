@@ -929,7 +929,7 @@ export class CodexProvider implements AgentProvider {
     session.closed = closed;
     if (closed.stderr.trim()) this.#log(`Codex ended with code ${closed.code}: ${closed.stderr.trim()}`);
     if (this.#session !== session) return;
-    const now = this.#options.clock.now();
+    const now = this.#options.clock.monotonicMs();
     this.#crashes = [...this.#crashes.filter((at) => now - at < CRASH_WINDOW_MS), now];
     this.#gaveUp = this.#crashes.length >= CRASH_LIMIT;
     this.#end(

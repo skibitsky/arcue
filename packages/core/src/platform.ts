@@ -23,6 +23,8 @@ export interface FileChange {
 export interface Clock {
   /** Milliseconds since the Unix epoch. */
   now(): number;
+  /** Process-local milliseconds for durations and delays. Never store or compare across processes. */
+  monotonicMs(): number;
   /** Calls `callback` once after `delayMs`; the returned function cancels it. */
   setTimer(delayMs: number, callback: () => void): () => void;
 }

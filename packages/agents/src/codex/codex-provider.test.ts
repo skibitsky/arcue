@@ -1580,6 +1580,21 @@ describe("CodexProvider", () => {
     expect(fakes).toHaveLength(4);
   });
 
+  it.each([
+    { jump: -3_600_000, wait: 180_000, expected: "stopped" },
+    { jump: 3_600_000, wait: 10_000, expected: "failed" },
+  ])("counts crashes by elapsed time after the wall clock moves by $jump ms", async ({ jump, wait, expected }) => {
+    const { provider, fake, clock } = setup();
+    for (let index = 0; index < 3; index++) {
+      if (index === 2) clock.jump(jump);
+      clock.advance(index === 2 ? wait : 10_000);
+      await provider.check();
+      fake().crash(1, "boom");
+      await settle();
+    }
+    expect(provider.status.state).toBe(expected);
+  });
+
   it("continues a conversation Codex still has, and starts a new one when it is gone", async () => {
     const { provider, fake } = setup();
     fake().threads.set("thread-old", []);

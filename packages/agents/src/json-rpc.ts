@@ -3,6 +3,7 @@ import type { Unsubscribe } from "@arcue/protocol";
 /** Time for the agents package. Hosts pass the core's clock, so tests can replace it. */
 export interface AgentClock {
   now(): number;
+  monotonicMs(): number;
   setTimer(delayMs: number, callback: () => void): () => void;
 }
 

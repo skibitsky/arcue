@@ -73,10 +73,9 @@ export class ChatTrace {
   sent(chat: string, asset: string, record: Extract<TraceRecord, { event: "sent" }>): void {
     if (record.mode === "turn") {
       this.close(chat);
-      const sentAt = this.#clock.now();
       this.#turns.set(chat, {
-        id: this.#ids.next(sentAt),
-        sentAt,
+        id: this.#ids.next(this.#clock.now()),
+        sentAt: this.#clock.monotonicMs(),
         started: new Map(),
         finished: new Set(),
         startedAt: null,
@@ -93,7 +92,7 @@ export class ChatTrace {
     const turn = this.#turns.get(chat);
     if (!turn || turn.startedAt !== null) return;
     delete turn.unconfirmed;
-    turn.startedAt = this.#clock.now();
+    turn.startedAt = this.#clock.monotonicMs();
     this.#write(chat, asset, { event: "started", thread, afterMs: turn.startedAt - turn.sentAt });
   }
 
@@ -101,12 +100,12 @@ export class ChatTrace {
     const turn = this.#turns.get(chat);
     if (!turn || turn.firstText) return;
     turn.firstText = true;
-    this.#write(chat, asset, { event: "first-text", afterMs: this.#clock.now() - turn.sentAt });
+    this.#write(chat, asset, { event: "first-text", afterMs: this.#clock.monotonicMs() - turn.sentAt });
   }
 
   item(chat: string, asset: string, item: ChatItem): void {
     const turn = this.#turns.get(chat);
-    const now = this.#clock.now();
+    const now = this.#clock.monotonicMs();
     switch (item.kind) {
       case "agent":
         if (item.text !== "") this.text(chat, asset);
@@ -172,7 +171,7 @@ export class ChatTrace {
   startFailed(chat: string, asset: string, reason: string, deliveryUnknown: boolean): void {
     const turn = this.#turns.get(chat);
     if (deliveryUnknown && turn) {
-      turn.unconfirmed = { asset, at: this.#clock.now() };
+      turn.unconfirmed = { asset, at: this.#clock.monotonicMs() };
       this.notice(chat, asset, "warning", reason);
       return;
     }
@@ -191,7 +190,7 @@ export class ChatTrace {
     this.#write(chat, asset, {
       event: "turn",
       outcome,
-      ms: (turn.unconfirmed?.at ?? this.#clock.now()) - turn.sentAt,
+      ms: (turn.unconfirmed?.at ?? this.#clock.monotonicMs()) - turn.sentAt,
       agentMs,
       steps: turn.steps,
       failed: turn.failed,
