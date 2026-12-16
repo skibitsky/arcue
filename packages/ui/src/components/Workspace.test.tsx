@@ -2257,6 +2257,12 @@ describe("a chat across models", () => {
 
   const lines = (panel: HTMLElement) => [...panel.querySelectorAll(".cm-model")].map((line) => line.textContent ?? "");
 
+  /** How many queued comments the box to write in shows, to go with the next message. */
+  function draftsIn(panel: HTMLElement): number {
+    const list = within(panel).queryByRole("list", { name: "Comments to send" });
+    return list ? within(list).queryAllByRole("button", { name: /^Comment \d/ }).length : 0;
+  }
+
   async function openBeetle(context: Awaited<ReturnType<typeof renderChat>>) {
     await act(async () => {
       await context.client.execute("asset.open", { path: BEETLE_PATH });
@@ -2382,6 +2388,43 @@ describe("a chat across models", () => {
     });
     const reopened = within(panel).getByText("Fix these").closest(".cm-user") as HTMLElement;
     expect(within(reopened).getAllByRole("button", { name: /^Comment \d/ })).toHaveLength(2);
+  });
+
+  it("lets a queued message take only its own model's queued comments, and counts those on it", async () => {
+    const context = await renderChat([stoneChat({ status: "working" })]);
+    const { panel, user, store } = context;
+    const drafts = () => draftsIn(panel);
+    const queued = () =>
+      within(panel)
+        .getAllByRole("listitem")
+        .filter((item) => item.classList.contains("chat-queued"))
+        .map((item) => item.textContent);
+    const field = () => within(panel).getByRole("textbox", { name: "Message to Codex" });
+    expect(drafts()).toBe(3);
+    await openBeetle(context);
+    await user.type(field(), "Then the beetle{Shift>}{Control>}{Enter}{/Control}{/Shift}");
+    await act(() => flush());
+    expect(store.currentChat().state.get().chat?.queue).toHaveLength(1);
+    await user.click(screen.getByRole("tab", { name: /StoneResonator/ }));
+    expect(drafts()).toBe(3);
+    expect(queued()).toEqual(["Then the beetle"]);
+
+    await user.type(field(), "And the stone{Shift>}{Control>}{Enter}{/Control}{/Shift}");
+    await act(() => flush());
+    expect(drafts()).toBe(0);
+    expect(queued()).toEqual(["Then the beetle", "And the stone · 3 comments"]);
+    await user.click(screen.getByRole("tab", { name: /Beetle/ }));
+    expect(queued()).toEqual(["Then the beetle", "And the stone · 3 comments"]);
+  });
+
+  it("keeps the queued comments in the box while the only queued message names no model", async () => {
+    const { panel, client } = await renderChat([stoneChat({ status: "working" })]);
+    await act(async () => {
+      client.simulateChat(CHAT_ID, [{ type: "state", ...WORKING, queue: [{ id: "q1", text: "Later" }] }]);
+      await flush();
+    });
+    expect(draftsIn(panel)).toBe(3);
+    expect(within(panel).getByRole("list", { name: "Queued messages" }).textContent).toBe("Later");
   });
 
   it("takes the model a relink handed the chat's key over to as the chat's own, whatever its older lines say", async () => {

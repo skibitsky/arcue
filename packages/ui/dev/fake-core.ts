@@ -10,6 +10,7 @@ import type {
   ChatChange,
   ChatItem,
   ChatModel,
+  ChatQueued,
   ChatState,
   ChatStatus,
   ChatSummary,
@@ -446,7 +447,8 @@ export class FakeCoreClient implements CoreClient {
     const key = asset === null ? null : this.#keyOf(asset);
     const before = summaryOf(args.chatId, chat);
     if (!idle && args.when === "queue") {
-      chat.state = { ...chat.state, queue: [...chat.state.queue, { id: itemId, text: args.text }] };
+      const queued: ChatQueued = { id: itemId, text: args.text, ...(key === null ? {} : { asset: key }) };
+      chat.state = { ...chat.state, queue: [...chat.state.queue, queued] };
       this.#changeChat(args.chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
       return { delivered: "queue" };
     }

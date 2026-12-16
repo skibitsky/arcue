@@ -92,12 +92,7 @@ const failedReply: ChatItem = {
 describe("ChatPanel", () => {
   it("leaves the queued comments to a follow-up queued while the agent works, and queues it once while the keys are held", async () => {
     const { client, session, chat, chatId } = await renderStone({ agents: [CODEX], settings: CONNECTED });
-    const queue: { id: string; text: string }[] = [];
-    const sends = answerSends(client, (send) => {
-      queue.push({ id: `q${queue.length}`, text: send.text });
-      client.simulateChat(chatId, [{ type: "state", ...WORKING, queue: [...queue] }]);
-      return { delivered: "queue" };
-    });
+    const sends = () => client.calls.filter((call) => call.name === "chat.send").map((call) => call.input);
     act(() => client.simulateChat(chatId, [{ type: "state", ...WORKING }]));
     await act(() => flush());
     const comments = session.state.get().review?.queue.length ?? 0;
@@ -109,7 +104,7 @@ describe("ChatPanel", () => {
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true, shiftKey: true });
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true, shiftKey: true, repeat: true });
     await act(() => flush());
-    expect(sends.map((send) => send.text)).toEqual(["Also fix the tail"]);
+    expect(sends()).toMatchObject([{ text: "Also fix the tail", when: "queue" }]);
     expect(within(chat).queryByRole("list", { name: "Comments to send" })).toBeNull();
     const queued = within(chat).getByRole("list", { name: "Queued messages" });
     expect(within(queued).getByRole("listitem").textContent).toBe(`Also fix the tail · ${comments} comments`);
@@ -117,7 +112,7 @@ describe("ChatPanel", () => {
 
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true, shiftKey: true });
     await act(() => flush());
-    expect(sends).toHaveLength(1);
+    expect(sends()).toHaveLength(1);
   });
 
   it("saves the comment being edited before Ctrl+Enter sends the comments to the agent", async () => {
