@@ -1109,7 +1109,7 @@ describe("Workspace", () => {
     expect(within(chat).getByText("Working")).toBeTruthy();
 
     await act(async () => {
-      resumes[0]?.release();
+      resumes[0]?.refuse(new Error("Lost the connection to OpenAI."));
       await flush();
     });
     expect(
@@ -2348,6 +2348,43 @@ describe("a chat across models", () => {
     });
     expect(seen.length).toBeGreaterThan(0);
     for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx"]);
+  });
+
+  it("shows the line a message gets after one that failed to send at once, and none it doesn't get", async () => {
+    const context = await renderChat();
+    const { panel, user, client, store } = context;
+    const field = () => within(panel).getByRole("textbox", { name: "Message to Codex" });
+    await openBeetle(context);
+    client.refuseNextTurn("Usage limit reached.");
+    await user.type(field(), "Two{Enter}");
+    await act(() => flush());
+    expect(within(panel).getByText("Two").closest(".cm-user")?.classList.contains("is-failed")).toBe(true);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx"]);
+
+    let seen = watchLines(panel);
+    await user.type(field(), "Three{Enter}");
+    await act(() => flush());
+    expect(seen.length).toBeGreaterThan(0);
+    for (const shown of seen) expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx"]);
+    const items = store.currentChat().state.get().chat?.items ?? [];
+    expect(items.filter((item) => item.kind === "model")).toHaveLength(3);
+
+    await act(async () => {
+      client.simulateChat(CHAT_ID, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]);
+      await flush();
+    });
+    client.refuseNextTurn("Usage limit reached.");
+    await user.type(field(), "Four{Enter}");
+    await act(() => flush());
+    await user.click(screen.getByRole("tab", { name: /StoneResonator/ }));
+    expect(lines(panel)).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
+    seen = watchLines(panel);
+    await user.type(field(), "Five{Enter}");
+    await act(() => flush());
+    expect(seen.length).toBeGreaterThan(0);
+    for (const shown of seen) {
+      expect(shown).toEqual(["StoneResonator.fbx", "Beetle.fbx", "Beetle.fbx", "StoneResonator.fbx"]);
+    }
   });
 
   it("shows no line for a renamed model the chat is on, and names it anew in the list", async () => {
