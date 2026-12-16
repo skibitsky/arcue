@@ -68,7 +68,7 @@ describe("a model's look in chats", () => {
     expect(JSON.stringify(await test.state())).not.toContain("blocky");
     expect(JSON.stringify(test.changes)).not.toContain("blocky");
     expect(JSON.stringify(blockItems(test.sql(), test.chatId))).not.toContain("blocky");
-    expect((await test.state()).items.map((item) => item.kind)).toEqual(["user", "agent", "turn"]);
+    expect((await test.state()).items.map((item) => item.kind)).toEqual(["model", "user", "agent", "turn"]);
     expect(test.fake().keptCalls("turn/start")).toHaveLength(1);
 
     await test.send("And a longer tail");

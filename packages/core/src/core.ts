@@ -749,8 +749,7 @@ export class ArcueCore {
       registry.handleQuery("chat.list", (args) => this.#chats.list(args)),
       registry.handleCommand("chat.send", (args) => {
         const { assetId } = args;
-        if (assetId === null) throw new ArcueError("invalid-input", "Open a model to chat about it.");
-        const look = () => this.#lookAt(this.#assets.get(assetId));
+        const look = () => this.#lookAt(assetId === null ? undefined : this.#assets.get(assetId));
         look();
         return this.#chats.send(args.chatId, assetId, args.text, args.when, args.itemId).finally(look);
       }),
