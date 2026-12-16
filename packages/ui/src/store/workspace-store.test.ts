@@ -1312,6 +1312,76 @@ describe("a chat across models", () => {
     expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
   });
 
+  it("opens a chat's model behind the tab of the chat the person went on to, and holds only the chat that asks", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [BEETLE_MODEL] }), chatSeed(2)],
+    });
+    await flush();
+    const opens = holdCommand(client, "asset.open");
+    store.openChat(chatSeed(1).id);
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(1).id, path: BEETLE_PATH });
+    store.openChat(chatSeed(2).id);
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
+    expect(store.state.get().active).toBe(session.assetId);
+    opens[0]?.release();
+    await flush();
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(store.state.get().chat.id).toBe(chatSeed(2).id);
+    expect(store.state.get().tabs.map((tab) => tab.kind)).toEqual(["asset", "asset"]);
+
+    store.openChat(chatSeed(1).id);
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+    expect(calls(client, "asset.open")).toHaveLength(2);
+  });
+
+  it("opens a chat's model behind the tab the person went to while it opened, also when they came back", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [BEETLE_MODEL] })],
+    });
+    await flush();
+    const empty = store.openNewTab();
+    const opens = holdCommand(client, "asset.open");
+    store.openChat(chatSeed(1).id);
+    store.activate(session.assetId);
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
+    store.activate(empty);
+    opens[0]?.release();
+    await flush();
+    expect(store.state.get().active).toBe(empty);
+    expect(store.state.get().tabs.map((tab) => tab.kind)).toEqual(["asset", "empty", "asset"]);
+    expect(store.state.get().chat.id).toBe(chatSeed(1).id);
+  });
+
+  it("brings a chat's model forward once it opens after the person went to the list and back, or asked again", async () => {
+    const { store, client, session } = await openStone({
+      agents: [CODEX],
+      chats: [chatSeed(1, { models: [BEETLE_MODEL] }), chatSeed(2)],
+    });
+    await flush();
+    const opens = holdCommand(client, "asset.open");
+    store.openChat(chatSeed(1).id);
+    store.showChatList();
+    store.openChat(chatSeed(1).id);
+    opens[0]?.release();
+    await flush();
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+
+    await store.closeTab(store.activeSession()?.assetId ?? "");
+    store.openChat(chatSeed(2).id);
+    expect(store.state.get().active).toBe(session.assetId);
+    store.openChat(chatSeed(1).id);
+    store.openChat(chatSeed(2).id);
+    store.openChat(chatSeed(1).id);
+    expect(store.bringing.get()).toEqual({ chatId: chatSeed(1).id, path: BEETLE_PATH });
+    expect(opens).toHaveLength(2);
+    opens[1]?.release();
+    await flush();
+    expect(store.activeSession()?.state.get().summary.path).toBe(BEETLE_PATH);
+    expect(store.bringing.get()).toEqual({ chatId: null, path: null });
+  });
+
   it("opens a chat's model in place of a tab without one", async () => {
     const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1, { models: [BEETLE_MODEL] })] });
     await flush();

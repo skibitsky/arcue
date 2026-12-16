@@ -2447,6 +2447,42 @@ describe("a chat across models", () => {
     for (const shown of seen) expect(shown).not.toContain("StoneResonator.fbx");
   });
 
+  it("leaves the tab of the chat the person went on to as another chat's model opens behind it", async () => {
+    const onStone = { ...stoneChat(), id: "chat_01kc0000000000000000000009" };
+    const { store, client, session } = await renderStone({
+      agents: [CODEX],
+      settings: CONNECTED,
+      chats: [beetleChat(), onStone],
+    });
+    const panel = await screen.findByRole("complementary", { name: "Agent chat" });
+    await act(() => flush());
+    const opens = holdCommand(client, "asset.open");
+    act(() => store.openChat(CHAT_ID));
+    await act(() => flush());
+    act(() => store.openChat(onStone.id));
+    await act(() => flush());
+    const user = userEvent.setup();
+    await user.type(within(panel).getByRole("textbox", { name: "Message to Codex" }), "Rounder");
+    await act(async () => {
+      opens[0]?.release();
+      await flush(10);
+    });
+    expect(store.state.get().chat.id).toBe(onStone.id);
+    expect(store.state.get().active).toBe(session.assetId);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      expect.stringContaining("StoneResonator"),
+      expect.stringContaining("Beetle"),
+    ]);
+    expect(lines(panel)).toEqual(["StoneResonator.fbx"]);
+    await user.click(within(panel).getByRole("button", { name: "Send" }));
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "chat.send").at(-1)?.input).toMatchObject({
+      chatId: onStone.id,
+      assetId: session.assetId,
+      text: "Rounder",
+    });
+  });
+
   it("opens a chat's model in place of a tab without one", async () => {
     const { store } = await renderStone({ agents: [CODEX], settings: CONNECTED, chats: [beetleChat()] });
     const panel = await screen.findByRole("complementary", { name: "Agent chat" });
