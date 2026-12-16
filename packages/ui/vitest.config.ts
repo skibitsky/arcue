@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     name: "@arcue/ui",
     environment: "jsdom",
+    css: { include: [/tokens\.css/] },
     include: ["src/**/*.test.{ts,tsx}", "dev/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test-setup.ts"],
   },
