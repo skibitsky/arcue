@@ -19,6 +19,11 @@ function endAnimation(element: Element, animationName: string): void {
   });
 }
 
+function dropModel(view: HTMLElement, name: string) {
+  const drop = new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: 120, clientY: 75 });
+  fireEvent(view, Object.assign(drop, { dataTransfer: { files: [new File(["x"], name)], types: ["Files"] } }));
+}
+
 const CODEX: AgentStatus = {
   provider: "codex",
   name: "Codex",
@@ -1712,12 +1717,14 @@ describe("Workspace", () => {
     };
     const { store } = await renderStone({ files });
     const view = screen.getByRole("region", { name: "3D view" });
+    vi.spyOn(view, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 20, 600, 400));
     const drop = () =>
       act(async () => {
-        fireEvent.drop(view, { dataTransfer: { files: [new File(["x"], "Crate.fbx")], types: ["Files"] } });
+        dropModel(view, "Crate.fbx");
         await flush();
       });
     await drop();
+    expect(store.state.get().dropPrompt?.at).toEqual({ x: 90, y: 55 });
     expect(store.state.get().dropPrompt?.models).toEqual([{ path: "/work/Crate.fbx", role: null, roles: [] }]);
     const user = userEvent.setup();
     await user.click(screen.getByRole("menuitem", { name: "Add to view" }));
@@ -1758,7 +1765,7 @@ describe("choosing how a model joins the view", () => {
     const view = screen.getByRole("region", { name: "3D view" });
     const drop = (name: string) =>
       act(async () => {
-        fireEvent.drop(view, { dataTransfer: { files: [new File(["x"], name)], types: ["Files"] } });
+        dropModel(view, name);
         await flush();
       });
     await drop("Crate.fbx");
