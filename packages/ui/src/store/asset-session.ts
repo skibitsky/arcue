@@ -52,6 +52,16 @@ const REPORT_DELAY_MS = 400;
 const ADDED_FLASH_MS = 1200;
 const SCREENSHOT_WIDTH = 1280;
 const THUMBNAIL_RETRY_MS = 2000;
+
+/** Orbit controls reconstruct positions from spherical coordinates. */
+function sameCamera(a: CameraAnchor, b: CameraAnchor): boolean {
+  const close = (x: number, y: number) => Math.abs(x - y) <= 1e-8 * Math.max(1, Math.abs(x), Math.abs(y));
+  return (
+    (a.projection ?? "perspective") === (b.projection ?? "perspective") &&
+    close(a.fov, b.fov) &&
+    (["position", "target", "up"] as const).every((key) => a[key].every((v, i) => close(v, b[key][i] ?? Number.NaN)))
+  );
+}
 const THUMBNAIL_ATTEMPTS = 3;
 
 /** Where a split adds a pane: right of the focused one, or below it. */
@@ -869,6 +879,54 @@ export class AssetSession {
     this.#scheduleReport();
   }
 
+  /** Capture the exact two scenes while they are both in the viewport. Encoding may outlive either scene. */
+  async compareFrames({ from, to, clip, frame, camera }: Omit<CommandInput<"view.compareFrames">, "assetId">) {
+    const sequence = this.#compareSequence;
+    await this.#loadScene();
+    await this.#loading;
+    const viewport = this.#viewport;
+    const changed = () => new ArcueError("conflict", "The model or comparison changed. Compare again.");
+    const current = () => {
+      const { summary, version } = this.state.get();
+      return (
+        !this.#disposed &&
+        this.#viewport === viewport &&
+        this.showsCurrentScene() &&
+        summary.status === "ready" &&
+        version === to &&
+        summary.version === to
+      );
+    };
+    if (!viewport || !current() || sequence !== this.#compareSequence) throw changed();
+    await this.compare(from);
+    const earlier = this.#comparedScene;
+    const matches = () =>
+      current() &&
+      sequence + 1 === this.#compareSequence &&
+      this.state.get().compare?.version === from &&
+      this.#comparedOnViewport === earlier &&
+      viewport.getLayout().compared !== null;
+    if (!earlier || !matches()) throw changed();
+    const available = (scene: SceneDescription | null) =>
+      clip === null ? frame === 0 : scene?.clips.some((entry) => entry.name === clip && frame <= lastFrame(entry));
+    if (!available(earlier) || !available(this.state.get().scene)) {
+      throw new ArcueError("invalid-input", "The requested frame must exist in both versions.");
+    }
+    this.setClip(clip, frame);
+    this.setCamera(camera, false);
+    const time: TimeSelection = clip === null ? { kind: "none" } : { kind: "frame", clip, frame };
+    const shot = { width: 800, height: 500, time, camera, neutral: true, ghosts: null };
+    const [before, after] = await Promise.all([viewport.screenshot({ ...shot, earlier }), viewport.screenshot(shot)]);
+    if (
+      !matches() ||
+      this.state.get().clip !== clip ||
+      this.currentFrame() !== frame ||
+      !sameCamera(viewport.getCamera(), camera)
+    )
+      throw changed();
+    return { before, after };
+  }
+
   /** The scene of the version to compare with, once the version the core just loaded shows; null once superseded. */
   async #comparedVersion(version: string, sequence: number): Promise<SceneDescription | null> {
     await this.#loadScene();
@@ -877,8 +935,9 @@ export class AssetSession {
     if (version === shown || version === summary.version) {
       throw new ArcueError("invalid-input", `Version ${version} is the one on screen.`);
     }
-    const { scene } = await this.#client.query("scene.get", { assetId: this.assetId, version });
-    return scene;
+    const result = await this.#client.query("scene.get", { assetId: this.assetId, version });
+    if (result.version !== version) throw new ArcueError("conflict", "The earlier version changed.");
+    return result.scene;
   }
 
   /**

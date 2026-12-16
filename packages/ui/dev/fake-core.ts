@@ -1261,6 +1261,9 @@ export class FakeCoreClient implements CoreClient {
     "view.split": () => {},
     "view.closePane": () => {},
     "view.compare": () => {},
+    "view.compareFrames": () => {
+      throw new ArcueError("unavailable", "No window to render both versions.");
+    },
     "view.frame": () => {},
     "view.setDisplayMode": () => {},
     "view.setSkeleton": () => {},

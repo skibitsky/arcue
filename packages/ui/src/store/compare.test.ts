@@ -24,6 +24,69 @@ function review(versions: { id: string; at: string }[], rounds: { number: number
 }
 
 describe("comparing versions", () => {
+  it("renders two different scenes with the saved camera and pose, independent of the current playhead", async () => {
+    const { client, session, viewport, assetId, first, shown } = await twoVersions();
+    const camera = { ...viewport.getCamera(), fov: 47 };
+    const at = { clip: "Armature|Charge", frame: 12, camera };
+    session.setClip(null);
+    const result = await client.execute("view.compareFrames", { assetId, from: first, to: shown, ...at });
+    expect(result).toMatchObject({
+      from: first,
+      to: shown,
+      ...at,
+      before: expect.any(Uint8Array),
+      after: expect.any(Uint8Array),
+    });
+    expect(session.currentFrame()).toBe(12);
+    expect(viewport.getCamera()).toEqual(camera);
+    expect(viewport.screenshots).toHaveLength(2);
+    const shot = { time: { kind: "frame", clip: at.clip, frame: 12 }, camera, neutral: true, ghosts: null };
+    expect(viewport.screenshots).toMatchObject([{ ...shot, earlier: viewport.compared }, shot]);
+    expect(viewport.screenshots[1]).not.toHaveProperty("earlier");
+  });
+
+  it.each(["comparison", "export", "frame", "camera"])(
+    "rejects images superseded during encoding by another %s",
+    async (change) => {
+      const { client, session, viewport, assetId, first, shown } = await twoVersions();
+      const started = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<void>();
+      viewport.screenshot = async () => {
+        started.resolve();
+        await done.promise;
+        return Uint8Array.of(1);
+      };
+      const pending = client.execute("view.compareFrames", {
+        assetId,
+        from: first,
+        to: shown,
+        clip: "Armature|Charge",
+        frame: 12,
+        camera: viewport.getCamera(),
+      });
+      await started.promise;
+      if (change === "comparison") await session.compare(null);
+      if (change === "export") await client.simulateExport(assetId);
+      if (change === "frame") session.setFrame(13);
+      if (change === "camera") session.setCamera({ ...viewport.getCamera(), fov: 47 }, false);
+      await flush();
+      done.resolve();
+      await expect(pending).rejects.toMatchObject({ code: "conflict" });
+    },
+  );
+
+  it("does not render a different version or silently clamp a missing frame", async () => {
+    const { client, viewport, assetId, first, shown } = await twoVersions();
+    const pair = { assetId, from: first, to: shown, clip: "Armature|Charge", frame: 12, camera: viewport.getCamera() };
+    await expect(client.execute("view.compareFrames", { ...pair, to: "stale" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await expect(client.execute("view.compareFrames", { ...pair, frame: 9999 })).rejects.toMatchObject({
+      code: "invalid-input",
+    });
+    expect(viewport.screenshots).toEqual([]);
+  });
+
   it("shows an earlier version beside the one on screen through its view command, with the heatmap on", async () => {
     const { client, session, viewport, assetId, first, shown } = await twoVersions();
     expect(session.state.get().summary.earlierVersions).toEqual([first]);

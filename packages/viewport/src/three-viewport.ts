@@ -1081,16 +1081,21 @@ export class ThreeViewport implements Viewport {
   async screenshot(options: ScreenshotOptions): Promise<Uint8Array> {
     if (this.disposed) throw new ArcueError("unavailable", "The 3D view is closed.");
     if (this.contextLost) throw new ArcueError("unavailable", "The 3D view lost its graphics context.");
-    const model = this.model;
+    const earlier = options.earlier !== undefined;
+    const model = earlier ? this.compared : this.model;
+    if (earlier && (!model || model.scene !== options.earlier || !this.comparing)) {
+      throw new ArcueError("conflict", "The earlier version is no longer on screen.");
+    }
     const time = options.time && model ? resolveTimeSelection(model.scene.clips, options.time) : null;
     if (options.time && model && !time) {
       throw new ArcueError("not-found", "The screenshot's clip is not in the scene.");
     }
-    const still = this.stillGhosts(options);
+    const still = earlier ? { clip: null, frames: [] } : this.stillGhosts(options);
     this.ensurePose();
-    const neutral = options.neutral === true ? model : null;
+    const neutral = earlier || options.neutral ? model : null;
     let canvas: HTMLCanvasElement;
     try {
+      if (earlier) this.showVersion(true);
       if (neutral) this.showNeutral(neutral, true);
       this.poseGhostLayers(still.clip, still.frames);
       canvas = renderScreenshot({
@@ -1100,14 +1105,21 @@ export class ThreeViewport implements Viewport {
         width: Math.min(4096, Math.max(1, Math.round(options.width))),
         height: Math.min(4096, Math.max(1, Math.round(options.height))),
         palette: this.palette,
-        modelSize: model ? extentOf(model.scene.bounds).size : 1,
+        modelSize: this.extent()?.size ?? 1,
         setPose: (clip, seconds) => {
           model?.applyPose(clip, seconds);
-          if (model && this.skeletonVisible) this.skeleton?.update(model.worlds);
+          if (model && this.skeletonVisible && !neutral) this.skeleton?.update(model.worlds);
         },
         pose: time,
-        overlays: model ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
-        paintTint: (entries) => this.paintTint(entries, null, new Set()),
+        overlays: model && !earlier ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
+        paintTint: (entries) => {
+          if (!earlier || !model) return this.paintTint(entries, null, new Set());
+          this.comparedHeat = null;
+          for (const runtime of model.meshes) {
+            runtime.tint.clear();
+            runtime.tint.upload();
+          }
+        },
         judgeVisible: (resolved, point, depth, sample) => this.judgeVisible(resolved, point, depth, sample),
         labels: (project) => {
           const points = this.ghosts?.labelPoints(project) ?? [];
@@ -1122,7 +1134,8 @@ export class ThreeViewport implements Viewport {
       });
     } finally {
       if (neutral) this.showNeutral(neutral, false);
-      if (model) model.applyPose(this.clip, this.shownTime());
+      if (earlier) this.showVersion(false);
+      else if (model) model.applyPose(this.clip, this.shownTime());
       this.ghostKey = "";
       this.poseDirty = true;
       this.tintDirty = true;
@@ -1137,8 +1150,11 @@ export class ThreeViewport implements Viewport {
   private showNeutral(model: Model, neutral: boolean): void {
     model.setDisplayMode(neutral ? "lit" : this.displayMode);
     model.setVisibleMeshes(visibleMeshes(model.scene.parts, neutral ? undefined : this.partView));
-    this.ghosts?.syncVisibility();
-    if (this.skeleton) this.skeleton.object.visible = !neutral && this.skeletonVisible;
+    const earlier = model === this.compared;
+    const ghosts = earlier ? this.comparedGhosts : this.ghosts;
+    const skeleton = earlier ? this.comparedSkeleton : this.skeleton;
+    ghosts?.syncVisibility();
+    if (skeleton) skeleton.object.visible = !neutral && this.skeletonVisible;
   }
 
   private requestRender(): void {
@@ -1185,7 +1201,8 @@ export class ThreeViewport implements Viewport {
       const name = this.clip?.name;
       const clip =
         name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
-      compared.applyPose(clip, clip ? clampToClip(this.shownTime(), clip) : 0);
+      const frame = this.clip ? this.shownTime() * this.clip.fps : 0;
+      compared.applyPose(clip, clip ? clampToClip(frameToSeconds(frame, clip.fps), clip) : 0);
     }
     this.poseGhostLayers(
       this.clip,
@@ -1288,7 +1305,7 @@ export class ThreeViewport implements Viewport {
     if (!this.comparedGhosts || !compared) return;
     const comparedClip = clip ? (compared.scene.clips.find((candidate) => candidate.name === clip.name) ?? null) : null;
     this.comparedGhosts.set(
-      comparedClip ? poses.map((pose) => ({ ...pose, seconds: clampToClip(pose.seconds, comparedClip) })) : [],
+      comparedClip ? frames.map((ghost) => this.ghostPose(ghost, comparedClip)) : [],
       comparedClip,
     );
   }

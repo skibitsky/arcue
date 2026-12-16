@@ -171,6 +171,7 @@ export const VIEW_COMMANDS = [
   "view.split",
   "view.closePane",
   "view.compare",
+  "view.compareFrames",
   "view.frame",
   "view.setDisplayMode",
   "view.setSkeleton",
@@ -1221,6 +1222,10 @@ export class WorkspaceStore {
     },
     "view.compare": ({ assetId, version, heatmap }) =>
       this.#require(assetId).compare(version, heatmap === undefined ? {} : { heatmap }),
+    "view.compareFrames": async ({ assetId, ...pair }) => {
+      const { before, after } = await this.#require(assetId).compareFrames(pair);
+      return withTransfer({ ...pair, before, after }, [before.buffer, after.buffer]);
+    },
     "view.frame": ({ assetId, commentId }) => this.#require(assetId).frameComment(commentId),
     "view.setDisplayMode": ({ assetId, mode }) => this.#require(assetId).setDisplayMode(mode),
     "view.setSkeleton": ({ assetId, visible }) => this.#require(assetId).setSkeleton(visible),
