@@ -124,6 +124,8 @@ export interface WorkspaceState {
   dropPrompt: DropPrompt | null;
   /** Whether the chat beside the window shows, where agents run. */
   chatOpen: boolean;
+  /** Whether the chat shows the model's history of changes in place of the conversation. */
+  chatHistory: boolean;
   chat: WindowChat;
   /** The page of the settings dialog while it is open. */
   settingsPage: SettingsPage | null;
@@ -282,6 +284,7 @@ export class WorkspaceStore {
   #stop: (() => void) | null = null;
   #dropCleanup: Promise<void> = Promise.resolve();
   #dropWork: Promise<void> = Promise.resolve();
+  #historyView = "";
 
   constructor(options: WorkspaceStoreOptions) {
     this.client = options.client;
@@ -298,9 +301,11 @@ export class WorkspaceStore {
       settings: null,
       dropPrompt: null,
       chatOpen: !narrowWindow(),
+      chatHistory: false,
       chat: { id: this.#name(), list: false },
       settingsPage: null,
     });
+    this.#historyView = `${this.state.get().chat.id}:false`;
     this.agents = new AgentsStore(options.client, options.openUrl ?? browserOpen);
     this.#visibility = options.visibility ?? documentVisibility;
     this.chats = new ChatList(options.client, {
@@ -356,6 +361,7 @@ export class WorkspaceStore {
       }),
       this.agents.start(),
       this.agents.state.subscribe(() => this.#onAgents()),
+      this.state.subscribe(() => this.#closeHistoryOnMove()),
       this.state.subscribe(() => this.#updateSeen()),
       this.chats.state.subscribe(() => this.#updateSeen()),
       this.#visibility.subscribe(() => this.#updateSeen()),
@@ -804,10 +810,19 @@ export class WorkspaceStore {
     if (this.#named.has(current)) this.chat(current).showNew(provider);
   }
 
+  /** Goes back from the History view to the conversation once the window shows another chat or the list. */
+  #closeHistoryOnMove(): void {
+    const { chat, chatHistory } = this.state.get();
+    const view = `${chat.id}:${chat.list}`;
+    if (view === this.#historyView) return;
+    this.#historyView = view;
+    if (chatHistory) this.state.patch({ chatHistory: false });
+  }
+
   /** Tells the core the person sees the window's chat once it finished, stopped or asked something they did not see. */
   #updateSeen(): void {
-    const { chat, chatOpen } = this.state.get();
-    if (!chatOpen || chat.list || !this.#visibility.visible()) return;
+    const { chat, chatOpen, chatHistory } = this.state.get();
+    if (!chatOpen || chat.list || chatHistory || !this.#visibility.visible()) return;
     if (this.chats.summary(chat.id)?.unread && !this.chats.state.get().deleted[chat.id]) this.chats.seen(chat.id);
   }
 
@@ -820,7 +835,11 @@ export class WorkspaceStore {
   }
 
   toggleChat(): void {
-    this.state.patch({ chatOpen: !this.state.get().chatOpen });
+    this.state.patch({ chatOpen: !this.state.get().chatOpen, chatHistory: false });
+  }
+
+  showChatHistory(shown: boolean): void {
+    this.state.patch({ chatHistory: shown });
   }
 
   activeSession(): AssetSession | null {

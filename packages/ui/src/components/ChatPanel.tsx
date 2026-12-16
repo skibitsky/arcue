@@ -82,7 +82,7 @@ export function ChatPanel({
   const chatId = useSelect(store.state, (view) => view.chat.id);
   const listShown = useSelect(store.state, (view) => view.chat.list);
   const chat = useMemo(() => store.chat(chatId), [store, chatId]);
-  const [history, setHistory] = useState(false);
+  const history = useSelect(store.state, (view) => view.chatHistory);
   useEffect(() => {
     void chat.load();
   }, [chat]);
@@ -101,12 +101,6 @@ export function ChatPanel({
   const list = listShown && !setup && status !== null;
   const showsHistory = history && !list;
   const renaming = useSelect(store.renaming, (state) => state.chatId === chatId) && !list;
-  const viewKey = `${chatId}:${listShown}`;
-  const [shownKey, setShownKey] = useState(viewKey);
-  if (shownKey !== viewKey) {
-    setShownKey(viewKey);
-    setHistory(false);
-  }
   const limit = useMemo(() => trailingLimit(state), [state]);
   const [triedAgain, setTriedAgain] = useState<string | null>(null);
   const [boxFocus, setBoxFocus] = useState(0);
@@ -211,7 +205,7 @@ export function ChatPanel({
               label="History"
               className="chat-head-btn"
               pressed={showsHistory}
-              onClick={() => setHistory(!history)}
+              onClick={() => store.showChatHistory(!history)}
             />
           </>
         )}

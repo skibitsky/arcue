@@ -976,6 +976,33 @@ describe("the window's chat", () => {
     expect(calls(client, "chat.seen")).toEqual([{ chatId: chatSeed(1).id }]);
   });
 
+  it("leaves a chat unread while History shows in place of its conversation, and goes back to it for another chat", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    store.showChatHistory(true);
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE, status: "working", startedAt: 1 }]);
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE }]);
+    await flush();
+    expect(store.chats.summary(chatSeed(1).id)?.unread).toBe(true);
+    expect(calls(client, "chat.seen")).toEqual([]);
+    store.showChatHistory(false);
+    await flush();
+    expect(calls(client, "chat.seen")).toEqual([{ chatId: chatSeed(1).id }]);
+
+    store.showChatHistory(true);
+    store.openChat(chatSeed(2).id);
+    expect(store.state.get().chatHistory).toBe(false);
+    store.showChatHistory(true);
+    store.showChatList();
+    expect(store.state.get().chatHistory).toBe(false);
+    store.openChat(chatSeed(2).id);
+    store.showChatHistory(true);
+    store.toggleChat();
+    expect(store.state.get().chatHistory).toBe(false);
+  });
+
   it("keeps each chat's unsent text, and moves the text of the chat it shows to a new chat once that chat is deleted", async () => {
     const { store, timers } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
     await flush();
