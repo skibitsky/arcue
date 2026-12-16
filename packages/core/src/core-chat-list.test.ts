@@ -326,6 +326,48 @@ describe("chats by id", () => {
     );
     const lines = (await test.state()).items.filter((item) => item.kind === "model");
     expect(lines.map((line) => (line.kind === "model" ? line.name : ""))).toEqual(["Hero.fbx", "Rock.fbx", "Hero.fbx"]);
+    const about = contexts.map((context) =>
+      /The person is looking at "(\w+\.fbx)" \("([^"]+)"\)/.exec(context)?.slice(1),
+    );
+    expect(about).toEqual([
+      ["Hero.fbx", HERO],
+      ["Rock.fbx", "/work/game/Assets/Art/Rock.fbx"],
+      ["Hero.fbx", HERO],
+      ["Hero.fbx", HERO],
+    ]);
+  });
+
+  it("gives back both messages Codex never took when each carried the first comments of its own model", async () => {
+    const test = await setupChat({
+      files: { "/work/game/Assets/Art/Rock.fbx": fakeAsset(heroSpec) },
+      prepare: (fake) => {
+        fake.onTurn = () => undefined;
+        fake.steerArrives = false;
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    const { assetId: rock } = await test.window.client.execute("asset.open", {
+      path: "/work/game/Assets/Art/Rock.fbx",
+    });
+    await test.settle();
+    await test.core.client.execute("comment.create", looseComment(test.assetId));
+    expect(await test.send("Fix the hero")).toEqual({ delivered: "steer" });
+    await test.core.client.execute("comment.create", looseComment(rock));
+    expect(await test.send("Fix the rock", { assetId: rock })).toEqual({ delivered: "steer" });
+    const tags = test
+      .fake()
+      .keptCalls("turn/steer")
+      .map((call) => (call.params as { clientUserMessageId: string }).clientUserMessageId);
+    expect(new Set(tags).size).toBe(2);
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
+    await test.settle();
+    const state = await test.state();
+    expect(state).toMatchObject({ status: "idle", paused: true });
+    expect(state.queue.map((entry) => [entry.text, entry.held])).toEqual([
+      ["Fix the hero", true],
+      ["Fix the rock", true],
+    ]);
   });
 });
 

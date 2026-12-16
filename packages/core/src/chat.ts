@@ -1323,7 +1323,7 @@ export class ChatService {
         text,
         context: round?.prompt ?? null,
         images: round?.images ?? [],
-        tag: round ? `arcue:round-${round.round}` : `arcue:message-${randomId()}`,
+        tag: round ? `arcue:round-${round.round}-${randomId()}` : `arcue:message-${randomId()}`,
       };
       carried = round ? { comments: [...round.comments], round: round.round } : { comments: [] };
       if (chat.inFlight?.itemId === itemId) {

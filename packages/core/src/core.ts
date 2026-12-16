@@ -98,7 +98,7 @@ import {
   volumeThere,
 } from "./relink";
 import type { ReviewMove } from "./review-move";
-import { isUntouched, moveReview, relabelMembers } from "./review-move";
+import { isUntouched, relabelMembers } from "./review-move";
 import type { ReviewChange } from "./review-session";
 import { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
@@ -1453,7 +1453,7 @@ export class ArcueCore {
     try {
       if ((await this.#platform.stat(reviewFilePath(move.to))) !== null) return "none";
       if (!(await reviewedModelGone(this.#platform, move.from, move.fromModel))) return "refused";
-      await this.#assetKeys.moved(move.to, await moveReview(this.#platform, move));
+      await this.#assetKeys.moveReview(move);
       return "moved";
     } catch (error) {
       if (hasCode(error, "not-found")) return "none";
@@ -1511,14 +1511,13 @@ export class ArcueCore {
           if (!(await reviewedModelGone(this.#platform, earlier, from))) {
             throw new ArcueError("conflict", `${basename(from)} still exists, so its review stays with it.`);
           }
-          const keys = await moveReview(this.#platform, {
+          await this.#assetKeys.moveReview({
             from: earlier,
             fromModel: from,
             to: asset.location,
             toModel: asset.path,
             replaceUntouched: true,
           });
-          await this.#assetKeys.moved(asset.location, keys);
         });
       });
       asset.candidates = [];
@@ -1892,14 +1891,13 @@ export class ArcueCore {
           await asset.session.moveTo(location, async () => {
             if (how.kind === "rename") renamed.undo = await this.#renameModel(from, path);
             if (!(await this.#platform.exists(reviewFilePath(asset.location)))) return;
-            const keys = await moveReview(this.#platform, {
+            await this.#assetKeys.moveReview({
               from: asset.location,
               fromModel: from,
               to: location,
               toModel: path,
               replaceUntouched: !automatic,
             });
-            await this.#assetKeys.moved(location, keys);
           });
         } catch (error) {
           if (how.kind !== "rename" || asset.session.location.folder !== location.folder) {

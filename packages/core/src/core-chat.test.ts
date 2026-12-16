@@ -287,7 +287,7 @@ describe("chat", () => {
       input: { type: string; text?: string; path?: string }[];
       clientUserMessageId: string;
     };
-    expect(start.clientUserMessageId).toBe("arcue:round-1");
+    expect(start.clientUserMessageId).toMatch(/^arcue:round-1-/);
     expect(start.input[0]).toEqual({ type: "text", text: "Fix these two", text_elements: [] });
     const prompt = await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`);
     const { version } = (await test.core.client.query("asset.list", {})).assets[0] ?? { version: null };
@@ -1000,7 +1000,9 @@ describe("chat", () => {
     expect(state.items[0]).toMatchObject({ kind: "model", id: "arcue:user:fix:model" });
     expect(state.items[1]).toMatchObject({ id: "arcue:user:fix", comments: [commentId], round: 1 });
     expect(state.items[1]).not.toHaveProperty("failed");
-    expect(test.fake().keptCalls("turn/start")[0]?.params).toMatchObject({ clientUserMessageId: "arcue:round-1" });
+    expect(test.fake().keptCalls("turn/start")[0]?.params).toMatchObject({
+      clientUserMessageId: expect.stringMatching(/^arcue:round-1-/),
+    });
     const review = await test.window.client.query("review.get", { assetId: test.assetId });
     expect(review.rounds.map((round) => round.number)).toEqual([1]);
   });

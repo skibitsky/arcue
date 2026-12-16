@@ -963,6 +963,19 @@ describe("the window's chat", () => {
     expect(calls(client, "chat.seen")).toHaveLength(2);
   });
 
+  it("marks a chat seen when its reply finishes with no model open, as its conversation shows without one", async () => {
+    const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    await store.closeTab(store.state.get().active ?? "");
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE, status: "working", startedAt: 1 }]);
+    client.simulateChat(chatSeed(1).id, [{ type: "state", ...IDLE }]);
+    await flush();
+    expect(store.chats.summary(chatSeed(1).id)?.unread).toBe(false);
+    expect(calls(client, "chat.seen")).toEqual([{ chatId: chatSeed(1).id }]);
+  });
+
   it("keeps each chat's unsent text, and moves the text of the chat it shows to a new chat once that chat is deleted", async () => {
     const { store, timers } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
     await flush();
