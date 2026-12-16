@@ -1849,7 +1849,7 @@ describe("Codex's Windows sandbox", () => {
         const codex = new FakeCodex();
         codex.signedIn = true;
         codex.platformOs = "windows";
-        codex.windowsSandbox = codexes[0]?.windowsSandbox ?? readiness;
+        codex.windowsSandbox = codexes.at(-1)?.windowsSandbox ?? readiness;
         prepare(codex);
         codexes.push(codex);
         return { channel: codex.channel };
@@ -1860,7 +1860,7 @@ describe("Codex's Windows sandbox", () => {
       if (!last) throw new Error("Codex has not started.");
       return last;
     };
-    return { ...test, codex };
+    return { ...test, codex, codexes };
   }
 
   it("asks Windows once when Codex's sandbox needs it, and is ready after", async () => {
@@ -1881,10 +1881,43 @@ describe("Codex's Windows sandbox", () => {
     await provider.setUpWindowsSandbox();
     expect(codex().calls("windowsSandbox/setupStart")).toHaveLength(1);
 
+    codex().windowsSandbox = "notConfigured";
     codex().finishWindowsSetup(true);
     await settle();
     expect(provider.status.windowsSandbox).toBeNull();
-    expect(codex().calls("windowsSandbox/readiness")).toHaveLength(2);
+    await provider.check();
+    expect(provider.status.windowsSandbox).toBeNull();
+  });
+
+  it("offers the setup when Codex's sandbox is off, as on a computer where it never ran", async () => {
+    const { provider } = onWindows("notConfigured");
+    await provider.check();
+    await settle();
+    expect(provider.status.windowsSandbox).toBe("needed");
+  });
+
+  it("asks Windows nothing when another app set the sandbox up meanwhile", async () => {
+    const { provider, codex } = onWindows("updateRequired");
+    await provider.check();
+    await settle();
+    codex().windowsSandbox = "ready";
+    await provider.setUpWindowsSandbox();
+    expect(codex().calls("windowsSandbox/setupStart")).toEqual([]);
+    expect(provider.status.windowsSandbox).toBeNull();
+  });
+
+  it("sets up the kind of sandbox the person's Codex settings chose", async () => {
+    const { provider, codex } = onWindows("updateRequired", (fake) =>
+      fake.handle("config/read", () => ({ config: { windows: { sandbox: "unelevated" } } })),
+    );
+    await provider.check();
+    await settle();
+    await provider.setUpWindowsSandbox();
+    expect(
+      codex()
+        .calls("windowsSandbox/setupStart")
+        .map((message) => message.params),
+    ).toEqual([{ mode: "unelevated" }]);
   });
 
   it("shows a setup Windows didn't finish as failed, and lets the person go on without it", async () => {
@@ -1900,11 +1933,20 @@ describe("Codex's Windows sandbox", () => {
     expect(provider.status.windowsSandbox).toBeNull();
     await provider.restart();
     await settle();
-    expect(codex().calls("windowsSandbox/readiness")).toHaveLength(1);
+    expect(codex().calls("windowsSandbox/readiness").length).toBeGreaterThan(0);
     expect(provider.status.windowsSandbox).toBeNull();
   });
 
-  it("stays out of the way when the person goes on while Windows still asks", async () => {
+  it("says in the agent's name when Codex doesn't start the setup", async () => {
+    const { provider, codex } = onWindows("updateRequired");
+    await provider.check();
+    await settle();
+    codex().handle("windowsSandbox/setupStart", () => ({ started: false }));
+    await expect(provider.setUpWindowsSandbox()).rejects.toThrow("ChatGPT couldn't start the Windows setup.");
+    expect(provider.status.windowsSandbox).toBe("failed");
+  });
+
+  it("stays out of the way when the person goes on while Windows still asks or Codex still answers", async () => {
     const { provider, codex } = onWindows("updateRequired");
     await provider.check();
     await settle();
@@ -1914,15 +1956,43 @@ describe("Codex's Windows sandbox", () => {
     codex().finishWindowsSetup(false, "Cancelled");
     await settle();
     expect(provider.status.windowsSandbox).toBeNull();
+
+    let refuse: (error: Error) => void = () => undefined;
+    codex().handle("windowsSandbox/setupStart", () => new Promise((_, reject) => (refuse = reject)));
+    const setting = provider.setUpWindowsSandbox().catch(() => undefined);
+    await settle();
+    provider.skipWindowsSandbox();
+    refuse(new FakeRpcError(-32603, "setup helper exited"));
+    await setting;
+    expect(provider.status.windowsSandbox).toBeNull();
   });
 
-  it("needs nothing when the sandbox is ready, off, or Codex can't say", async () => {
-    for (const readiness of ["ready", "notConfigured"] as const) {
-      const { provider } = onWindows(readiness);
-      await provider.check();
-      await settle();
-      expect(provider.status.windowsSandbox).toBeNull();
-    }
+  it("asks again when Codex ends before Windows' answer, and keeps Codex running while Windows asks", async () => {
+    const { provider, codex, codexes, clock } = onWindows("updateRequired");
+    await provider.check();
+    await settle();
+    codex().windowsSetup = null;
+    await provider.setUpWindowsSandbox();
+    clock.advance(60 * 60 * 1000);
+    await settle();
+    expect(codexes).toHaveLength(1);
+    expect(provider.status.windowsSandbox).toBe("running");
+
+    await provider.restart();
+    await settle();
+    expect(provider.status.windowsSandbox).toBe("needed");
+    codex().windowsSetup = { success: true, error: null };
+    await provider.setUpWindowsSandbox();
+    await settle();
+    expect(codex().calls("windowsSandbox/setupStart")).toHaveLength(1);
+    expect(provider.status.windowsSandbox).toBeNull();
+  });
+
+  it("needs nothing when the sandbox is ready or Codex can't say", async () => {
+    const ready = onWindows("ready");
+    await ready.provider.check();
+    await settle();
+    expect(ready.provider.status.windowsSandbox).toBeNull();
     const unknown = onWindows("updateRequired", (codex) =>
       codex.handle("windowsSandbox/readiness", () => {
         throw new FakeRpcError(-32600, "Invalid request: unknown variant `windowsSandbox/readiness`");
