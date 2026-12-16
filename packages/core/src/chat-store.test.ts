@@ -225,7 +225,11 @@ describe("chat rows", () => {
     expect(store.settle(3_000)).toEqual([]);
     const before = other.latestChange();
     expect(other.settle(3_000)).toEqual([id]);
-    expect(other.record(id)).toMatchObject({ status: "idle", driver: null, drivenAt: null, revision: 1 });
+    expect(
+      store.write(id, change({ revision: 1, status: "working", blocks: [{ seq: 0, at: 1, items: "[]" }] })),
+    ).toBeNull();
+    expect(other.blocks(id, null, 5)).toEqual([]);
+    expect(other.record(id)).toMatchObject({ status: "idle", driver: null, drivenAt: null, revision: 2 });
     expect(other.summary(id, 0)).toMatchObject({ status: "idle", unread: true });
     expect(other.changesSince(before)).toEqual([{ id, changed: before + 1, by: "core_b", deleted: false }]);
   });
