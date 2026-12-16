@@ -1,0 +1,34 @@
+import { spawnSync } from "node:child_process";
+
+const routes = [
+  {
+    name: "desktop chat-overlap",
+    args: ["--filter", "@arcue/desktop", "test:chat"],
+    proof: "two chats, MCP render, restart and session report",
+  },
+  {
+    name: "desktop smoke",
+    args: ["--filter", "@arcue/desktop", "test:e2e", "e2e/smoke.e2e.ts"],
+    proof: "file open, tabs, reconnect and restore",
+  },
+  {
+    name: "viewport",
+    args: ["--filter", "@arcue/viewport", "verify"],
+    proof: "3D controls, picking, overlays and screenshots",
+  },
+];
+
+const request = process.argv.slice(2).join(" ");
+const route = routes.find(({ name }) => name === request);
+if (!route) {
+  for (const { name, proof } of routes) console.log(`pnpm verify ${name.padEnd(22)} ${proof}`);
+  if (request && request !== "--help") process.exitCode = 1;
+} else {
+  const headless = process.platform === "linux" && !process.env.DISPLAY && route.name.startsWith("desktop ");
+  const command = headless ? "xvfb-run" : "pnpm";
+  const args = headless ? ["-a", "pnpm", ...route.args] : route.args;
+  const run = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
+  if (route.name === "desktop chat-overlap") console.log("Evidence in apps/desktop/test-results/chat-overlap/");
+  if (run.error) throw run.error;
+  process.exitCode = run.status ?? 1;
+}

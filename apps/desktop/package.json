@@ -15,6 +15,7 @@
     "update-key": "node scripts/update-key.ts",
     "dev": "pnpm --filter @arcue/cli build && node scripts/dev.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json && tsc -p e2e/tsconfig.json",
+    "test:chat": "pnpm build && vitest run --config vitest.e2e.config.ts e2e/chat-overlap.e2e.ts",
     "test:e2e": "pnpm --filter @arcue/cli build:local && node scripts/build.ts && vitest run --config vitest.e2e.config.ts"
   },
   "dependencies": {

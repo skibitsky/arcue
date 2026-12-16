@@ -12,6 +12,7 @@
     "dev": "pnpm --filter @arcue/web dev",
     "typecheck": "tsc -p tsconfig.json && pnpm -r --no-bail typecheck",
     "lint": "biome check . && node scripts/check-boundaries.ts",
+    "verify": "node scripts/verify.ts",
     "format": "biome check --write .",
     "test": "vitest run"
   },

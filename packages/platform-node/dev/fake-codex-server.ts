@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing";
 
 /*
@@ -62,6 +63,7 @@ const effects = [
   "tool",
   "name-it",
   "question",
+  "review",
   "work",
   "hang",
   "folders",
@@ -181,6 +183,60 @@ fake.onEphemeralTurn = async (turn) => {
 
 fake.onTurn = async (turn) => {
   const scenario = scenarios.shift() ?? new Set<Effect>();
+  if (scenario.has("review")) {
+    const images = turn.input.flatMap((part) =>
+      typeof part === "object" &&
+      part &&
+      "type" in part &&
+      part.type === "localImage" &&
+      "path" in part &&
+      typeof part.path === "string"
+        ? [part.path]
+        : [],
+    );
+    const context = turn.input
+      .flatMap((part) =>
+        typeof part === "object" &&
+        part &&
+        "text" in part &&
+        typeof part.text === "string" &&
+        part.text.startsWith("<arcue-review>")
+          ? [part.text]
+          : [],
+      )
+      .join("\n");
+    const [image] = images;
+    if (images.length !== 1 || !image || !existsSync(image) || !context.includes(basename(image))) {
+      turn.complete("failed", { message: "Expected one review screenshot with its prompt." });
+      return;
+    }
+    const choices = ["Only this frame", "The whole clip"] as const;
+    const answer = await turn.request("item/tool/requestUserInput", {
+      itemId: "review",
+      isBlocking: true,
+      autoResolutionMs: null,
+      questions: [
+        {
+          id: "scope",
+          header: "Review the walk",
+          question: "Which part should I check?",
+          isOther: false,
+          isSecret: false,
+          options: choices.map((label) => ({ label, description: "" })),
+        },
+      ],
+    });
+    const single = isDeepStrictEqual(answer, { answers: { scope: { answers: [choices[0]] } } });
+    await stream(
+      turn,
+      `${turn.turnId}-reply`,
+      single ? "I’ll focus on the marked frame. I received the pin and its screenshot." : "I’ll check the whole clip.",
+      3,
+      20,
+    );
+    turn.complete();
+    return;
+  }
   if (scenario.has("crash")) process.exit(3);
   if (scenario.has("limit")) {
     await wait(400);
