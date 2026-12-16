@@ -697,10 +697,13 @@ export class WorkspaceStore {
     if (this.#named.has(current)) this.chat(current).showNew(provider);
   }
 
-  /** Tells the core the person sees the window's chat once it finished, stopped or asked something they did not see. */
+  /**
+   * Tells the core the person sees the window's chat once it finished, stopped or asked something they did not see.
+   * The chat panel shows the conversation only beside an open model.
+   */
   #updateSeen(): void {
     const { chat, chatOpen } = this.state.get();
-    if (!chatOpen || chat.list || !this.#visibility.visible()) return;
+    if (!chatOpen || chat.list || !this.#visibility.visible() || this.activeSession() === null) return;
     if (this.chats.summary(chat.id)?.unread && !this.chats.state.get().deleted[chat.id]) this.chats.seen(chat.id);
   }
 
