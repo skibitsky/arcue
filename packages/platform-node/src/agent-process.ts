@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, constants as osConstants, setPriority } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve, win32 } from "node:path";
@@ -115,6 +115,8 @@ export class NodeAgentHost implements AgentHost {
         clock: context.clock,
         clientVersion: this.#clientVersion,
         readOnlyFolders: personalFolders(this.#env),
+        realPath: realFolder,
+        ignoresCase: process.platform === "darwin" || process.platform === "win32",
         ...(this.#skills ? { skillFolders: [this.#skills] } : {}),
         log: context.log,
       }),
@@ -199,6 +201,19 @@ export function personalFolders(env: NodeJS.ProcessEnv): string[] {
   if (process.platform !== "win32") return [home, "/"];
   const drives = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => `${letter}:\\`);
   return [home, ...drives];
+}
+
+/**
+ * A folder's real path, through links, where it exists, and the path as written elsewhere. A drive or file system root
+ * stays as written, so a drive that doesn't answer never holds up a turn.
+ */
+export function realFolder(path: string): string {
+  if (dirname(path) === path) return path;
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
 }
 
 function mergePaths(...lists: string[]): string {

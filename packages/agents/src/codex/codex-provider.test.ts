@@ -20,6 +20,8 @@ function setup(
     signedIn?: boolean;
     start?: (options: { ownSignIn: boolean }) => Promise<{ channel: FakeCodex["channel"]; bundled?: boolean }>;
     readOnlyFolders?: string[];
+    realPath?: (path: string) => string;
+    ignoresCase?: boolean;
     skillFolders?: string[];
     install?: AgentInstaller;
   } = {},
@@ -40,6 +42,8 @@ function setup(
     clientVersion: "0.2.0",
     log: (message) => logs.push(message),
     ...(options.readOnlyFolders ? { readOnlyFolders: options.readOnlyFolders } : {}),
+    ...(options.realPath ? { realPath: options.realPath } : {}),
+    ...(options.ignoresCase ? { ignoresCase: options.ignoresCase } : {}),
     ...(options.skillFolders ? { skillFolders: options.skillFolders } : {}),
     ...(options.install ? { install: options.install } : {}),
     start:
@@ -726,6 +730,32 @@ describe("CodexProvider", () => {
     for (const cwd of ["/home/artist/game/./levels", "C:\\Users\\artist\\..\\artist\\game"]) {
       expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("workspace-write");
     }
+  });
+
+  it("keeps Codex to reading in those folders when a link leads there, as its sandbox follows links", async () => {
+    const links: Record<string, string> = { "/work/home": "/home/artist", "/home/artist": "/var/home/artist" };
+    const realPath = (path: string): string => {
+      const link = Object.keys(links).find((from) => path === from || path.startsWith(`${from}/`));
+      return link === undefined ? path : realPath(`${links[link]}${path.slice(link.length)}`);
+    };
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"], realPath });
+    for (const cwd of ["/work/home", "/var/home/artist", "/var/home", "/work/home/game/.."]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("read-only");
+    }
+    const game = await provider.openThread({ ...threadOptions(), cwd: "/work/home/game" });
+    expect(game.access).toBe("workspace-write");
+    await game.start({ ...input("one"), folders: { cwd: "/work/home", access: "workspace-write" } });
+    expect(fake().turns.at(-1)).toMatchObject({ cwd: "/work/home", sandbox: { type: "readOnly" } });
+  });
+
+  it("keeps Codex to reading in those folders written in other letter case where the file system ignores case", async () => {
+    const { provider } = setup({ readOnlyFolders: ["/Users/Artist"], ignoresCase: true });
+    for (const cwd of ["/users/artist", "/USERS/ARTIST/Game/..", "/Users"]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("read-only");
+    }
+    expect((await provider.openThread({ ...threadOptions(), cwd: "/users/artist/game" })).access).toBe(
+      "workspace-write",
+    );
   });
 
   it("gives Codex Arcue's skill folders before the first chat, and chats without them when Codex doesn't take them", async () => {

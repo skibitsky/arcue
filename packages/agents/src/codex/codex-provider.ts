@@ -52,6 +52,13 @@ export interface CodexProviderOptions {
    */
   readOnlyFolders?: readonly string[];
   /**
+   * A folder's real path, through links, where it exists, and the path as written elsewhere. Arcue compares real paths
+   * with `readOnlyFolders`, as Codex's sandbox does, so a link to the home folder is the home folder.
+   */
+  realPath?: (path: string) => string;
+  /** True where the file system ignores letter case in names, as on macOS and Windows. */
+  ignoresCase?: boolean;
+  /**
    * Folders of Agent Skills that Codex lists in every chat beside the person's own, such as Arcue's guide. Codex keeps
    * them only while it runs, so the person's Codex settings never change.
    */
@@ -434,11 +441,16 @@ export class CodexProvider implements AgentProvider {
   }
 
   #mayWrite(path: string): boolean {
-    const folder = comparable(path);
+    const folder = this.#comparable(path);
     return !(this.#options.readOnlyFolders ?? []).some((risky) => {
-      const other = comparable(risky);
+      const other = this.#comparable(risky);
       return other === folder || other.startsWith(`${folder}/`);
     });
+  }
+
+  #comparable(path: string): string {
+    const real = comparable(this.#options.realPath?.(path) ?? path);
+    return this.#options.ignoresCase ? real.toLowerCase() : real;
   }
 
   dispose(): void {
