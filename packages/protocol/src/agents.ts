@@ -102,6 +102,12 @@ export const agentStatusSchema = z.object({
    * other apps on this computer share.
    */
   ownSignIn: z.boolean().default(false),
+  /**
+   * The agent's Windows sandbox, which keeps its commands to the person's folders: "needed" until Windows allowed it,
+   * once, "running" while Windows asks, "failed" when that did not finish. Null on other systems, once it is ready, and
+   * after the person chose to go on without it.
+   */
+  windowsSandbox: z.enum(["needed", "running", "failed"]).nullable().default(null),
   /** The models the agent offers, once it ran and said; empty before. */
   models: z.array(agentModelSchema),
 });

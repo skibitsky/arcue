@@ -1,5 +1,5 @@
 import type { AgentStatus } from "@arcue/protocol";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentInfo, COMING_AGENTS } from "../agents";
 import type { AgentsStore } from "../store/chat";
 import { useSelect } from "../store/observable";
@@ -7,15 +7,18 @@ import { Icon } from "./Icon";
 
 /**
  * What the chat shows until an agent is set up: what it does, and a card to connect each agent. While `adopting`, the
- * core takes a sign-in the agent's other apps share by itself once the agent reports one.
+ * core takes a sign-in the agent's other apps share by itself once the agent reports one. Once `connected`, the card
+ * asks for what Windows needs to allow, if anything.
  */
 export function AgentSetup({
   agents,
   status,
+  connected,
   adopting,
 }: {
   agents: AgentsStore;
   status: AgentStatus | null;
+  connected: boolean;
   adopting: boolean;
 }) {
   return (
@@ -23,7 +26,13 @@ export function AgentSetup({
       <div className="chat-setup">
         <h2 className="chat-setup-title">Chat with an agent about this model</h2>
         <p className="chat-setup-sub">It sees your comments, the frame and the camera, and can save new versions.</p>
-        {status ? <SetupCard agents={agents} status={status} adopting={adopting} /> : null}
+        {status ? (
+          asksWindows(status, connected) ? (
+            <WindowsSandbox agents={agents} status={status} />
+          ) : (
+            <SetupCard agents={agents} status={status} adopting={adopting} />
+          )
+        ) : null}
         {COMING_AGENTS.map((agent) => (
           <div key={agent.name} className="chat-card chat-later">
             <div className="chat-card-head">
@@ -100,6 +109,84 @@ function SetupCard({ agents, status, adopting }: { agents: AgentsStore; status: 
       >
         Continue with {info.account}
       </button>
+    </section>
+  );
+}
+
+/**
+ * Whether the chat waits for the agent's one-time Windows sandbox setup: once the agent is connected and can run, so
+ * that a failed or missing agent still shows what fixes it.
+ */
+export function asksWindows(status: AgentStatus, connected: boolean): boolean {
+  const runs = status.state === "ready" || status.state === "stopped" || status.state === "starting";
+  return connected && runs && status.windowsSandbox !== null;
+}
+
+/** The agent's one-time Windows sandbox setup, in which Windows asks the person to allow it. */
+function WindowsSandbox({ agents, status }: { agents: AgentsStore; status: AgentStatus }) {
+  const error = useSelect(agents.state, (view) => view.error);
+  const card = useRef<HTMLElement>(null);
+  const { provider, name, windowsSandbox } = status;
+  const info = agentInfo(provider);
+  useEffect(() => {
+    const section = card.current;
+    if (!windowsSandbox || !section || section.contains(document.activeElement)) return;
+    if (document.activeElement === document.body) section.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [windowsSandbox]);
+  const why = (
+    <p className="chat-card-text chat-faint">
+      Windows asks once, so {name} can change files only in your model's folder.
+    </p>
+  );
+  const notNow = (
+    <button type="button" className="chat-btn is-quiet" onClick={() => void agents.skipWindowsSandbox(provider)}>
+      Not now
+    </button>
+  );
+  const failure = windowsSandbox === "failed" ? (error ?? "Windows didn't finish the setup.") : null;
+  return (
+    <section className="chat-card" aria-label={name} ref={card}>
+      <div className="chat-card-head">
+        <b>{name}</b>
+        <span className="chat-faint">{info.company}</span>
+      </div>
+      {windowsSandbox === "running" ? (
+        <>
+          <div className="chat-wait" role="status">
+            <span className="chat-spin" />
+            Allow it in the Windows prompt
+          </div>
+          {why}
+          <div className="chat-btns">{notNow}</div>
+        </>
+      ) : failure ? (
+        <>
+          <p className="chat-alert-line" role="alert">
+            <Icon name="alert" />
+            <span>{failure}</span>
+          </p>
+          {why}
+          <div className="chat-btns">
+            <button type="button" className="chat-btn" onClick={() => void agents.setUpWindowsSandbox(provider)}>
+              <Icon name="refresh" />
+              Try again
+            </button>
+            {notNow}
+          </div>
+        </>
+      ) : (
+        <>
+          {why}
+          <button
+            type="button"
+            className="chat-primary is-wide"
+            onClick={() => void agents.setUpWindowsSandbox(provider)}
+          >
+            Allow in Windows
+          </button>
+          <div className="chat-btns">{notNow}</div>
+        </>
+      )}
     </section>
   );
 }

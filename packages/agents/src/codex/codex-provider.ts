@@ -34,6 +34,9 @@ import {
   threadResult,
   threadScoped,
   toolsStatus,
+  windowsSandboxReadiness,
+  windowsSandboxSetupCompleted,
+  windowsSandboxSetupStarted,
 } from "./codex-messages";
 import { problem, requestProblem } from "./codex-problems";
 import { CodexThread, type ThreadHost, type ThreadSandbox } from "./codex-thread";
@@ -79,6 +82,12 @@ interface Session {
   modelsRead?: symbol | null;
   /** True while Arcue checks whether Codex still answers. */
   probing?: boolean;
+  /** True when Codex runs on Windows, where its sandbox needs Windows to allow it once. */
+  windows?: boolean;
+  /** True from asking Codex to set up its Windows sandbox until it says how that ended. */
+  windowsSetup?: boolean;
+  /** True once Codex said it set up its Windows sandbox, which it may report as ready only once it starts again. */
+  windowsSetUp?: boolean;
 }
 
 interface ThreadSettings {
@@ -164,6 +173,7 @@ export class CodexProvider implements AgentProvider {
     progress: null,
     bundled: false,
     ownSignIn: false,
+    windowsSandbox: null,
     models: [],
   };
   #session: Session | null = null;
@@ -184,6 +194,8 @@ export class CodexProvider implements AgentProvider {
   #accountAnswered = 0;
   #limits: RateLimitSnapshot | null = null;
   #ownSignIn = false;
+  /** True once the person chose to go on without the Windows sandbox, until Arcue starts again. */
+  #windowsSkipped = false;
 
   constructor(options: CodexProviderOptions) {
     this.#options = options;
@@ -205,6 +217,7 @@ export class CodexProvider implements AgentProvider {
     try {
       const session = await this.#ensure();
       await this.#readAccount(session);
+      await this.#readWindowsSandbox(session);
     } catch (error) {
       if (!(error instanceof AgentProblemError)) this.#log(`Codex check failed: ${String(error)}`);
     }
@@ -270,6 +283,38 @@ export class CodexProvider implements AgentProvider {
     this.#limits = null;
     this.#update({ usage: null });
     await this.#readAccount(session).catch(() => undefined);
+  }
+
+  async setUpWindowsSandbox(): Promise<void> {
+    const session = await this.#ensure();
+    if (!session.windows || session.windowsSetup) return;
+    this.#windowsSkipped = false;
+    session.windowsSetup = true;
+    session.active = this.#options.clock.now();
+    this.#update({ windowsSandbox: "running" });
+    try {
+      if ((await this.#windowsReadiness(session)) === "ready") {
+        session.windowsSetup = false;
+        if (this.#session === session) this.#update({ windowsSandbox: null });
+        return;
+      }
+      const settings = await this.#readCodexSettings(session);
+      const mode = settings?.windows?.sandbox === "unelevated" ? "unelevated" : "elevated";
+      const result = windowsSandboxSetupStarted.parse(
+        await session.rpc.request("windowsSandbox/setupStart", { mode }, { timeoutMs: PROBE_TIMEOUT_MS }),
+      );
+      if (!result.started) throw new Error(`${this.#status.name} couldn't start the Windows setup.`);
+    } catch (error) {
+      session.windowsSetup = false;
+      this.#log(`Codex didn't start its Windows sandbox setup: ${String(error)}`);
+      if (this.#session === session) this.#update({ windowsSandbox: this.#windowsSkipped ? null : "failed" });
+      throw new AgentProblemError(requestProblem(error));
+    }
+  }
+
+  skipWindowsSandbox(): void {
+    this.#windowsSkipped = true;
+    this.#update({ windowsSandbox: null });
   }
 
   async restart(): Promise<AgentStatus> {
@@ -581,7 +626,9 @@ export class CodexProvider implements AgentProvider {
         },
         { timeoutMs: INITIALIZE_TIMEOUT_MS },
       );
-      const version = versionOf(initializeResult.parse(result).userAgent);
+      const initialized = initializeResult.parse(result);
+      const version = versionOf(initialized.userAgent);
+      session.windows = initialized.platformOs === "windows";
       if (version !== null && olderThan(version, MINIMUM_CODEX_VERSION)) {
         throw new AgentProblemError(
           problem("outdated", `Arcue needs Codex ${MINIMUM_CODEX_VERSION} or later. Update Codex to chat.`),
@@ -610,7 +657,33 @@ export class CodexProvider implements AgentProvider {
     }
     this.#watchIdle(session);
     if (this.#status.state === "ready") void this.#readLimits(session);
+    void this.#readWindowsSandbox(session);
     return session;
+  }
+
+  /**
+   * Asks Codex whether its Windows sandbox needs setting up, on Windows only: when it is off or needs Windows to allow
+   * it. A Codex that can't say needs nothing from the person.
+   */
+  async #readWindowsSandbox(session: Session): Promise<void> {
+    if (!session.windows || session.windowsSetup || session.windowsSetUp) return;
+    const status = await this.#windowsReadiness(session);
+    if (status === null || this.#session !== session || session.windowsSetup) return;
+    const needed = (status === "updateRequired" || status === "notConfigured") && !this.#windowsSkipped;
+    this.#update({ windowsSandbox: needed ? "needed" : null });
+  }
+
+  async #windowsReadiness(session: Session): Promise<string | null> {
+    try {
+      const { status } = windowsSandboxReadiness.parse(
+        await session.rpc.request("windowsSandbox/readiness", undefined, { timeoutMs: PROBE_TIMEOUT_MS }),
+      );
+      this.#log(`Codex's Windows sandbox: ${status}`);
+      return status;
+    } catch (error) {
+      this.#log(`Codex didn't say whether its Windows sandbox is ready: ${String(error)}`);
+      return null;
+    }
   }
 
   /** Gives Codex Arcue's skill folders. A Codex that doesn't take them still chats, only without them. */
@@ -628,7 +701,10 @@ export class CodexProvider implements AgentProvider {
   #watchIdle(session: Session): void {
     const check = () => {
       if (this.#session !== session) return;
-      const busy = this.#signingIn || [...session.threads.values()].some((thread) => thread.running);
+      const busy =
+        this.#signingIn ||
+        session.windowsSetup === true ||
+        [...session.threads.values()].some((thread) => thread.running);
       if (busy) session.active = this.#options.clock.now();
       if (this.#options.clock.now() - session.active >= IDLE_STOP_MS) {
         this.#log("Codex was idle, so Arcue stops it until it is needed.");
@@ -807,6 +883,23 @@ export class CodexProvider implements AgentProvider {
         thread.lost(problem("stopped", "Codex closed this conversation."));
         return;
       }
+      case "windowsSandbox/setupCompleted": {
+        const parsed = windowsSandboxSetupCompleted.safeParse(params);
+        const succeeded = parsed.success && parsed.data.success;
+        this.#log(
+          succeeded
+            ? "Codex set up its Windows sandbox."
+            : `Codex's Windows sandbox setup failed: ${parsed.success ? (parsed.data.error ?? "no reason given") : "unreadable"}`,
+        );
+        session.windowsSetup = false;
+        if (succeeded) {
+          session.windowsSetUp = true;
+          this.#update({ windowsSandbox: null });
+        } else {
+          this.#update({ windowsSandbox: this.#windowsSkipped ? null : "failed" });
+        }
+        return;
+      }
       case "deprecationNotice":
       case "configWarning":
         this.#log(`Codex: ${method} ${JSON.stringify(params).slice(0, 1000)}`);
@@ -871,7 +964,13 @@ export class CodexProvider implements AgentProvider {
     for (const thread of [...session.threads.values()]) thread.lost(lost);
     session.threads.clear();
     session.rpc.close();
-    this.#update({ state: this.#gaveUp ? "failed" : "stopped", problem: reason });
+    const unfinished = session.windowsSetup === true;
+    session.windowsSetup = false;
+    this.#update({
+      state: this.#gaveUp ? "failed" : "stopped",
+      problem: reason,
+      ...(unfinished ? { windowsSandbox: this.#windowsSkipped ? null : "needed" } : {}),
+    });
   }
 
   #update(patch: Partial<AgentStatus>): void {

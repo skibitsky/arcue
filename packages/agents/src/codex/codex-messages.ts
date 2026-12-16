@@ -8,7 +8,13 @@ import { z } from "zod";
 const id = z.union([z.string(), z.number()]).transform(String);
 const optionalText = z.string().nullish();
 
-export const initializeResult = z.looseObject({ userAgent: optionalText });
+export const initializeResult = z.looseObject({ userAgent: optionalText, platformOs: optionalText });
+
+export const windowsSandboxReadiness = z.looseObject({ status: z.string() });
+
+export const windowsSandboxSetupStarted = z.looseObject({ started: z.boolean() });
+
+export const windowsSandboxSetupCompleted = z.looseObject({ success: z.boolean(), error: optionalText });
 
 export const accountReadResult = z.looseObject({
   account: z
@@ -59,6 +65,10 @@ export const configReadResult = z.looseObject({
   config: z.looseObject({
     model: z.string().min(1).nullish().catch(null),
     model_reasoning_effort: z.string().min(1).nullish().catch(null),
+    windows: z
+      .looseObject({ sandbox: z.string().nullish().catch(null) })
+      .nullish()
+      .catch(null),
   }),
 });
 export type CodexSettings = z.output<typeof configReadResult>["config"];
