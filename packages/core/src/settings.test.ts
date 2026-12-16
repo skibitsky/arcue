@@ -49,6 +49,16 @@ describe("SettingsStore", () => {
     expect(platform.heldLocks()).toEqual([]);
   });
 
+  it("changes only the version limit a change names, so two windows setting one each keep both", async () => {
+    const { platform, settings } = store({ [SETTINGS]: JSON.stringify({ coordinates: "y-up" }) });
+    await settings.load();
+    await settings.update({ versions: { keep: 10 } });
+    await expect(settings.update({ versions: { limitMB: 500 } })).resolves.toMatchObject({
+      versions: { keep: 10, limitMB: 500 },
+    });
+    await expect(onDisk(platform)).resolves.toEqual({ coordinates: "y-up", versions: { keep: 10, limitMB: 500 } });
+  });
+
   it("keeps each agent's settings apart, and the agents and fields this build does not know", async () => {
     const { platform, settings } = store({
       [SETTINGS]: JSON.stringify({

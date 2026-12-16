@@ -662,7 +662,9 @@ dialog.showMessageBox = (options) => {
     const saved = savedReview();
     expect(saved.comments.filter((comment) => comment.text === QUIT_COMMENT)).toHaveLength(1);
     expect(saved.comments).toHaveLength(51);
-    expect(readdirSync(join(project, ".arcue", "reviews", "crate.fbx"))).toEqual(["review.json"]);
+    expect(readdirSync(join(project, ".arcue", "reviews", "crate.fbx")).filter((name) => name !== "changes")).toEqual([
+      "review.json",
+    ]);
     expect(log("main")).toContain("The core exited with code 0");
     expect(log("main")).not.toMatch(/restarting it|crashed|Uncaught|Unhandled/);
     expect(log("core")).not.toMatch(/could not|busy for/);

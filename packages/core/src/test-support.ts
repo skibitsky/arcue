@@ -72,6 +72,8 @@ export interface FakeAssetSpec {
   /** Paths the importer asks the core for; the ones it gets become textures. */
   textures?: string[];
   foundTextures?: string[];
+  /** Paths the importer only locates, as for images a file carries but does not use. */
+  locatedTextures?: string[];
   /** The import warnings the scene reports. */
   warnings?: ImportWarning[];
 }
@@ -83,7 +85,7 @@ export function fakeAsset(spec: FakeAssetSpec): string {
 export const fakeImporter: Importer = {
   format: "fbx",
   extensions: [".fbx"],
-  async import({ bytes, readFile, findFile }) {
+  async import({ bytes, readFile, findFile, locateFile }) {
     const spec = JSON.parse(new TextDecoder().decode(bytes)) as FakeAssetSpec;
     if (spec.fail) throw new Error(spec.fail);
     const scene = fakeScene(spec);
@@ -103,6 +105,7 @@ export const fakeImporter: Importer = {
           foundPath: found.path,
         });
     }
+    for (const path of spec.locatedTextures ?? []) await locateFile(path);
     return scene;
   },
 };
@@ -359,6 +362,7 @@ export class RecordingPlatform extends MemoryPlatform {
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
       agents: this.agents,
+      transient: this.transient,
     };
   }
 
@@ -477,13 +481,18 @@ function inProcessWorker(importers: readonly Importer[]): ImportWorker {
   return { endpoint: coreSide, terminate: () => coreSide.close() };
 }
 
+/** A copy of a version's file in a repository's objects folder, named by its SHA-256. */
+const COPY = /\/\.arcue\/objects\/[0-9a-f]{64}$/;
+
 /**
  * The changes cores made under a reviews root or to the settings file without holding that root's or the settings'
- * lock. The test's own changes are never listed.
+ * lock. The test's own changes are never listed, nor a copy written in one step under its SHA-256, which a core writes
+ * before it takes the lock.
  */
 export function unlockedWrites(platform: RecordingPlatform): PlatformLogEntry[] {
   return platform.log.filter((entry) => {
     if (entry.actor === null || entry.op === "lock" || entry.op === "unlock") return false;
+    if (entry.op === "writeAtomic" && COPY.test(entry.path)) return false;
     const key = lockFor(platform, entry.path);
     return key !== null && !entry.held.includes(key);
   });
@@ -546,7 +555,14 @@ const testClockTime = (ms: number) => new Date(ms).toISOString().slice(11, 16);
  */
 export async function startTestCore(
   files: Record<string, string | Uint8Array>,
-  options: { clipboard?: boolean; core?: Partial<ArcueCoreOptions>; lockTimeoutMs?: number; agents?: AgentHost } = {},
+  options: {
+    clipboard?: boolean;
+    core?: Partial<ArcueCoreOptions>;
+    lockTimeoutMs?: number;
+    agents?: AgentHost;
+    symlinks?: Record<string, string>;
+    transient?: boolean;
+  } = {},
 ): Promise<TestCore> {
   const clock = new ManualClock(Date.UTC(2026, 9, 8, 14, 2));
   const platform = new RecordingPlatform({
@@ -556,6 +572,8 @@ export async function startTestCore(
     clipboard: options.clipboard ? "available" : "unavailable",
     ...(options.lockTimeoutMs === undefined ? {} : { lockTimeoutMs: options.lockTimeoutMs }),
     ...(options.agents ? { agents: options.agents } : {}),
+    ...(options.symlinks ? { symlinks: options.symlinks } : {}),
+    ...(options.transient ? { transient: true } : {}),
   });
   onTestFinished(() => expect(unlockedWrites(platform)).toEqual([]));
   const errors: unknown[] = [];
@@ -579,10 +597,16 @@ export interface SecondCore {
 /** Starts a second core, "core-2", on the test's files, clock and locks, as another process on the computer would. */
 export async function startSecondCore(
   test: TestCore,
-  options: { core?: Partial<ArcueCoreOptions>; importers?: readonly Importer[] } = {},
+  options: {
+    core?: Partial<ArcueCoreOptions>;
+    importers?: readonly Importer[];
+    /** Puts something around the core's view of the platform, such as a hold on its locks. */
+    wrap?: (platform: Platform) => Platform;
+  } = {},
 ): Promise<SecondCore> {
   const errors: unknown[] = [];
-  const platform = test.platform.forCore("core-2", options.importers ? { importers: options.importers } : {});
+  const view = test.platform.forCore("core-2", options.importers ? { importers: options.importers } : {});
+  const platform = options.wrap?.(view) ?? view;
   const core = await ArcueCore.start({
     platform,
     formatClockTime: testClockTime,

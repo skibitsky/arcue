@@ -534,6 +534,7 @@ describe("NodePlatform locks", () => {
         const folder = (await reviewing.exists(`${to}/review.json`)) ? to : from;
         await expect(reviewing.exists(folder === to ? from : to)).resolves.toBe(false);
         await expect(reviewing.list(folder)).resolves.toEqual([
+          { name: "changes", kind: "directory" },
           { name: "review.json", kind: "file" },
           { name: "screenshots", kind: "directory" },
         ]);

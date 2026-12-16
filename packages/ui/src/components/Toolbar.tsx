@@ -12,7 +12,7 @@ import { useSelect } from "../store/observable";
 import { hasOutline, lodOptions, lodShown, visibilityChanged } from "../store/outline";
 import { slotLabel } from "../store/view-files";
 import type { WorkspaceStore } from "../store/workspace-store";
-import { CompareMenu } from "./Compare";
+import { CompareButton } from "./Compare";
 import { IconButton, SegmentThumb, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 import { outlineButtonDomId } from "./Outline";
@@ -79,7 +79,7 @@ export function Toolbar({ store, session }: { store: WorkspaceStore; session: As
       <SkeletonButton session={session} />
       <LodSwitch session={session} />
       <span className="tb-sep" />
-      <CompareMenu session={session} />
+      <CompareButton session={session} />
       <LayoutMenu session={session} />
       <IconButton
         icon="frame"

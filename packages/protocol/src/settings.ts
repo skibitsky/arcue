@@ -23,14 +23,31 @@ export const agentSettingsSchema = z.object({
   ownSignIn: z.boolean().optional(),
 });
 
+/** How many versions of each model Arcue keeps by default, besides the original. */
+export const DEFAULT_VERSIONS_KEPT = 50;
+
+/** How much space the kept versions of each model take at most by default, in megabytes. */
+export const DEFAULT_VERSIONS_LIMIT_MB = 2048;
+
+/**
+ * How many earlier versions of each model Arcue keeps copies of, newest first, and the space they may take. The
+ * original version is always kept, outside both limits.
+ */
+export const versionSettingsSchema = z.object({
+  keep: z.int().min(1).max(10_000).optional(),
+  limitMB: z.int().min(1).max(1_000_000).optional(),
+});
+
 /** App settings, kept by the core. */
 export const settingsSchema = z.object({
   coordinates: coordinateConventionSchema,
   /** The name the core records as the author of what windows do. Without it, nothing names an author. */
   authorName: authorSchema.shape.name.optional(),
   agents: z.partialRecord(agentProviderIdSchema, agentSettingsSchema).optional(),
+  versions: versionSettingsSchema.optional(),
 });
 
 export type CoordinateConvention = z.output<typeof coordinateConventionSchema>;
 export type AgentSettings = z.output<typeof agentSettingsSchema>;
+export type VersionSettings = z.output<typeof versionSettingsSchema>;
 export type Settings = z.output<typeof settingsSchema>;

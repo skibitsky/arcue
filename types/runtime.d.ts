@@ -14,7 +14,10 @@ type Transferable = object;
 
 declare function structuredClone<Value>(value: Value, options?: { transfer?: Transferable[] }): Value;
 
-declare const crypto: { getRandomValues<Bytes extends Uint8Array>(array: Bytes): Bytes };
+declare const crypto: {
+  getRandomValues<Bytes extends Uint8Array>(array: Bytes): Bytes;
+  readonly subtle: { digest(algorithm: "SHA-256", data: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> };
+};
 
 interface AbortSignal {
   readonly aborted: boolean;

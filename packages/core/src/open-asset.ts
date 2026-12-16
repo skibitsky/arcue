@@ -10,6 +10,7 @@ import type { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { compositionFilePath } from "./review-store";
 import { Serial } from "./serial";
+import { type ChatCause, TURN_GRACE_MS } from "./version-history";
 
 /** How long background work that met a held reviews lock waits before its first retry. */
 export const FIRST_RETRY_MS = 1000;
@@ -18,7 +19,7 @@ export const FIRST_RETRY_MS = 1000;
 export const LAST_RETRY_MS = 30_000;
 
 /** Background work that tries again later on its own after it met a reviews lock another Arcue kept busy. */
-export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone";
+export type RetryKind = "version" | "reanchor" | "lost-files" | "model-gone" | "change";
 
 /** The pending retry of one kind of background work, and how long the retry after it waits. */
 export interface Retry {
@@ -71,6 +72,8 @@ export class OpenAsset {
   scene: SceneDescription | null = null;
   /** Scenes of earlier versions loaded in this run, by version id, the latest shown last; see `HELD_VERSIONS`. */
   readonly held = new Map<string, SceneDescription>();
+  /** The earlier versions being read back from their copies, by version id. */
+  readonly reading = new Map<string, Promise<void>>();
   readonly #diffs = new Map<string, { from: string; to: string; diff: SceneDiff }>();
   readonly #exportedAt = new Map<string, string>();
   error: string | null = null;
@@ -96,6 +99,8 @@ export class OpenAsset {
   closing: Promise<void> | null = null;
   /** Serializes parses of the file. */
   readonly loads = new Serial();
+  /** Serializes the records of the asset's changes. */
+  readonly recording = new Serial();
   readonly stopWatching: (() => void)[] = [];
   /** Watchers of the composition file and the files it names, by path. */
   readonly compositionWatchers = new Map<string, () => void>();
@@ -163,9 +168,42 @@ export class OpenAsset {
    */
   #baseline: string | null = null;
 
-  /** Holds the version on screen as the one a comparison starts from, until the next call. */
-  holdVersion(): void {
+  /**
+   * The composition file Arcue itself last wrote, by its id, or null where Arcue removed it, and when, until a version
+   * shows that file: that version is Arcue's own change, unless another of its files was written later.
+   */
+  ownComposition: { id: string | null; at: number } | null = null;
+
+  /** The latest agent turns in the asset's chat, oldest first: when each started, and when it ended, or null while it runs. */
+  #turns: { cause: ChatCause; startedAt: number; endedAt: number | null }[] = [];
+
+  /**
+   * An agent started a turn: a version whose files were written from now until it ends, and a little while after, is the
+   * turn's change. Holds the version on screen as the one a comparison starts from, until the next turn.
+   */
+  startTurn(cause: ChatCause, nowMs: number): void {
+    const previous = this.#turns.at(-1);
+    if (previous && previous.endedAt === null) previous.endedAt = nowMs;
+    this.#turns = [...this.#turns.slice(-1), { cause, startedAt: nowMs, endedAt: null }];
     this.#baseline = this.version;
+  }
+
+  endTurn(nowMs: number): void {
+    const turn = this.#turns.at(-1);
+    if (turn && turn.endedAt === null) turn.endedAt = nowMs;
+  }
+
+  /**
+   * The turn a version comes from, by when its files were last written: the latest turn that had started by then and
+   * had not ended long before. Null for a version written while no agent worked on the model.
+   */
+  turnAt(writtenMs: number): ChatCause | null {
+    for (let index = this.#turns.length - 1; index >= 0; index--) {
+      const turn = this.#turns[index];
+      if (!turn || writtenMs < turn.startedAt) continue;
+      return turn.endedAt === null || writtenMs - turn.endedAt <= TURN_GRACE_MS ? turn.cause : null;
+    }
+    return null;
   }
 
   get summary(): AssetSummary {
@@ -209,6 +247,33 @@ export class OpenAsset {
     for (const [key, entry] of this.#diffs) {
       if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
     }
+  }
+
+  /**
+   * Holds an earlier version read back from its copies, for comparisons, letting go of the least recent one when it
+   * holds more than `HELD_VERSIONS`, though never of the baseline.
+   */
+  hold(version: string, scene: SceneDescription, exportedAt: string | null): void {
+    if (version === this.version) return;
+    if (this.scene) shareTextures(scene, [this.scene, ...this.held.values()]);
+    this.held.delete(version);
+    this.held.set(version, scene);
+    if (exportedAt !== null) this.#exportedAt.set(version, exportedAt);
+    for (const id of this.held.keys()) {
+      if (this.held.size <= HELD_VERSIONS) break;
+      if (id !== this.#baseline && id !== version) {
+        this.held.delete(id);
+        this.#exportedAt.delete(id);
+      }
+    }
+    for (const [key, entry] of this.#diffs) {
+      if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
+    }
+  }
+
+  /** Whether the version is on screen or held. */
+  holds(version: string): boolean {
+    return this.#holds(version);
   }
 
   /** What changed from one version on screen or held to another, measured once per pair. */

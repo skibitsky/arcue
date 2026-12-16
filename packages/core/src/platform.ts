@@ -107,4 +107,9 @@ export interface Platform {
   writeClipboard(text: string): Promise<void>;
   /** Runs agents, on hosts that can, such as the desktop app. Without it the person cannot chat with an agent. */
   readonly agents?: AgentHost;
+  /**
+   * True where files last only while the host runs, as in the web host's memory. The core then keeps no copies of
+   * earlier versions, which would only fill that memory, and shows only the versions it holds.
+   */
+  readonly transient?: boolean;
 }

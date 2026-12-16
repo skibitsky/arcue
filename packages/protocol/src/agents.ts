@@ -116,7 +116,7 @@ const itemIdSchema = z.string().min(1);
  * The version of the chat files in a review folder. A build that adds a chat item kind or a field raises it, so that an
  * older build leaves a newer chat as it is instead of dropping what it can't read.
  */
-export const CHAT_FORMAT = 1;
+export const CHAT_FORMAT = 2;
 
 /** What a step did, which picks its icon. */
 export const chatStepToolSchema = z.enum(["command", "edit", "search", "tool", "image", "think", "other"]);
@@ -132,6 +132,8 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
     round: z.number().int().positive().optional(),
     /** "steer" when it went into a running turn. */
     delivery: z.enum(["turn", "steer"]),
+    /** The agent's id for the turn the message started or went into, for going back to before it. */
+    turn: z.string().optional(),
     /** Why the message never reached the agent. It waits until the person tries again or removes it. */
     failed: z.string().optional(),
   }),

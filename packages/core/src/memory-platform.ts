@@ -56,6 +56,8 @@ export interface MemoryPlatformOptions {
   lockTimeoutMs?: number;
   /** Runs agents. Without it, as in the web host, the person cannot chat with an agent. */
   agents?: AgentHost;
+  /** Whether the files last only while the host runs, as in the web host, rather than stand in for a disk, as in tests. */
+  transient?: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -79,6 +81,7 @@ export class MemoryPlatform implements Platform {
   readonly #locks = new Map<string, LockQueue>();
   readonly #lockTimeoutMs: number | undefined;
   readonly agents: AgentHost | undefined;
+  readonly transient: boolean;
 
   constructor(options: MemoryPlatformOptions = {}) {
     this.clock = options.clock ?? new ManualClock();
@@ -88,6 +91,7 @@ export class MemoryPlatform implements Platform {
     this.#startImportWorker = options.startImportWorker;
     this.#lockTimeoutMs = options.lockTimeoutMs;
     this.agents = options.agents;
+    this.transient = options.transient ?? false;
     for (const [path, data] of Object.entries(options.files ?? {})) this.#write(this.#resolve(path, true), data);
     for (const [path, target] of Object.entries(options.symlinks ?? {})) this.#link(path, target);
   }

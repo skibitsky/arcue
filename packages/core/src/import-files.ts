@@ -33,6 +33,8 @@ export class ImportFiles {
   readonly #readRoot: string;
   readonly #search: ReturnType<typeof createFileSearch>;
   readonly #records = new Map<string, { request: FileRequest; result: string | null }>();
+  /** The files the importer read or located, by absolute path, with the hash of the bytes it got. */
+  readonly #read = new Map<string, string | null>();
 
   constructor(platform: Platform, assetPath: string, readRoot: string) {
     this.#platform = platform;
@@ -54,23 +56,34 @@ export class ImportFiles {
     if (resolved !== null && (await insideWithoutLinks(this.#platform, this.#readRoot, resolved)))
       this.watch.add(resolved);
     const bytes = await readReferencedFile(this.#platform, this.#assetPath, path, this.#readRoot);
-    this.#record({ kind: "read", path }, bytes === null ? null : contentHash(bytes));
+    const hash = bytes === null ? null : contentHash(bytes);
+    this.#record({ kind: "read", path }, hash);
+    if (resolved !== null && hash !== null) this.#read.set(resolved, hash);
     return bytes;
   }
 
   async find(path: string): Promise<FoundFile | null> {
     const found = await this.#search.find(path);
-    this.#record(
-      { kind: "find", path },
-      found === null ? null : JSON.stringify([found.path, contentHash(found.bytes)]),
-    );
+    const hash = found === null ? null : contentHash(found.bytes);
+    this.#record({ kind: "find", path }, found === null ? null : JSON.stringify([found.path, hash]));
+    if (found !== null && hash !== null) this.#read.set(joinPath(dirname(this.#assetPath), found.path), hash);
     return found;
   }
 
   async locate(path: string): Promise<string | null> {
     const found = await this.#search.locate(path);
     this.#record({ kind: "locate", path }, found);
+    const located = found === null ? null : joinPath(dirname(this.#assetPath), found);
+    if (located !== null && !this.#read.has(located)) this.#read.set(located, null);
     return found;
+  }
+
+  /**
+   * The files the importer read, by absolute path, with the hash of the bytes it got, and the images it only located,
+   * with null: the import depends on where they are, not on their bytes.
+   */
+  get dependencies(): ReadonlyMap<string, string | null> {
+    return this.#read;
   }
 
   async refresh(assetPath: string, readRoot: string): Promise<ImportFiles> {

@@ -119,4 +119,17 @@ describe("prepareArcueFolder", () => {
     await prepareArcueFolder(platform, location);
     await expect(platform.list("/elsewhere")).resolves.toEqual([]);
   });
+
+  it("writes .arcue/.gitignore beside copies written before any review, but not into a folder that shares reviews", async () => {
+    const platform = new MemoryPlatform({
+      files: { "/work/game/.git/HEAD": "ref", "/work/game/.arcue/objects/.gitignore": "*\n" },
+    });
+    const location = await locateReview(platform, "/work/game/Assets/Hero.fbx");
+    await prepareArcueFolder(platform, location);
+    await expect(platform.readText("/work/game/.arcue/.gitignore")).resolves.toBe("*\n");
+    await platform.remove("/work/game/.arcue/.gitignore");
+    await platform.writeFile("/work/game/.arcue/reviews/README.md", "shared");
+    await prepareArcueFolder(platform, location);
+    await expect(platform.exists("/work/game/.arcue/.gitignore")).resolves.toBe(false);
+  });
 });

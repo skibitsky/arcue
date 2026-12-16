@@ -1,8 +1,9 @@
-import type { ReviewFile } from "@arcue/protocol";
+import type { ChangeCause, ChangeEntry, ReviewFile } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { fakeScene, STONE_RESONATOR } from "../../dev/sample-data";
-import { flush, openStone, TestViewport } from "../test-helpers";
-import { roundAt, versionExportedAt, versionNames } from "./compare";
+import { flush, ManualTimers, openStone, TestViewport } from "../test-helpers";
+import { ChangeList } from "./changes";
+import { changeTitle, previousVersion, versionChoices, versionExportedAt, versionNames, versionTitle } from "./compare";
 
 async function twoVersions() {
   const context = await openStone();
@@ -81,7 +82,7 @@ describe("comparing versions", () => {
     expect(session.state.get()).toMatchObject({ compare: null, layout: "single", paneCount: 1 });
   });
 
-  it("keeps the compared version as new versions load and ends when the core lets it go", async () => {
+  it("keeps the compared version as new versions load, and reads it back once the core no longer holds it", async () => {
     const { client, session, viewport, assetId, first } = await twoVersions();
     await session.compare(first);
     await client.simulateExport(assetId);
@@ -92,10 +93,48 @@ describe("comparing versions", () => {
     await client.simulateExport(assetId);
     await flush();
     expect(session.state.get().summary.earlierVersions).not.toContain(first);
-    expect(session.state.get().compare).toBeNull();
-    expect(viewport.compared).toBeNull();
+    expect(session.state.get().compare?.version).toBe(first);
+    expect(viewport.compared).not.toBeNull();
+    await session.compare(null);
+    await session.compare(first);
+    expect(session.state.get().diff).toMatchObject({ from: first, to: session.state.get().version });
   });
 
+  it("compares with the version before the latest change from the toolbar's button, and stops", async () => {
+    const { client, session, assetId, first, shown } = await twoVersions();
+    await client.simulateExport(assetId, { cause: chatCause("Make the horns longer") });
+    await flush();
+    session.changes.apply(null);
+    session.toggleCompare();
+    expect(session.state.get().comparing).toBe("");
+    await flush();
+    expect(session.state.get().compare?.version).toBe(shown);
+    expect(session.state.get().comparing).toBeNull();
+    session.toggleCompare();
+    await flush();
+    expect(session.state.get().compare).toBeNull();
+    await session.compare(first);
+    expect(session.state.get().compare?.version).toBe(first);
+  });
+
+  it("lists every version the changes name to compare with, newest first, and older ones as they load", async () => {
+    const { client, session, assetId, first, shown } = await twoVersions();
+    for (let index = 0; index < 20; index++) await client.simulateExport(assetId);
+    await flush();
+    expect(session.changes.state.get().entries).toHaveLength(22);
+    const changes = new ChangeList(assetId, () => client, new ManualTimers().setTimer);
+    await changes.load();
+    expect(changes.state.get().entries).toHaveLength(16);
+    expect(changes.state.get().earlier).not.toBeNull();
+    const now = session.state.get().version;
+    const listed = () =>
+      versionChoices(changes.state.get().entries, now, [], null, undefined, null).map((choice) => choice.version);
+    expect(listed()).toHaveLength(15);
+    expect(listed()).not.toContain(now);
+    await changes.more();
+    expect(changes.state.get().earlier).toBeNull();
+    expect(listed().slice(-2)).toEqual([shown, first]);
+  });
   it("saves the comparison with the tab instead of the split, and shows it again while the core holds the version", async () => {
     const { client, store, session, viewport, timers, assetId, first } = await twoVersions();
     await session.compare(first);
@@ -155,16 +194,69 @@ describe("version names", () => {
     expect(versionExportedAt("ccccccc1", undefined, file)).toBeNull();
   });
 
-  it("finds the latest round sent at a version", () => {
-    const file = review(
-      [],
-      [
-        { number: 1, version: "a" },
-        { number: 3, version: "a" },
-        { number: 2, version: "b" },
-      ],
-    );
-    expect(roundAt("a", file)).toBe(3);
-    expect(roundAt("c", file)).toBeNull();
+  it("names a change by the first line of its message, its comments, or where it came from", () => {
+    expect(changeTitle({ kind: "opened" })).toBe("Original");
+    expect(changeTitle({ kind: "outside" })).toBe("Edited outside Arcue");
+    expect(changeTitle({ kind: "arcue" })).toBe("Changed in Arcue");
+    expect(changeTitle(chatCause("\n  Make the horns longer \nand sharper"))).toBe("Make the horns longer");
+    expect(changeTitle({ ...chatCause(""), comments: ["c1", "c2"] })).toBe("2 comments");
+  });
+});
+
+function chatCause(text: string): Extract<ChangeCause, { kind: "chat" }> {
+  return {
+    kind: "chat",
+    chat: "chat_01jfz2hq7m8vxk3r5t9wbcdefg",
+    message: "m1",
+    text,
+    comments: [],
+    provider: "codex",
+  };
+}
+
+function change(id: number, from: string | null, to: string, cause: ChangeCause, shows = { from: true, to: true }) {
+  return {
+    id: `change_${String(id).padStart(26, "0")}`,
+    at: `2026-12-15T10:0${id}:00.000Z`,
+    from,
+    to,
+    files: [{ file: "Hero.fbx", sha256: "0".repeat(64), size: 1 }],
+    cause,
+    shows,
+  } satisfies ChangeEntry;
+}
+
+describe("versions from changes", () => {
+  const original = change(1, null, "v1", { kind: "opened" }, { from: false, to: true });
+  const outside = change(2, "v1", "v2", { kind: "outside" });
+  const chat = change(3, "v2", "v3", chatCause("Longer horns"));
+  const back = change(4, "v3", "v1", chatCause("Undo that"));
+
+  it("compares first with the version before the latest change, else the newest one Arcue can show", () => {
+    expect(previousVersion([chat, outside, original], "v3", [])).toBe("v2");
+    expect(previousVersion([{ ...chat, shows: { from: false, to: true } }, outside, original], "v3", [])).toBe("v2");
+    expect(previousVersion([chat, outside, original], "v9", [])).toBe("v3");
+    expect(previousVersion([], "v3", ["v2", "v3"])).toBe("v2");
+    expect(previousVersion([original], "v1", [])).toBeNull();
+    expect(previousVersion([chat, outside, original], null, ["v2"])).toBeNull();
+    const copyGone = [
+      { ...chat, shows: { from: false, to: true } },
+      { ...outside, shows: { from: true, to: false } },
+    ];
+    expect(previousVersion([...copyGone, original], "v3", ["v2"])).toBe("v2");
+    expect(previousVersion([...copyGone, original], "v3", [])).toBe("v1");
+  });
+
+  it("offers each version once, named after its newest change, then held versions by export time", () => {
+    const file = review([{ id: "v0", at: "2026-12-15T09:00:00" }]);
+    const choices = versionChoices([back, chat, outside, original], "v1", ["v0"], null, undefined, file);
+    expect(choices.map((choice) => [choice.version, choice.title])).toEqual([
+      ["v3", "Longer horns"],
+      ["v2", "Edited outside Arcue"],
+      ["v0", "Exported 09:00"],
+    ]);
+    const gone = versionChoices([{ ...chat, shows: { from: true, to: false } }], "v4", [], null, undefined, null);
+    expect(gone[0]?.available).toBe(false);
+    expect(versionTitle("v2", [chat, outside], undefined, null)).toBe("Edited outside Arcue");
   });
 });

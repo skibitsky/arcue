@@ -1,8 +1,10 @@
 import { DropdownMenu } from "radix-ui";
 import { useMemo } from "react";
+import { formatWhen } from "../format";
 import type { AssetSession } from "../store/asset-session";
-import { roundAt, versionNames } from "../store/compare";
+import { previousVersion, versionChoices, versionTitle } from "../store/compare";
 import { useSelect } from "../store/observable";
+import { useMinute } from "./AgentMenu";
 import { IconButton, Tip, useQuietFocusReturn } from "./controls";
 import { Icon } from "./Icon";
 
@@ -11,103 +13,96 @@ const NO_VERSIONS: readonly string[] = [];
 /** The key that shows or hides the changes while comparing. */
 export const CHANGES_KEY = "M";
 
-/** The versions to compare with, the one compared first when the core no longer holds it, and their names. */
+/** The versions to compare with, newest first, as the changes read so far and the versions Arcue holds name them. */
 function useVersionChoices(session: AssetSession) {
-  const earlier = useSelect(session.state, (state) => state.summary.earlierVersions ?? NO_VERSIONS);
+  const held = useSelect(session.state, (state) => state.summary.earlierVersions ?? NO_VERSIONS);
   const shown = useSelect(session.state, (state) => state.version);
   const compare = useSelect(session.state, (state) => state.compare);
   const review = useSelect(session.state, (state) => state.review);
   const exportedAt = useSelect(session.state, (state) => state.summary.exportedAt);
-  const options = useMemo(
-    () => (compare && !earlier.includes(compare.version) ? [compare.version, ...earlier] : earlier),
-    [compare, earlier],
+  const entries = useSelect(session.changes.state, (state) => state.entries);
+  const choices = useMemo(
+    () => versionChoices(entries, shown, held, compare?.version ?? null, exportedAt, review),
+    [entries, shown, held, compare, exportedAt, review],
   );
-  const names = useMemo(
-    () => versionNames(shown === null ? options : [shown, ...options], exportedAt, review),
-    [options, shown, exportedAt, review],
-  );
-  return { compare, options, names, review };
+  return { compare, choices };
 }
 
 function VersionItems({ session }: { session: AssetSession }) {
-  const { compare, options, names, review } = useVersionChoices(session);
+  const { compare, choices } = useVersionChoices(session);
+  const earlier = useSelect(session.changes.state, (state) => state.earlier);
+  const loading = useSelect(session.changes.state, (state) => state.loading);
+  const failed = useSelect(session.changes.state, (state) => state.failed !== null);
+  const now = useMinute();
   return (
-    <DropdownMenu.RadioGroup value={compare?.version ?? ""} onValueChange={(version) => session.chooseCompare(version)}>
-      {options.map((version) => {
-        const round = roundAt(version, review);
-        return (
-          <DropdownMenu.RadioItem key={version} className="menu-item" value={version}>
+    <>
+      <DropdownMenu.RadioGroup
+        value={compare?.version ?? ""}
+        onValueChange={(version) => session.chooseCompare(version)}
+      >
+        {choices.map((choice) => (
+          <DropdownMenu.RadioItem
+            key={choice.version}
+            className="menu-item"
+            value={choice.version}
+            disabled={!choice.available}
+          >
             <span className="mi-check">
               <DropdownMenu.ItemIndicator>
                 <Icon name="check" />
               </DropdownMenu.ItemIndicator>
             </span>
-            <span className="mi-label">Exported {names.get(version)}</span>
-            <span className="mi-len">{round === null ? "" : `Round ${round}`}</span>
+            <span className="mi-label" title={choice.title}>
+              {choice.title}
+            </span>
+            <span className="mi-len">
+              {!choice.available ? "Not kept" : choice.at === null ? "" : formatWhen(choice.at, new Date(now))}
+            </span>
           </DropdownMenu.RadioItem>
-        );
-      })}
-    </DropdownMenu.RadioGroup>
+        ))}
+      </DropdownMenu.RadioGroup>
+      {earlier !== null ? (
+        <DropdownMenu.Item
+          className="menu-item mi-more"
+          disabled={loading}
+          onSelect={(event) => {
+            event.preventDefault();
+            void session.changes.retry();
+          }}
+        >
+          <span className="mi-check" />
+          <span className="mi-label">
+            {loading ? "Loading…" : failed ? "Couldn’t load older versions. Try again" : "Show older"}
+          </span>
+        </DropdownMenu.Item>
+      ) : null}
+    </>
   );
 }
 
-/** The versions this run of Arcue still holds, to show one beside the version on screen; absent when there is none. */
-export function CompareMenu({ session }: { session: AssetSession }) {
+/**
+ * Compares the version on screen with the one before its latest change, or stops; absent until there is an earlier
+ * version to compare with.
+ */
+export function CompareButton({ session }: { session: AssetSession }) {
   const ready = useSelect(session.state, (state) => state.viewportReady);
-  const { compare, options } = useVersionChoices(session);
-  const quietReturn = useQuietFocusReturn();
-  if (options.length === 0) return null;
+  const comparing = useSelect(session.state, (state) => state.compare !== null || state.comparing !== null);
+  const busy = useSelect(session.state, (state) => state.comparing !== null);
+  const held = useSelect(session.state, (state) => state.summary.earlierVersions ?? NO_VERSIONS);
+  const shown = useSelect(session.state, (state) => state.version);
+  const entries = useSelect(session.changes.state, (state) => state.entries);
+  const previous = useMemo(() => previousVersion(entries, shown, held), [entries, shown, held]);
+  if (previous === null && !comparing) return null;
   return (
-    <DropdownMenu.Root modal={false}>
-      <Tip label="Compare versions" side="bottom">
-        <DropdownMenu.Trigger asChild>
-          <button
-            type="button"
-            className={compare === null ? "ibtn" : "ibtn is-on"}
-            aria-label="Compare versions"
-            disabled={!ready}
-            onFocus={quietReturn.onFocus}
-          >
-            <Icon name="history" />
-          </button>
-        </DropdownMenu.Trigger>
-      </Tip>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          className="menu"
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          collisionPadding={8}
-          onCloseAutoFocus={quietReturn.onCloseAutoFocus}
-        >
-          <DropdownMenu.Label className="menu-label">Compare with</DropdownMenu.Label>
-          <VersionItems session={session} />
-          {compare ? (
-            <>
-              <DropdownMenu.Separator className="menu-sep" />
-              <DropdownMenu.CheckboxItem
-                className="menu-item"
-                checked={compare.heatmap}
-                onCheckedChange={(checked) => session.setHeatmap(checked === true)}
-              >
-                <span className="mi-check">
-                  <DropdownMenu.ItemIndicator>
-                    <Icon name="check" />
-                  </DropdownMenu.ItemIndicator>
-                </span>
-                <span className="mi-label">Show changes</span>
-                <span className="mi-len">{CHANGES_KEY}</span>
-              </DropdownMenu.CheckboxItem>
-              <DropdownMenu.Item className="menu-item" onSelect={() => session.chooseCompare(null)}>
-                <span className="mi-check" />
-                <span className="mi-label">Stop comparing</span>
-              </DropdownMenu.Item>
-            </>
-          ) : null}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+    <IconButton
+      icon="history"
+      label="Compare with previous version"
+      tipSide="bottom"
+      pressed={comparing}
+      aria-busy={busy || undefined}
+      disabled={!ready}
+      onClick={() => session.toggleCompare()}
+    />
   );
 }
 
@@ -116,10 +111,10 @@ export function CompareMenu({ session }: { session: AssetSession }) {
  * with, the changes toggle and a cross that stops comparing.
  */
 export function CompareBar({ session }: { session: AssetSession }) {
-  const { compare, names } = useVersionChoices(session);
+  const compare = useSelect(session.state, (state) => state.compare);
+  const title = useVersionTitle(session, compare?.version ?? null);
   const quietReturn = useQuietFocusReturn();
   if (!compare) return null;
-  const name = names.get(compare.version);
   return (
     <div className="offer cmp-bar" role="toolbar" aria-label="Comparison">
       <Icon name="history" className="cmp-bar-icon" />
@@ -129,16 +124,16 @@ export function CompareBar({ session }: { session: AssetSession }) {
           <button
             type="button"
             className="cmp-version"
-            aria-label={`Compared with ${name}`}
+            aria-label={`Compared with ${title}`}
             onFocus={quietReturn.onFocus}
           >
-            <span>{name}</span>
+            <span className="cmp-version-name">{title}</span>
             <Icon name="chevronDown" />
           </button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content
-            className="menu"
+            className="menu menu-versions"
             side="top"
             align="center"
             sideOffset={8}
@@ -171,26 +166,32 @@ export function CompareBar({ session }: { session: AssetSession }) {
   );
 }
 
+/** What the change that made a version calls it, or its export time when no change read so far names it. */
+function useVersionTitle(session: AssetSession, version: string | null): string {
+  const review = useSelect(session.state, (state) => state.review);
+  const exportedAt = useSelect(session.state, (state) => state.summary.exportedAt);
+  const entries = useSelect(session.changes.state, (state) => state.entries);
+  return useMemo(
+    () => (version === null ? "" : versionTitle(version, entries, exportedAt, review)),
+    [version, entries, exportedAt, review],
+  );
+}
+
 /**
- * Names the version a pane shows while two versions are compared: "Before" and its export time in the earlier pane,
- * "After" and its export time in the other.
+ * Names the version a pane shows while two versions are compared: "Before" and the change that made it in the earlier
+ * pane, "After" and its change in the other.
  */
 export function CompareCaption({ session, earlier }: { session: AssetSession; earlier: boolean }) {
   const compare = useSelect(session.state, (state) => state.compare);
   const shown = useSelect(session.state, (state) => state.version);
-  const review = useSelect(session.state, (state) => state.review);
-  const exportedAt = useSelect(session.state, (state) => state.summary.exportedAt);
   const version = earlier ? (compare?.version ?? null) : shown;
-  const names = useMemo(
-    () => (compare && shown ? versionNames([shown, compare.version], exportedAt, review) : null),
-    [compare, shown, exportedAt, review],
-  );
+  const title = useVersionTitle(session, version);
   if (!compare || version === null) return null;
   return (
     <div className="cmp-caption">
       <span className="cmp-name">
         <strong>{earlier ? "Before" : "After"}</strong>
-        <span>{names?.get(version)}</span>
+        <span>{title}</span>
       </span>
     </div>
   );

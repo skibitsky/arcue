@@ -10,17 +10,19 @@ const RANDOM_LIMIT = 1n << 80n;
 export type RandomFill = (bytes: Uint8Array<ArrayBuffer>) => void;
 
 /**
- * Makes comment ids that two people working apart never both make: "c" and a lowercase ULID, such as
- * "c01m4gp93004tff59tdwh9edd1r". The first ten digits are the time in milliseconds and the other sixteen are random.
- * An id made in the same millisecond as the one before, or while the clock goes back, counts up from that one instead,
- * so the ids of one source sort in the order it made them.
+ * Makes ids that two people working apart never both make: a prefix and a lowercase ULID, such as
+ * "chat_01m4gp93004tff59tdwh9edd1r". The first ten digits are the time in milliseconds and the other sixteen are
+ * random. An id made in the same millisecond as the one before, or while the clock goes back, counts up from that one
+ * instead, so the ids of one source sort in the order it made them.
  */
-export class CommentIds {
+export class Ulids {
+  readonly #prefix: string;
   readonly #fill: RandomFill;
   #time = -1;
   #random = 0n;
 
-  constructor(fill: RandomFill = (bytes) => crypto.getRandomValues(bytes)) {
+  constructor(prefix: string, fill: RandomFill = (bytes) => crypto.getRandomValues(bytes)) {
+    this.#prefix = prefix;
     this.#fill = fill;
   }
 
@@ -36,13 +38,20 @@ export class CommentIds {
         this.#random = this.#randomValue();
       }
     }
-    return `c${encode(BigInt(this.#time), TIME_DIGITS)}${encode(this.#random, RANDOM_DIGITS)}`;
+    return `${this.#prefix}${encode(BigInt(this.#time), TIME_DIGITS)}${encode(this.#random, RANDOM_DIGITS)}`;
   }
 
   #randomValue(): bigint {
     const bytes = new Uint8Array(RANDOM_BYTES);
     this.#fill(bytes);
     return bytes.reduce((value, byte) => (value << 8n) | BigInt(byte), 0n);
+  }
+}
+
+/** Comment ids: "c" and a lowercase ULID, such as "c01m4gp93004tff59tdwh9edd1r". */
+export class CommentIds extends Ulids {
+  constructor(fill?: RandomFill) {
+    super("c", fill);
   }
 }
 

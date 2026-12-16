@@ -19,11 +19,13 @@ import {
   type ChatQueued,
   type ChatState,
   type ChatStatus,
+  chatIdSchema,
   chatItemSchema,
 } from "@arcue/protocol";
 import { z } from "zod";
 import { oneLine, quotedName } from "./chat-context";
 import { ChatTrace } from "./chat-trace";
+import { Ulids } from "./comment-ids";
 import { basename, dirname, joinPath } from "./paths";
 import type { Clock, Platform } from "./platform";
 import {
@@ -35,6 +37,9 @@ import {
   writeReviewFile,
 } from "./review-store";
 import { Serial } from "./serial";
+import type { ChatCause } from "./version-history";
+
+type ChatUserItem = Extract<ChatItem, { kind: "user" }>;
 
 /** What the chat needs to know about an open asset. */
 export interface ChatAsset {
@@ -51,8 +56,13 @@ export interface ChatAsset {
   summary: string | null;
   /** What the person looks at, or null before the window reported it. */
   view: string | null;
-  /** Holds the version on screen as the one a comparison starts from, until the person's next message. */
-  holdVersion(): void;
+  /**
+   * The agent starts a turn for the person's message: the model's changes until it ends are the turn's, and the version
+   * on screen is the one a comparison starts from, until the next turn.
+   */
+  startTurn(cause: ChatCause): void;
+  /** The agent's turn ended, or never started. */
+  endTurn(): void;
 }
 
 /** A round the chat sent: its prompt for the agent, and the screenshots as absolute paths. */
@@ -126,6 +136,8 @@ const agentInputSchema = z.object({
 const chatFileSchema = z.looseObject({
   /** Changes with each write, so a core can tell that another wrote the chat since it read it. */
   revision: z.string().catch(""),
+  /** Names the chat; absent in files earlier builds wrote, which take one when the chat is next written. */
+  id: chatIdSchema.optional().catch(undefined),
   provider: z.string(),
   threadId: z.string().nullable(),
   queue: z
@@ -168,6 +180,7 @@ type SavedChat = z.output<typeof chatFileSchema>;
 
 /** What `chat.json` keeps, as a write gives it. */
 interface ChatFileContent {
+  id: string;
   provider: string;
   threadId: string | null;
   queue: {
@@ -222,6 +235,8 @@ interface ChatLog {
 
 interface Chat {
   readonly assetId: string;
+  /** Names the chat, and changes when it starts over, as a new chat. */
+  id: string;
   provider: AgentProvider;
   readonly serial: Serial;
   state: ChatState;
@@ -300,6 +315,7 @@ export class ChatService {
   readonly #clock: Clock;
   readonly #tools: ToolServer | null;
   readonly #trace: ChatTrace;
+  readonly #chatIds = new Ulids("chat_");
 
   constructor(options: ChatServiceOptions) {
     this.#options = options;
@@ -468,6 +484,7 @@ export class ChatService {
       chat.cutOff = null;
       chat.briefing = false;
       chat.conversation++;
+      chat.id = this.#chatIds.next(this.#clock.now());
       chat.log = null;
       chat.logged = new Set();
       chat.replace = chat.unreadable === null ? "read" : "any";
@@ -541,6 +558,7 @@ export class ChatService {
     if (!provider) throw new ArcueError("unavailable", "Agents don't run here. Use the Arcue desktop app to chat.");
     const chat: Chat = {
       assetId,
+      id: this.#chatIds.next(this.#clock.now()),
       provider,
       serial: new Serial(),
       state: {
@@ -625,6 +643,7 @@ export class ChatService {
         }
       }
       chat.provider = provider;
+      if (saved.id !== undefined) chat.id = saved.id;
       chat.revision = saved.revision;
       chat.cutOff = saved.cutOff;
       chat.state = { ...chat.state, provider: provider.id, title: saved.title };
@@ -817,7 +836,15 @@ export class ChatService {
       if (await this.#unlessClosed(chat, thread.steer(sent))) {
         this.#delivered(chat, notes.length > 0, described);
         if (input.tag !== null) chat.steering.set(input.tag, itemId);
-        this.#add(chat, { kind: "user", id: itemId, text, ...carried, delivery: "steer" });
+        const into = thread.turn;
+        this.#add(chat, {
+          kind: "user",
+          id: itemId,
+          text,
+          ...carried,
+          delivery: "steer",
+          ...(into ? { turn: into } : {}),
+        });
         this.#traceSent(chat, "steer", text, carried.comments.length, input.images.length);
         return "steer";
       }
@@ -827,8 +854,9 @@ export class ChatService {
         return "queue";
       }
     }
-    this.#add(chat, { kind: "user", id: itemId, text, ...carried, delivery: "turn" });
-    this.#options.asset(chat.assetId).holdVersion();
+    const user: ChatUserItem = { kind: "user", id: itemId, text, ...carried, delivery: "turn" };
+    this.#add(chat, user);
+    this.#startTurn(chat, user);
     if (!turn) {
       this.#traceSent(chat, "turn", text, carried.comments.length, input.images.length);
       this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
@@ -847,6 +875,7 @@ export class ChatService {
       if (error instanceof AgentProblemError && (thread.closed || error.problem.code === "stopped")) {
         this.#closeThread(chat);
       }
+      this.#endTurn(chat);
       return this.#unsentMessage(chat, { ...message, input, itemId }, error);
     }
     if (chat.inFlight?.itemId === itemId) chat.inFlight = null;
@@ -855,6 +884,34 @@ export class ChatService {
     this.#save(chat);
     if (chat.state.title === null && chat.naming !== chat.conversation) void this.#title(chat);
     return "turn";
+  }
+
+  /** Tells the model that the agent works on it for the message, so the versions it writes are the message's change. */
+  #startTurn(chat: Chat, message: ChatUserItem): void {
+    if (chat.closed) return;
+    try {
+      this.#options.asset(chat.assetId).startTurn({
+        kind: "chat",
+        chat: chat.id,
+        message: message.id,
+        text: message.text,
+        comments: message.comments,
+        ...(message.round === undefined ? {} : { round: message.round }),
+        provider: chat.provider.id,
+      });
+    } catch (error) {
+      if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+    }
+  }
+
+  /** Tells the model that the agent's turn is over, while the model is open. */
+  #endTurn(chat: Chat): void {
+    if (chat.closed) return;
+    try {
+      this.#options.asset(chat.assetId).endTurn();
+    } catch (error) {
+      if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
+    }
   }
 
   /**
@@ -1105,12 +1162,15 @@ export class ChatService {
         this.#setState(chat, { retrying: event.message });
         this.#trace.retrying(this.#name(chat), event.message);
         return;
-      case "turn-started":
+      case "turn-started": {
+        const started = chat.inFlight?.itemId;
         chat.inFlight = null;
-        if (event.late !== undefined) this.#arrived(chat, event.late);
+        if (started !== undefined) this.#startedTurn(chat, started, event.turn);
+        if (event.late !== undefined) this.#arrived(chat, event.late, event.turn);
         if (chat.state.status === "idle") this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
         this.#trace.started(chat.assetId, this.#name(chat));
         return;
+      }
       case "turn-ended": {
         this.#settleSteps(chat);
         if (event.outcome === "failed" && event.problem) {
@@ -1141,18 +1201,25 @@ export class ChatService {
    * The agent started the turn for a message after all, once Arcue had stopped waiting and kept it to send again: it
    * shows as sent, and no longer waits.
    */
-  #arrived(chat: Chat, tag: string): void {
+  #arrived(chat: Chat, tag: string, turn: string): void {
     const index = chat.queue.findIndex((entry) => entry.input?.tag === tag && entry.failed !== undefined);
     const [entry] = index >= 0 ? chat.queue.splice(index, 1) : [];
     if (!entry) return;
     const item = chat.state.items.find((candidate) => candidate.id === entry.itemId);
     if (item?.kind === "user") {
       const { failed: _failed, ...sent } = item;
-      this.#add(chat, sent);
+      this.#add(chat, { ...sent, turn });
+      this.#startTurn(chat, sent);
     }
     if (!chat.queue.some((waiting) => waiting.failed !== undefined)) chat.state = { ...chat.state, paused: false };
     this.#setState(chat, {});
     this.#save(chat);
+  }
+
+  /** Notes on the message that started a turn the agent's id for it, so the chat can go back to before it later. */
+  #startedTurn(chat: Chat, itemId: string, turn: string): void {
+    const item = chat.state.items.find((candidate) => candidate.id === itemId);
+    if (item?.kind === "user" && item.turn !== turn) this.#add(chat, { ...item, turn });
   }
 
   /** Marks the steps the agent never finished as stopped once its turn ended, as when it gave up waiting on a tool. */
@@ -1238,6 +1305,7 @@ export class ChatService {
     patch: Partial<Pick<ChatState, "status" | "startedAt" | "paused" | "loading" | "retrying">>,
   ): void {
     chat.state = { ...chat.state, ...patch, queue: this.#shownQueue(chat) };
+    if (patch.status === "idle") this.#endTurn(chat);
     const { status, startedAt, queue, paused, loading, retrying } = chat.state;
     this.#push(chat, { type: "state", status, startedAt, queue, paused, loading, retrying });
   }
@@ -1606,6 +1674,7 @@ export class ChatService {
     const log = chat.log;
     if (chat.threadId === null && queue.length === 0 && items.length === 0 && log === null) return null;
     return {
+      id: chat.id,
       provider: chat.provider.id,
       threadId: chat.threadId,
       queue,

@@ -466,22 +466,25 @@ describe("Workspace", () => {
     expect(session.viewState()?.split).toBeUndefined();
   });
 
-  it("compares with an earlier version from the compare menu, which appears once there is one", async () => {
+  it("compares with the previous version from the toolbar, which shows once there is one, and picks older ones", async () => {
     const { client, session, viewport } = await renderStone();
     const user = userEvent.setup();
-    expect(screen.queryByRole("button", { name: "Compare versions" })).toBeNull();
+    const compareButton = () => screen.queryByRole("button", { name: "Compare with previous version" });
+    expect(compareButton()).toBeNull();
+    const original = session.state.get().version;
     await act(async () => {
       await client.simulateExport(session.assetId, { scene: fakeScene(STONE_RESONATOR) });
       await flush(10);
     });
     const toolbarButtons = () => document.querySelectorAll(".toolbar button").length;
     const buttonsBefore = toolbarButtons();
-    await user.click(screen.getByRole("button", { name: "Compare versions" }));
-    await user.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Exported/ }));
+    await user.click(compareButton() as HTMLElement);
     await act(() => flush(10));
+    expect(session.state.get().compare?.version).toBe(original);
+    expect(compareButton()?.getAttribute("aria-pressed")).toBe("true");
     expect(viewport()?.compared).not.toBeNull();
-    expect(screen.getByText("Before")).toBeTruthy();
-    expect(screen.getByText("After")).toBeTruthy();
+    expect(screen.getByText("Before").parentElement?.textContent).toBe("BeforeOriginal");
+    expect(screen.getByText("After").parentElement?.textContent).toBe("AfterEdited outside Arcue");
     expect(screen.getAllByRole("group", { name: /View orientation/ })).toHaveLength(1);
     expect(viewport()?.heatmap).not.toBeNull();
     expect(toolbarButtons()).toBe(buttonsBefore);
@@ -496,14 +499,26 @@ describe("Workspace", () => {
     await act(() => flush(10));
     expect(viewport()?.heatmap).not.toBeNull();
 
-    await user.click(bar.getByRole("button", { name: /^Compared with/ }));
-    expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: /^Exported/ })).toBeTruthy();
-    await user.keyboard("{Escape}");
+    await act(async () => {
+      await client.simulateExport(session.assetId);
+      await flush(10);
+    });
+    await user.click(bar.getByRole("button", { name: "Compared with Original" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getAllByRole("menuitemradio").map((item) => item.querySelector(".mi-label")?.textContent)).toEqual([
+      "Edited outside Arcue",
+      "Original",
+    ]);
+    await user.click(menu.getAllByRole("menuitemradio")[0] as HTMLElement);
+    await act(() => flush(10));
+    expect(screen.getByText("Before").parentElement?.textContent).toBe("BeforeEdited outside Arcue");
 
-    await user.click(screen.getByRole("button", { name: "Compare versions" }));
-    await user.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: /^Show changes/ }));
-    expect(viewport()?.heatmap).toBeNull();
-    await user.click(bar.getByRole("button", { name: "Stop comparing" }));
+    await user.click(compareButton() as HTMLElement);
+    await act(() => flush(10));
+    expect(viewport()?.compared).toBeNull();
+    await user.click(compareButton() as HTMLElement);
+    await act(() => flush(10));
+    await user.click(screen.getAllByRole("button", { name: "Stop comparing" })[0] as HTMLElement);
     expect(viewport()?.compared).toBeNull();
     expect(screen.queryByText("Before")).toBeNull();
     expect(screen.queryByRole("toolbar", { name: "Comparison" })).toBeNull();
@@ -878,7 +893,7 @@ describe("Workspace", () => {
     expect(screen.queryByRole("note", { name: /comment:/ })).toBeNull();
   });
 
-  it("keeps no comments panel where the agent chat runs, and shows sent rounds in the chat's History", async () => {
+  it("keeps no comments panel where the agent chat runs, and shows sent rounds in the chat's comment history", async () => {
     const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     await act(async () => {
       await session.copyPrompt();
@@ -887,7 +902,8 @@ describe("Workspace", () => {
     const user = userEvent.setup();
     const chat = await screen.findByRole("complementary", { name: "Agent chat" });
     expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
-    await user.click(within(chat).getByRole("button", { name: "History" }));
+    await user.click(within(chat).getByRole("button", { name: "Comment history" }));
+    expect(chat.querySelector(".chat-title")?.textContent).toBe("Comment history");
     expect(within(chat).queryByRole("button", { name: /Copy prompt/ })).toBeNull();
     await user.click(within(chat).getAllByRole("button", { name: "Mark resolved" })[0] as HTMLElement);
     await act(() => flush());
@@ -895,6 +911,55 @@ describe("Workspace", () => {
     await user.click(within(chat).getByRole("button", { name: "Agent chat" }));
     expect(screen.queryByRole("complementary", { name: "Agent chat" })).toBeNull();
     expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
+  });
+
+  it("lists the model's changes in the chat's comment history, with the comments a message carried, and compares with one", async () => {
+    const { client, session } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const original = session.state.get().version;
+    await act(async () => {
+      await session.copyPrompt();
+      await flush();
+    });
+    const round = session.state.get().review?.rounds.at(-1)?.number;
+    await act(async () => {
+      await client.simulateExport(session.assetId, {
+        cause: {
+          kind: "chat",
+          chat: "chat_01jfz2hq7m8vxk3r5t9wbcdefg",
+          message: "m1",
+          text: "Make the thumb longer\nand thinner",
+          comments: ["c7"],
+          ...(round === undefined ? {} : { round }),
+          provider: "codex",
+        },
+      });
+      await flush(10);
+    });
+    const user = userEvent.setup();
+    const chat = await screen.findByRole("complementary", { name: "Agent chat" });
+    await user.click(within(chat).getByRole("button", { name: "Comment history" }));
+    const list = within(within(chat).getByRole("list", { name: "Changes" }));
+    const rows = list.getAllByRole("listitem").filter((row) => row.classList.contains("ch"));
+    expect(rows.map((row) => row.querySelector(".ch-title")?.textContent)).toEqual([
+      "Make the thumb longer",
+      "Original",
+      "Sent 2 comments",
+      "Sent 1 comment",
+    ]);
+    expect(rows[0]?.querySelector(".ch-now")?.textContent).toBe("Now");
+    expect(rows[0]?.querySelector(".ch-meta")?.textContent).toMatch(/^Codex · /);
+    expect(within(rows[0] as HTMLElement).getAllByRole("button", { name: "Mark resolved" })).toHaveLength(1);
+
+    const compare = list.getByRole("button", { name: "Compare with Original" });
+    expect(compare.getAttribute("aria-pressed")).toBe("false");
+    await user.click(compare);
+    await act(() => flush(10));
+    expect(session.state.get().compare?.version).toBe(original);
+    expect(compare.getAttribute("aria-pressed")).toBe("true");
+    expect(compare.textContent).toBe("Comparing");
+    await user.click(compare);
+    await act(() => flush(10));
+    expect(session.state.get().compare).toBeNull();
   });
 
   it("puts a comment without a pin that a tab kept from the comments panel in the chat's box", async () => {
@@ -1191,6 +1256,27 @@ describe("Workspace", () => {
     expect(within(dialog).getByText("Codex 0.177.4, comes with Arcue")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Model: GPT-5.5" })).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Effort: Medium" })).toBeTruthy();
+  });
+
+  it("sets how many versions to keep and the space they take in General settings, one at a time", async () => {
+    const { client, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const user = userEvent.setup();
+    act(() => store.openSettings("general"));
+    const dialog = await screen.findByRole("dialog", { name: "General" });
+    await user.click(within(dialog).getByRole("button", { name: "Versions to keep: 50" }));
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "100" }));
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
+      versions: { keep: 100 },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Space for versions: 2 GB" }));
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "500 MB" }));
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "settings.set").at(-1)?.input).toEqual({
+      versions: { limitMB: 500 },
+    });
+    expect(store.state.get().settings?.versions).toEqual({ keep: 100, limitMB: 500 });
+    expect(within(dialog).getByText(/the original is always kept/)).toBeTruthy();
   });
 
   it("chooses the effort in the picker's menu, which shows the model and the effort but not the agent", async () => {

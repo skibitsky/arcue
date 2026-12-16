@@ -1,5 +1,5 @@
-import type { ReviewFile } from "@arcue/protocol";
-import { formatClock } from "../format";
+import type { ChangeCause, ChangeEntry, ReviewFile } from "@arcue/protocol";
+import { formatClock, plural } from "../format";
 
 /**
  * When a version's file was exported: the time the core read when it last loaded the version, in the summary's
@@ -41,8 +41,98 @@ export function versionNames(
   );
 }
 
-/** The latest round sent at a version, or null. */
-export function roundAt(id: string, review: ReviewFile | null): number | null {
-  const rounds = review?.rounds.filter((round) => round.version === id) ?? [];
-  return rounds.length === 0 ? null : Math.max(...rounds.map((round) => round.number));
+/** What the history and the compare picker call a change: the message that asked for it, or where it came from. */
+export function changeTitle(cause: ChangeCause): string {
+  switch (cause.kind) {
+    case "opened":
+      return "Original";
+    case "outside":
+      return "Edited outside Arcue";
+    case "arcue":
+      return "Changed in Arcue";
+    case "chat": {
+      const line = cause.text
+        .split("\n")
+        .map((part) => part.trim())
+        .find((part) => part !== "");
+      if (line) return line;
+      return cause.comments.length > 0 ? plural(cause.comments.length, "comment") : "Chat";
+    }
+  }
+}
+
+/**
+ * The version to compare the one on screen with first: the one before its latest change, else the newest earlier
+ * version Arcue can show, else one it still holds from this run, or null.
+ */
+export function previousVersion(
+  entries: readonly ChangeEntry[],
+  shown: string | null,
+  held: readonly string[],
+): string | null {
+  if (shown === null) return null;
+  const latest = entries.find((entry) => entry.to === shown);
+  const from = latest?.from ?? null;
+  if (from !== null && from !== shown && (latest?.shows.from || held.includes(from))) return from;
+  for (const entry of entries) if (entry.to !== shown && (entry.shows.to || held.includes(entry.to))) return entry.to;
+  return held.find((version) => version !== shown) ?? null;
+}
+
+export interface VersionChoice {
+  version: string;
+  /** The change that made the version, or how it is known when no change records it. */
+  title: string;
+  /** When the version was made, or null. */
+  at: string | null;
+  /** Whether Arcue can still show it. */
+  available: boolean;
+}
+
+/**
+ * The versions the one on screen can be compared with, newest first: each version the changes read so far made, named
+ * after its newest change, then the versions Arcue holds that no change names, by export time.
+ */
+export function versionChoices(
+  entries: readonly ChangeEntry[],
+  shown: string | null,
+  held: readonly string[],
+  compared: string | null,
+  exportedAt: Readonly<Record<string, string>> | undefined,
+  review: ReviewFile | null,
+): VersionChoice[] {
+  const choices: VersionChoice[] = [];
+  const seen = new Set<string>(shown === null ? [] : [shown]);
+  for (const entry of entries) {
+    if (seen.has(entry.to)) continue;
+    seen.add(entry.to);
+    choices.push({
+      version: entry.to,
+      title: changeTitle(entry.cause),
+      at: entry.at,
+      available: entry.shows.to || held.includes(entry.to),
+    });
+  }
+  const rest = [...held, ...(compared === null ? [] : [compared])].filter((version) => !seen.has(version));
+  const names = versionNames([...new Set(rest)], exportedAt, review);
+  for (const [version, name] of names) {
+    choices.push({
+      version,
+      title: `Exported ${name}`,
+      at: versionExportedAt(version, exportedAt, review),
+      available: true,
+    });
+  }
+  return choices;
+}
+
+/** What a caption calls the version on one side of a comparison. */
+export function versionTitle(
+  version: string,
+  entries: readonly ChangeEntry[],
+  exportedAt: Readonly<Record<string, string>> | undefined,
+  review: ReviewFile | null,
+): string {
+  const entry = entries.find((candidate) => candidate.to === version);
+  if (entry) return changeTitle(entry.cause);
+  return `Exported ${versionNames([version], exportedAt, review).get(version) ?? version.slice(0, 7)}`;
 }

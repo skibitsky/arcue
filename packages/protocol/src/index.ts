@@ -87,6 +87,18 @@ export {
   SERVE_STOPPED_CLOSE_CODE,
   sharesReviews,
 } from "./bridge";
+export type { Change, ChangeCause, ChangeEntry, ChangeFile } from "./changes";
+export {
+  CHANGES_FORMAT,
+  changeCauseSchema,
+  changeEntrySchema,
+  changeFileSchema,
+  changeIdSchema,
+  changeRecordSchema,
+  changeSchema,
+  chatIdSchema,
+  sha256Schema,
+} from "./changes";
 export type { ConnectionState, CoreClient, Unsubscribe } from "./client";
 export type { CommandArgs, CommandInput, CommandName, CommandOutput, Commands } from "./commands";
 export { commands, isCommandName } from "./commands";
@@ -230,8 +242,15 @@ export {
 } from "./review";
 export type { RoundComment, RoundData } from "./round";
 export { roundCommentSchema, roundDataSchema } from "./round";
-export type { AgentSettings, CoordinateConvention, Settings } from "./settings";
-export { agentSettingsSchema, coordinateConventionSchema, settingsSchema } from "./settings";
+export type { AgentSettings, CoordinateConvention, Settings, VersionSettings } from "./settings";
+export {
+  agentSettingsSchema,
+  coordinateConventionSchema,
+  DEFAULT_VERSIONS_KEPT,
+  DEFAULT_VERSIONS_LIMIT_MB,
+  settingsSchema,
+  versionSettingsSchema,
+} from "./settings";
 export { binaryFrameCodec } from "./transport/binary-codec";
 export type { EmitterPortLike, MessageEndpoint, PortLike, Transfer } from "./transport/endpoint";
 export { emitterEndpoint, portEndpoint } from "./transport/endpoint";

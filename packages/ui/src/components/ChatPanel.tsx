@@ -1,4 +1,4 @@
-import type { AgentStatus, ChatItem, ChatQueued, ChatState, Settings } from "@arcue/protocol";
+import type { AgentProviderId, AgentStatus, ChatItem, ChatQueued, ChatState, Settings } from "@arcue/protocol";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { agentInfo, isConnected, percent, resetTime, timeUntil, windowName } from "../agents";
@@ -11,8 +11,8 @@ import { useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { AgentPicker, useMinute } from "./AgentMenu";
 import { AgentSetup, asksWindows, DownloadButton, SigningIn } from "./AgentSetup";
+import { ChangeHistory } from "./ChangeHistory";
 import { CommentChip, Fold, Item, type ItemContext, useElapsed } from "./ChatItems";
-import { RoundHistory } from "./CommentsPanel";
 import { foldTurns } from "./chat-turns";
 import { fitHeight, IconButton, Tip } from "./controls";
 import type { IconName } from "./Icon";
@@ -87,7 +87,11 @@ export function ChatPanel({
   const working = !setup && status !== null && state !== null && state.status !== "idle";
   const loading = agentsUnknown || (status !== null && !setup && !conversationShown(state));
   const name = status?.name ?? "The agent";
-  const title = history ? "History" : setup || !state ? "Agent chat" : chatTitle(state);
+  const title = history ? "Comment history" : setup || !state ? "Agent chat" : chatTitle(state);
+  const agentName = useCallback(
+    (id: AgentProviderId) => agentStatus(agents.state.get(), id)?.name ?? agentInfo(id).account,
+    [agents],
+  );
 
   const lastStopped = useMemo(() => {
     const last = state?.items.at(-1);
@@ -144,8 +148,8 @@ export function ChatPanel({
         <ChatTitle key={chat.assetId} title={title} named={state === null ? undefined : state.title} />
         <IconButton
           small
-          icon="history"
-          label="History"
+          icon="commentHistory"
+          label="Comment history"
           className="chat-head-btn"
           pressed={history}
           onClick={() => setHistory(!history)}
@@ -164,7 +168,7 @@ export function ChatPanel({
       </div>
       {history ? (
         <div className="chat-history">
-          <RoundHistory session={session} now={clock} />
+          <ChangeHistory session={session} now={clock} agentName={agentName} />
         </div>
       ) : setup ? (
         <AgentSetup
