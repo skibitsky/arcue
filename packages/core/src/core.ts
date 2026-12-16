@@ -317,7 +317,7 @@ export class ArcueCore {
   /** Creates the core, reads its settings and watches them. */
   static async start(options: ArcueCoreOptions): Promise<ArcueCore> {
     const core = new ArcueCore(options);
-    options.platform.agents?.blender?.find();
+    core.#findBlender();
     await core.#openDatabase();
     await core.#settings.start(core.#onError);
     await core.#applySignIns();
@@ -486,6 +486,7 @@ export class ArcueCore {
    */
   dispose(): void {
     this.#chats.dispose();
+    this.#platform.agents?.blender?.dispose?.();
     this.#looks.dispose();
     this.#history.dispose();
     for (const provider of this.#providers.values()) provider.dispose();
@@ -748,11 +749,7 @@ export class ArcueCore {
       registry.handleCommand("agent.restart", async (args) => {
         await this.#agent(args.provider, (provider) => provider.restart());
       }),
-      registry.handleCommand("blender.remember", (args) => {
-        const blender = this.#platform.agents?.blender;
-        if (!blender) throw new ArcueError("unavailable", "Arcue doesn't look for Blender here.");
-        return blender.remember(args.path);
-      }),
+      registry.handleCommand("blender.remember", (args) => this.#chats.rememberBlender(args.path)),
       registry.handleQuery("chat.get", (args) => {
         const state = this.#chats.get(args.chatId);
         const key = state.model?.asset;
@@ -1126,6 +1123,15 @@ export class ArcueCore {
   }
 
   /** Puts each agent on the sign-in its settings choose, unless it is being set up or signing in. */
+  /** Starts looking for Blender in the background, for chats' agents; a host that fails to start only logs it. */
+  #findBlender(): void {
+    try {
+      this.#platform.agents?.blender?.find();
+    } catch (error) {
+      this.#log(`Arcue couldn't start looking for Blender: ${errorText(error)}`);
+    }
+  }
+
   async #applySignIns(): Promise<void> {
     for (const provider of this.#providers.values()) {
       if (this.#settingUp.has(provider.id) || this.#connecting.has(provider.id)) continue;

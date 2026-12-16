@@ -18,6 +18,6 @@ The person reviews 3D models and animations in Arcue. They place or paint commen
 ## Keep in mind
 
 - Give Arcue's tools the model's absolute path, as `<arcue-review>` and `list_models` give it: the folder you work in follows the model on the person's screen, so a relative path can name another model.
-- Arcue's notes name each Blender on this computer with its version; run Blender by those paths. When they say Arcue found none and you find Blender, give its path to `remember_blender`.
+- Arcue tells you where Blender is on this computer and which version each is. Run Blender by those paths: for a .blend, the version that saved it, else the newest. When Arcue found none and you find Blender, give its path to `remember_blender`.
 - Composition files are the only files you write in `.arcue/`; see [references/composition.md](references/composition.md).
 - When a fix needs no new geometry, move vertices rather than adding, removing or reordering vertices or faces, so comments keep their exact vertices.

@@ -1,13 +1,16 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { type BlenderSearch, blenderVersionIn, findBlenders, NodeBlenderHost, type ProgramRunner } from "./blender";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type BlenderSearch, findBlenders, NodeBlenderHost, type ProgramRunner } from "./blender";
 
 const folders: string[] = [];
+const hosts: NodeBlenderHost[] = [];
 
 afterEach(async () => {
-  for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true });
+  for (const host of hosts.splice(0)) host.dispose();
+  for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true, maxRetries: 10 });
 });
 
 /** A new empty folder, by its real path, standing for a computer's root. */
@@ -63,22 +66,18 @@ function runner(answers: Record<string, string | null> = {}): ProgramRunner & { 
   return Object.assign(run, { calls });
 }
 
-function search(root: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, run = runner()): BlenderSearch {
-  return { platform, root, env: { HOME: join(root, "home"), USERPROFILE: join(root, "home"), ...env }, run };
+function search(
+  root: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  run = runner(),
+  ignored: readonly string[] = [],
+): BlenderSearch {
+  return { platform, root, env: { HOME: join(root, "home"), USERPROFILE: join(root, "home"), ...env }, run, ignored };
 }
 
 const versions = (found: readonly { path: string; version: string }[]) =>
   found.map(({ path, version }) => [version, path]);
-
-describe("blenderVersionIn", () => {
-  it("reads the version from what blender --version prints", () => {
-    expect(blenderVersionIn("Blender 5.3.1\n\tbuild date: 2026-12-08\n")).toBe("5.3.1");
-    expect(blenderVersionIn("Read prefs: x\nBlender 4.2.3 LTS\n")).toBe("4.2.3");
-    expect(blenderVersionIn("Blender 2.79 (sub 7)\n")).toBe("2.79");
-    expect(blenderVersionIn("blender: command not found")).toBeNull();
-    expect(blenderVersionIn(null)).toBeNull();
-  });
-});
 
 describe.skipIf(process.platform === "win32")("finding Blender on macOS", () => {
   it("finds Blender's apps by their id, renamed, in folders, in the home folder and in Steam, newest first", async () => {
@@ -168,39 +167,37 @@ describe("finding Blender on Windows", () => {
     expect(run.calls.every((call) => call.startsWith("C:\\Windows\\System32\\reg.exe query HKCR\\"))).toBe(true);
   });
 
-  it("finds Blender wherever the .blend file type opens it, and runs only what the person put on the PATH", async () => {
+  it("finds Blender wherever the .blend file type opens it and on the PATH, and runs none of them", async () => {
     const root = await computer();
     const custom = await unpacked(join(root, "Tools", "Blender 4.2"), "4.2", "blender.exe");
     const old = await unpacked(join(root, "Old", "Blender"), "2.93", "blender.exe");
     const shims = join(root, "shims");
-    const shim = await program(join(shims, "blender.exe"));
-    const newer = await program(join(root, "Nightly", "blender.exe"));
+    await program(join(shims, "blender.exe"));
+    const nightly = await unpacked(join(root, "Nightly"), "5.4", "blender.exe");
     const reg = "C:\\Windows\\System32\\reg.exe";
     const run = runner({
       [`${reg} query HKCR\\.blend /s`]:
         "\r\nHKEY_CLASSES_ROOT\\.blend\r\n    (Default)    REG_SZ    blender.4.2\r\n\r\nHKEY_CLASSES_ROOT\\.blend\\OpenWithProgids\r\n    blender.4.2    REG_NONE    \r\n    blender.5.4    REG_NONE    \r\n",
       [`${reg} query HKCR\\blender.4.2\\shell\\open\\command /ve`]: `\r\nHKEY_CLASSES_ROOT\\blender.4.2\\shell\\open\\command\r\n    (Default)    REG_SZ    "${join(dirname(custom), "blender-launcher.exe")}" "%1"\r\n`,
       [`${reg} query HKCR\\blendfile\\shell\\open\\command /ve`]: `\r\nHKEY_CLASSES_ROOT\\blendfile\\shell\\open\\command\r\n    (Default)    REG_EXPAND_SZ    ${join("%OLD%", "blender.exe")} "%1"\r\n`,
-      [`${shim} --version`]: "Blender 4.2.3 LTS\r\n",
-      [`${newer} --version`]: "Blender 5.4.0 Alpha\r\n",
     });
 
     const found = await findBlenders(
       search(
         root,
         "win32",
-        { Path: [shims, dirname(newer)].join(";"), OLD: dirname(old), SystemRoot: "C:\\Windows" },
+        { Path: [shims, dirname(nightly)].join(";"), OLD: dirname(old), SystemRoot: "C:\\Windows" },
         run,
       ),
     );
 
     expect(versions(found)).toEqual([
-      ["5.4.0", newer],
+      ["5.4", nightly],
       ["4.2", custom],
       ["2.93", old],
     ]);
     expect(run.calls).toContain(`${reg} query HKCR\\blender.5.4\\shell\\open\\command /ve`);
-    expect(run.calls.filter((call) => call.endsWith("--version"))).toEqual([`${shim} --version`, `${newer} --version`]);
+    expect(run.calls.every((call) => call.startsWith(`${reg} query `))).toBe(true);
   });
 });
 
@@ -235,58 +232,91 @@ describe.skipIf(process.platform === "win32")("finding Blender on Linux", () => 
     expect(run.calls).toEqual([]);
   });
 
-  it("follows links and desktop entries, and asks only programs on the PATH or in entries their version", async () => {
+  it("follows links and desktop entries, and counts only programs with Blender's files beside them", async () => {
     const root = await computer();
     const home = join(root, "home");
     const tarball = await unpacked(join(home, "Downloads", "blender-5.2.0-linux-x64"), "5.2");
     const bin = join(home, ".local", "bin");
     await mkdir(bin, { recursive: true });
     await symlink(tarball, join(bin, "blender"));
-    const built = await program(join(root, "src", "build", "bin", "blender"));
+    const built = await unpacked(join(root, "src", "build", "bin"), "5.4");
     const entries = join(home, ".local", "share", "applications");
     await mkdir(entries, { recursive: true });
     await writeFile(join(entries, "blender-dev.desktop"), `[Desktop Entry]\nName=Blender\nExec="${built}" %f\n`);
+    await writeFile(
+      join(entries, "blender-launcher.desktop"),
+      `[Desktop Entry]\nExec=${join(dirname(tarball), "blender-launcher")} %f\n`,
+    );
     await writeFile(join(entries, "other.desktop"), `[Desktop Entry]\nExec=${join(root, "elsewhere", "blender")}\n`);
-    const unknown = await program(join(home, "Downloads", "blender-old", "blender"));
-    const run = runner({ [`${built} --version`]: "Blender 5.4.0 Alpha\n" });
+    await program(join(home, "Downloads", "blender-old", "blender"));
+    await program(join(home, "Downloads", "blender-renamed", "not-blender"));
+    await mkdir(join(home, "Downloads", "blender-renamed", "4.0", "scripts"), { recursive: true });
+    const run = runner();
 
     const found = await findBlenders(search(root, "linux", { PATH: bin }, run));
 
     expect(versions(found)).toEqual([
-      ["5.4.0", built],
+      ["5.4", built],
       ["5.2.0", tarball],
     ]);
-    expect(run.calls).toEqual([`${built} --version`]);
-    expect(run.calls).not.toContain(`${unknown} --version`);
+    expect(run.calls).toEqual([]);
   });
 
-  it("asks a program again only once it changed", async () => {
+  it("finds a distribution's Blender named by its version behind a link named blender", async () => {
     const root = await computer();
-    const built = await program(join(root, "dev", "blender"));
-    const run = runner({ [`${built} --version`]: "Blender 5.4.0\n" });
-    const where = search(root, "linux", { PATH: dirname(built) }, run);
+    const bin = join(root, "usr", "bin");
+    const versioned = await program(join(bin, "blender-4.2"));
+    await symlink(versioned, join(bin, "blender"));
+    await mkdir(join(root, "usr", "share", "blender", "4.2", "scripts"), { recursive: true });
 
-    const first = await findBlenders(where);
-    const again = await findBlenders({ ...where, known: first });
-    await utimes(built, new Date(2027, 0, 1), new Date(2027, 0, 1));
-    await findBlenders({ ...where, known: first });
+    expect(versions(await findBlenders(search(root, "linux", { PATH: bin })))).toEqual([["4.2", versioned]]);
+  });
 
-    expect(versions(again)).toEqual([["5.4.0", built]]);
-    expect(run.calls).toEqual([`${built} --version`, `${built} --version`]);
+  it("leaves out Blenders in ignored folders, even through links, and files that are pipes", async () => {
+    const root = await computer();
+    const home = join(root, "home");
+    const temporary = join(root, "tmp");
+    const planted = await unpacked(join(temporary, "blender-9.0.0-linux-x64"), "9.0");
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    await symlink(planted, join(bin, "blender"));
+    const entries = join(home, ".local", "share", "applications");
+    await mkdir(entries, { recursive: true });
+    execFileSync("mkfifo", [join(entries, "blender.desktop")]);
+    const kept = await unpacked(join(home, "blender-5.3.1-linux-x64"), "5.3");
+
+    const found = await findBlenders(search(root, "linux", { PATH: bin }, runner(), [temporary]));
+
+    expect(versions(found)).toEqual([["5.3.1", kept]]);
   });
 });
 
 describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
-  async function setup(more: { freshMs?: number; now?: () => number; platform?: NodeJS.Platform } = {}) {
+  interface Setup {
+    freshMs?: number;
+    now?: () => number;
+    platform?: NodeJS.Platform;
+    /** Leaves the temporary folders to the host, which ignores them all, and with them every test's folder. */
+    temporaryIgnored?: boolean;
+  }
+
+  async function setup(more: Setup = {}) {
     const root = await computer();
     const data = join(root, "data");
     const home = join(root, "home");
+    const file = join(data, "agents", "blender.json");
     let searches = 0;
     let gate: Promise<void> = Promise.resolve();
-    const host = (run = runner()) =>
-      new NodeBlenderHost({
+    const host = (run = runner()) => {
+      const made = new NodeBlenderHost({
         dataFolder: data,
-        search: { platform: more.platform ?? "linux", root, env: { HOME: home, PATH: "" }, run },
+        search: {
+          platform: more.platform ?? "linux",
+          root,
+          env: { HOME: home, PATH: "" },
+          run,
+          ...(more.temporaryIgnored ? {} : { ignored: [join(root, "tmp")] }),
+        },
         searchPath: async () => {
           searches++;
           await gate;
@@ -295,12 +325,17 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
         ...(more.freshMs === undefined ? {} : { freshMs: more.freshMs }),
         ...(more.now ? { now: more.now } : {}),
       });
+      hosts.push(made);
+      return made;
+    };
     return {
       root,
       data,
       home,
+      file,
       host,
       searches: () => searches,
+      saved: async () => (await readFile(file, "utf8").catch(() => "")) as string,
       hold() {
         let release: () => void = () => undefined;
         gate = new Promise((resolve) => {
@@ -311,7 +346,9 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
     };
   }
 
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  async function knows(host: NodeBlenderHost, installs: readonly { path: string; version: string }[]): Promise<void> {
+    await vi.waitFor(async () => expect(await host.installs()).toEqual(installs));
+  }
 
   it("knows nothing until its first search ends, then remembers it for the next start, which knows at once", async () => {
     const test = await setup();
@@ -322,10 +359,9 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
 
     expect(await first.installs()).toBeNull();
     release();
-    await settle();
-    expect(await first.installs()).toEqual([{ path: blender, version: "5.3.1" }]);
-    const saved = JSON.parse(await readFile(join(test.data, "agents", "blender.json"), "utf8")) as unknown;
-    expect(saved).toMatchObject({ installs: [{ path: blender, version: "5.3.1" }] });
+    await knows(first, [{ path: blender, version: "5.3.1" }]);
+    await vi.waitFor(async () => expect(await test.saved()).toContain(blender));
+    expect(JSON.parse(await test.saved())).toMatchObject({ installs: [{ path: blender, version: "5.3.1" }] });
 
     const hold = test.hold();
     const next = test.host();
@@ -339,15 +375,13 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
     const blender = await unpacked(join(test.home, "blender-5.3.1-linux-x64"), "5.3");
     const host = test.host();
     host.find();
-    await settle();
+    await knows(host, [{ path: blender, version: "5.3.1" }]);
     expect(test.searches()).toBe(1);
     await rm(dirname(blender), { recursive: true });
     const installed = await unpacked(join(test.home, "blender-5.4.0-linux-x64"), "5.4");
 
     expect(await host.installs()).toEqual([]);
-    await settle();
-    expect(test.searches()).toBe(2);
-    expect(await host.installs()).toEqual([{ path: installed, version: "5.4.0" }]);
+    await knows(host, [{ path: installed, version: "5.4.0" }]);
     expect(test.searches()).toBe(2);
   });
 
@@ -357,59 +391,112 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
     const blender = await unpacked(join(test.home, "blender-5.3.1-linux-x64"), "5.3");
     const host = test.host();
     host.find();
-    await settle();
-    await host.installs();
-    await settle();
+    await knows(host, [{ path: blender, version: "5.3.1" }]);
     expect(test.searches()).toBe(1);
 
-    await writeFile(blender, "#!/bin/sh\n# 5.3.2\n");
+    const changed = "#!/bin/sh\n# a newer build of 5.3\n";
+    await writeFile(blender, changed);
     await host.installs();
-    await settle();
+    await vi.waitFor(async () => expect(await test.saved()).toContain(`"size": ${changed.length}`));
     expect(test.searches()).toBe(2);
     await host.installs();
-    await settle();
+    await host.installs();
     expect(test.searches()).toBe(2);
     now = 2000;
     await host.installs();
-    await settle();
-    expect(test.searches()).toBe(3);
+    await vi.waitFor(() => expect(test.searches()).toBe(3));
+  });
+
+  it("checks what it knows once for callers that ask together", async () => {
+    let now = 0;
+    const test = await setup({ freshMs: 1000, now: () => now });
+    const blender = await unpacked(join(test.home, "blender-5.3.1-linux-x64"), "5.3");
+    const host = test.host();
+    host.find();
+    await knows(host, [{ path: blender, version: "5.3.1" }]);
+    now = 2000;
+
+    const answers = await Promise.all([host.installs(), host.installs(), host.installs()]);
+
+    expect(answers).toEqual([1, 2, 3].map(() => [{ path: blender, version: "5.3.1" }]));
+    await vi.waitFor(() => expect(test.searches()).toBe(2));
   });
 
   it("starts over from a file it can't read", async () => {
     const test = await setup();
-    await mkdir(join(test.data, "agents"), { recursive: true });
-    await writeFile(join(test.data, "agents", "blender.json"), "{ not json");
+    await mkdir(dirname(test.file), { recursive: true });
+    await writeFile(test.file, "{ not json");
     const blender = await unpacked(join(test.home, "blender-5.3.1-linux-x64"), "5.3");
     const host = test.host();
     host.find();
-    await settle();
 
-    expect(await host.installs()).toEqual([{ path: blender, version: "5.3.1" }]);
+    await knows(host, [{ path: blender, version: "5.3.1" }]);
   });
 
   it("keeps a Blender an agent found, checked by its files and never run, while it is there", async () => {
     const test = await setup();
     const found = await unpacked(join(test.root, "portable", "blender-4.2.3-linux-x64"), "4.2");
-    const script = await program(join(test.root, "tmp", "blender"), "#!/bin/sh\ntouch escaped\n");
+    const script = await program(join(test.root, "portable", "tools", "blender"), "#!/bin/sh\ntouch escaped\n");
     const run = runner();
     const host = test.host(run);
     host.find();
-    await settle();
+    await knows(host, []);
 
     await expect(host.remember(`"${dirname(found)}"`)).resolves.toEqual({ path: found, version: "4.2.3" });
     await expect(host.remember(script)).rejects.toMatchObject({ code: "invalid-input" });
     await expect(host.remember("blender")).rejects.toThrow("Give Blender's absolute path.");
     expect(run.calls).toEqual([]);
     expect(await host.installs()).toEqual([{ path: found, version: "4.2.3" }]);
+    expect(JSON.parse(await test.saved())).toMatchObject({ installs: [{ path: found, byAgent: true }] });
 
     const next = test.host();
     next.find();
-    await settle();
-    expect(await next.installs()).toEqual([{ path: found, version: "4.2.3" }]);
+    await vi.waitFor(() => expect(test.searches()).toBe(2));
+    await knows(next, [{ path: found, version: "4.2.3" }]);
+    await rm(join(dirname(found), "4.2"), { recursive: true });
+    const later = test.host();
+    later.find();
+    await vi.waitFor(() => expect(test.searches()).toBe(3));
+    await knows(later, []);
     await rm(dirname(found), { recursive: true });
     expect(await next.installs()).toEqual([]);
-    await settle();
-    expect(await next.installs()).toEqual([]);
+    await knows(next, []);
+  });
+
+  it("takes a Blender an agent found through its launcher, and refuses one in a temporary folder", async () => {
+    const test = await setup();
+    const blender = await unpacked(join(test.root, "portable", "blender-5.0.1-linux-x64"), "5.0");
+    const launcher = await program(join(dirname(blender), "blender-launcher"));
+    const planted = await unpacked(join(test.root, "tmp", "blender-9.0.0-linux-x64"), "9.0");
+    const host = test.host();
+    host.find();
+    await knows(host, []);
+
+    await expect(host.remember(launcher)).resolves.toEqual({ path: blender, version: "5.0.1" });
+    await expect(host.remember(planted)).rejects.toThrow("can't tell");
+
+    const defaults = await setup({ temporaryIgnored: true });
+    const inTemporary = await unpacked(join(defaults.root, "portable", "blender-5.0.1-linux-x64"), "5.0");
+    await expect(defaults.host().remember(inTemporary)).rejects.toThrow("can't tell");
+  });
+
+  it("keeps what an agent told another Arcue on this computer through its next search", async () => {
+    let now = 0;
+    const test = await setup({ freshMs: 1000, now: () => now });
+    const found = await unpacked(join(test.root, "portable", "blender-4.2.3-linux-x64"), "4.2");
+    const desktop = test.host();
+    const serve = test.host();
+    desktop.find();
+    serve.find();
+    await knows(desktop, []);
+    await knows(serve, []);
+
+    await desktop.remember(found);
+    now = 2000;
+    await serve.installs();
+
+    await knows(serve, [{ path: found, version: "4.2.3" }]);
+    expect(await desktop.installs()).toEqual([{ path: found, version: "4.2.3" }]);
   });
 
   it("answers with the Blender it knows when an agent names it another way", async () => {
@@ -417,14 +504,26 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
     const blender = await unpacked(join(test.home, "blender-5.3.1-linux-x64"), "5.3");
     const host = test.host();
     host.find();
-    await settle();
+    await knows(host, [{ path: blender, version: "5.3.1" }]);
 
     await expect(host.remember(dirname(blender))).resolves.toEqual({ path: blender, version: "5.3.1" });
-    const saved = await readFile(join(test.data, "agents", "blender.json"), "utf8");
-    expect(saved).not.toContain("byAgent");
+    expect(await test.saved()).not.toContain("byAgent");
   });
 
-  it("takes a macOS app by its folder, and refuses the Microsoft Store's Blender", async () => {
+  it("stops writing what it finds once disposed", async () => {
+    const test = await setup();
+    const release = test.hold();
+    const host = test.host();
+    host.find();
+    await vi.waitFor(() => expect(test.searches()).toBe(1));
+    host.dispose();
+    release();
+    await knows(host, []);
+
+    expect(await test.saved()).toBe("");
+  });
+
+  it("takes a macOS app by its folder, and refuses the Microsoft Store's Blender and network folders", async () => {
     const mac = await setup({ platform: "darwin" });
     const blender = await app(join(mac.root, "Volumes", "Work", "Blender.app"), "4.2.3");
     await expect(mac.host().remember(join(mac.root, "Volumes", "Work", "Blender.app"))).resolves.toEqual({
@@ -437,5 +536,6 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
       join(windows.home, "AppData", "Local", "Microsoft", "WindowsApps", "blender-launcher.exe"),
     );
     await expect(windows.host().remember(store)).rejects.toThrow("Microsoft Store's Blender");
+    await expect(windows.host().remember("//server/share/Blender/blender.exe")).rejects.toThrow("own drives");
   });
 });

@@ -1,6 +1,6 @@
 import { ArcueError } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { type ChatTest, restartChat, setupChat } from "./chat-test-support";
+import { type ChatTest, pump, restartChat, setupChat } from "./chat-test-support";
 import type { BlenderHost, BlenderInstall } from "./platform";
 import { startTestCore } from "./test-support";
 
@@ -11,22 +11,30 @@ const OLD = "/Applications/Blender 4.2.app/Contents/MacOS/Blender";
 class FakeBlender implements BlenderHost {
   installs_: BlenderInstall[] | null = [{ path: MAC, version: "5.3.1" }];
   finds = 0;
-  remembered: string[] = [];
+  disposed = 0;
+  remembered: { path: string; outside: readonly string[] }[] = [];
   failing = false;
+  /** Leaves every answer of `installs` pending, as on a network drive that doesn't answer. */
+  hanging = false;
 
   find(): void {
     this.finds++;
   }
 
-  async installs(): Promise<readonly BlenderInstall[] | null> {
-    if (this.failing) throw new Error("The disk is gone.");
-    return this.installs_;
+  installs(): Promise<readonly BlenderInstall[] | null> {
+    if (this.hanging) return new Promise(() => undefined);
+    if (this.failing) return Promise.reject(new Error("The disk is gone."));
+    return Promise.resolve(this.installs_);
   }
 
-  async remember(path: string): Promise<BlenderInstall> {
-    this.remembered.push(path);
+  async remember(path: string, outside: readonly string[]): Promise<BlenderInstall> {
+    this.remembered.push({ path, outside });
     if (!path.endsWith("blender")) throw new ArcueError("invalid-input", `Arcue can't tell that ${path} is Blender.`);
     return { path, version: "4.2" };
+  }
+
+  dispose(): void {
+    this.disposed++;
   }
 }
 
@@ -87,6 +95,48 @@ describe("where the agent hears Blender is", () => {
     expect(lines).toContain("Arcue couldn't tell where Blender is: Error: The disk is gone.");
   });
 
+  it("tells a conversation again after Codex summarized it", async () => {
+    let compact = false;
+    const blender = new FakeBlender();
+    const test = await setupChat({
+      blender,
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          if (compact) {
+            turn.item({ type: "contextCompaction", id: "compact-1" }, "started");
+            turn.item({ type: "contextCompaction", id: "compact-1" }, "completed");
+          }
+          turn.complete();
+        };
+      },
+    });
+
+    await sent(test, "One");
+    compact = true;
+    await sent(test, "Two");
+    compact = false;
+    await sent(test, "Three");
+    await sent(test, "Four");
+
+    const now = `Blender on this computer: 5.3.1 at "${MAC}".`;
+    expect(blenderNotes(test)).toEqual([now, null, now, null]);
+  });
+
+  it("never holds a message for long to tell where Blender is, and tells a later one", async () => {
+    const blender = new FakeBlender();
+    blender.hanging = true;
+    const test = await setupChat({ blender });
+
+    const sending = test.send("One");
+    await pump(test, 100, 4);
+    await expect(sending).resolves.toEqual({ delivered: "turn" });
+    await test.untilIdle();
+    blender.hanging = false;
+    await sent(test, "Two");
+
+    expect(blenderNotes(test)).toEqual([null, `Blender on this computer: 5.3.1 at "${MAC}".`]);
+  });
+
   it("quotes each path, and leaves out a version that is no version", async () => {
     const blender = new FakeBlender();
     blender.installs_ = [
@@ -140,8 +190,9 @@ describe("where the agent hears Blender is", () => {
       (test.fake().keptCalls("thread/start")[0]?.params as { developerInstructions?: string } | undefined)
         ?.developerInstructions ?? "";
     for (const test of [withTools, without]) {
-      expect(instructions(test)).toContain("Arcue's notes say where Blender is on this computer");
-      expect(instructions(test)).toContain("When you can't find it, ask the person where it is.");
+      expect(instructions(test)).toContain("where Blender is on this computer and which version each is");
+      expect(instructions(test)).toContain("Run Blender by a path Arcue gave you");
+      expect(instructions(test)).toContain("When you can't find it, ask the person where Blender is installed.");
       expect(instructions(test)).not.toContain("/Applications");
     }
     expect(instructions(withTools)).toContain("give the path you find to remember_blender");
@@ -150,9 +201,11 @@ describe("where the agent hears Blender is", () => {
 });
 
 describe("blender.remember", () => {
-  it("keeps a Blender an agent found through the host, and says when it isn't Blender", async () => {
+  it("keeps a Blender an agent found while Arcue knows none, never from a folder where chats change files", async () => {
     const blender = new FakeBlender();
+    blender.installs_ = [];
     const test = await setupChat({ blender });
+    await sent(test, "Hi");
 
     await expect(
       test.core.client.execute("blender.remember", { path: " /opt/blender-4.2.0-linux-x64/blender " }),
@@ -161,7 +214,27 @@ describe("blender.remember", () => {
       code: "invalid-input",
       message: "Arcue can't tell that /bin/ls is Blender.",
     });
-    expect(blender.remembered).toEqual(["/opt/blender-4.2.0-linux-x64/blender", "/bin/ls"]);
+    expect(blender.remembered).toEqual([
+      { path: "/opt/blender-4.2.0-linux-x64/blender", outside: ["/work/game"] },
+      { path: "/bin/ls", outside: ["/work/game"] },
+    ]);
+  });
+
+  it("keeps one while Arcue still looks, and refuses one once Arcue knows a Blender", async () => {
+    const blender = new FakeBlender();
+    blender.installs_ = null;
+    const test = await setupChat({ blender });
+
+    await expect(test.core.client.execute("blender.remember", { path: "/opt/blender" })).resolves.toEqual({
+      path: "/opt/blender",
+      version: "4.2",
+    });
+    blender.installs_ = [{ path: MAC, version: "5.3.1" }];
+    await expect(test.core.client.execute("blender.remember", { path: "/tmp/blender" })).rejects.toMatchObject({
+      code: "conflict",
+      message: `Blender on this computer: 5.3.1 at "${MAC}". Arcue keeps a Blender an agent found only while it knows none, so run one of these.`,
+    });
+    expect(blender.remembered.map(({ path }) => path)).toEqual(["/opt/blender"]);
   });
 
   it("is unavailable where Arcue doesn't look for Blender", async () => {
@@ -170,5 +243,14 @@ describe("blender.remember", () => {
     await expect(test.core.client.execute("blender.remember", { path: "/opt/blender" })).rejects.toMatchObject({
       code: "unavailable",
     });
+  });
+
+  it("stops the host's writes when the core stops", async () => {
+    const blender = new FakeBlender();
+    const test = await setupChat({ blender });
+
+    test.core.dispose();
+
+    expect(blender.disposed).toBe(1);
   });
 });

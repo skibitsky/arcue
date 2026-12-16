@@ -1,13 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, open, readdir, realpath, stat, writeFile } from "node:fs/promises";
-import { homedir, constants as osConstants, setPriority } from "node:os";
+import { homedir, constants as osConstants, setPriority, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import type { BlenderHost, BlenderInstall } from "@arcue/core";
 import { ArcueError } from "@arcue/protocol";
 import { renameWithRetry } from "./rename-retry";
 
-/** Runs a program for what it prints; null when it can't start, fails, or takes too long. */
+/** Runs a system program for what it prints; null when it can't start, fails, or takes too long. */
 export type ProgramRunner = (command: string, args: readonly string[]) => Promise<string | null>;
 
 export interface BlenderSearch {
@@ -16,20 +16,18 @@ export interface BlenderSearch {
   env: NodeJS.ProcessEnv;
   /** Where the system's own folders, such as /Applications, /opt or /snap, are: "/" but in tests. */
   root: string;
-  /** Asks Spotlight, the registry, and a Blender that only its own answer tells the version of. */
+  /** Asks Spotlight, `plutil` and the registry. Arcue never runs a Blender it finds. */
   run: ProgramRunner;
-  /** Versions earlier searches had to run Blender for, which count while its program's size and time are the same. */
-  known?: readonly FoundBlender[];
+  /** Folders whose Blenders don't count, such as temporary folders anyone may write to, by their real paths. */
+  ignored: readonly string[];
 }
 
-/** A Blender the search found, with what tells it apart and whether it changed since. */
+/** A Blender found on this computer, with what tells it apart and whether it changed since. */
 export interface FoundBlender extends BlenderInstall {
   /** The install's own folder, through links, so that two ways to one Blender count once. */
   key: string;
   size: number;
   modifiedMs: number;
-  /** Only Blender's own answer to `--version` told the version: nothing else here is Blender's. */
-  asked?: boolean;
 }
 
 /** Blender's id on macOS. */
@@ -38,52 +36,37 @@ const FLATPAK_ID = "org.blender.Blender";
 const RUN_TIMEOUT_MS = 10_000;
 const MAX_OUTPUT_CHARS = 64_000;
 const MAX_TEXT_BYTES = 256 * 1024;
-/** The most installs a search keeps, newest first, so the agent's note stays short. */
+/** The most installs Arcue keeps, newest first, so the agent's note stays short. */
 const MAX_INSTALLS = 12;
 /** The most apps Spotlight's answer adds. */
 const MAX_SPOTLIGHT = 20;
 const VERSION_FOLDER = /^\d+\.\d+$/;
 
 /**
- * Every Blender on this computer that Arcue can tell the version of, newest first: on the PATH, where installers,
- * stores and Steam put it, where people unpack it, and on macOS wherever Spotlight finds it and on Windows wherever
- * the `.blend` file type opens it. The Microsoft Store's Blender is left out: it runs only as `blender-launcher`, which
- * prints nothing and returns before Blender ends.
+ * Every Blender on this computer, newest first: on the PATH, where installers, stores and Steam put it, where people
+ * unpack it, and on macOS wherever Spotlight finds it and on Windows wherever the `.blend` file type opens it. Each
+ * counts by its files alone, which tell its version, and none of them runs. The Microsoft Store's Blender is left out:
+ * it runs only as `blender-launcher`, which prints nothing and returns before Blender ends.
  */
 export async function findBlenders(search: BlenderSearch): Promise<FoundBlender[]> {
   const found = new Map<string, FoundBlender>();
-  const asked: FoundBlender[] = [];
-  const seen = new Map<string, Candidate>();
-  for (const candidate of await candidates(search)) {
-    const before = seen.get(candidate.path);
-    if (before === undefined) seen.set(candidate.path, candidate);
-    else before.ask ||= candidate.ask;
-  }
-  for (const candidate of seen.values()) {
-    const blender = await describeBlender(candidate.path, search, candidate.ask).catch(() => null);
-    if (blender === null || found.has(blender.key)) continue;
-    if (blender.asked) asked.push(blender);
-    else found.set(blender.key, blender);
-  }
-  const versions = [...found.values()].map((blender) => blender.version);
-  for (const blender of asked) {
-    if (found.has(blender.key) || versions.some((version) => sameRelease(version, blender.version))) continue;
-    found.set(blender.key, blender);
-    versions.push(blender.version);
+  for (const candidate of new Set(await candidates(search))) {
+    const blender = await describeBlender(candidate, search).catch(() => null);
+    if (blender !== null && !found.has(blender.key)) found.set(blender.key, blender);
   }
   return [...found.values()].sort(newestFirst).slice(0, MAX_INSTALLS);
 }
 
 /**
- * What a program is, when it is Blender: its version from the files of its install, or when `ask` allows and nothing
- * else tells, from its answer to `--version`, which only programs the person put on the PATH or registered get, never
- * one in a folder an agent may write to. Null when it isn't Blender or is gone.
+ * What a program is, when it is Blender, from the files of its install: Blender's app on macOS, or a program named
+ * `blender` with its version's folder, such as `4.2`, beside it or in `share/blender`. Null when it isn't, is gone, or
+ * is in an ignored folder.
  */
-export async function describeBlender(path: string, search: BlenderSearch, ask: boolean): Promise<FoundBlender | null> {
+export async function describeBlender(path: string, search: BlenderSearch): Promise<FoundBlender | null> {
   const wrapped = await wrapperInstall(path, search);
-  if (wrapped !== null) return wrapped;
+  if (wrapped !== null) return ignored(wrapped.key, search) ? null : wrapped;
   const real = await realpath(path).catch(() => null);
-  if (real === null) return null;
+  if (real === null || ignored(real, search)) return null;
   const file = await stat(real).catch(() => null);
   if (!file?.isFile()) return null;
   if (search.platform !== "win32" && !(await executable(real))) return null;
@@ -93,37 +76,51 @@ export async function describeBlender(path: string, search: BlenderSearch, ask: 
     const version = await bundleVersion(bundle, search);
     return version === null ? null : { path: real, version, key: folderKey(bundle, search), ...facts };
   }
-  if (programName(real, search) !== "blender") return null;
+  if (programName(path, search) !== "blender" && programName(real, search) !== "blender") return null;
   const version = await installVersion(dirname(real));
-  if (version !== null) return { path: real, version, key: folderKey(dirname(real), search), ...facts };
-  if (!ask) return null;
-  const key = folderKey(real, search);
-  const known = search.known?.find(
-    (entry) => entry.asked && entry.key === key && entry.size === facts.size && entry.modifiedMs === facts.modifiedMs,
-  );
-  const answered = known?.version ?? blenderVersionIn(await search.run(path, ["--version"]));
-  return answered === null ? null : { path, version: answered, key, ...facts, asked: true };
-}
-
-/** "4.2.3" from what `blender --version` prints, or null when it printed no Blender version. */
-export function blenderVersionIn(output: string | null): string | null {
-  return /^Blender (\d+\.\d+(?:\.\d+)?)\b/m.exec(output ?? "")?.[1] ?? null;
+  return version === null ? null : { path: real, version, key: folderKey(dirname(real), search), ...facts };
 }
 
 /**
- * The program of an install that a path names: the program in a macOS app, or `blender` in a folder; the path itself
- * otherwise.
+ * The program of an install that a path names: the program in a macOS app, `blender` in a folder, or `blender` beside
+ * the `blender-launcher` Blender's shortcuts open; the path itself otherwise.
  */
 export async function programAt(path: string, platform: NodeJS.Platform): Promise<string> {
+  const exe = platform === "win32" ? ".exe" : "";
+  if (new RegExp(`^blender-launcher${exe.replace(".", "\\.")}$`, "i").test(basename(path))) {
+    return join(dirname(path), `blender${exe}`);
+  }
   const found = await stat(path).catch(() => null);
   if (!found?.isDirectory()) return path;
   if (/\.app[\\/]?$/i.test(path)) return join(path, "Contents", "MacOS", (await bundleExecutable(path)) ?? "Blender");
-  return join(path, platform === "win32" ? "blender.exe" : "blender");
+  return join(path, `blender${exe}`);
 }
 
-/** Whether two versions name one release, as "4.2" and "4.2.3" may: a program that only says it is 4.2.3 is likely a shim. */
-function sameRelease(a: string, b: string): boolean {
-  return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+/** The folders anyone may write to, which no Blender Arcue keeps may be in, by their real paths. */
+export async function temporaryFolders(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const given = [tmpdir(), env.TMPDIR, env.TEMP, env.TMP, "/tmp", "/var/tmp", "/private/tmp", "/private/var/folders"];
+  const folders = await Promise.all(
+    given.filter((folder): folder is string => Boolean(folder)).map((folder) => realpath(folder).catch(() => null)),
+  );
+  return [...new Set(folders.filter((folder): folder is string => folder !== null))];
+}
+
+/** Folders by their real paths, and as given too, for one that is gone or that a link names. */
+async function realFolders(given: readonly string[]): Promise<string[]> {
+  const real = await Promise.all(given.map((folder) => realpath(folder).catch(() => folder)));
+  return [...new Set([...given, ...real])];
+}
+
+function ignored(path: string, search: BlenderSearch): boolean {
+  const target = folderKey(path, search);
+  return search.ignored.some((folder) => {
+    const root = folderKey(folder, search);
+    return (
+      target === root ||
+      target.startsWith(root.endsWith("/") || root.endsWith("\\") ? root : `${root}/`) ||
+      target.startsWith(`${root}\\`)
+    );
+  });
 }
 
 /** Newest version first; installs of one version by path. */
@@ -144,7 +141,8 @@ function programName(path: string, search: BlenderSearch): string {
 }
 
 function folderKey(path: string, search: BlenderSearch): string {
-  return search.platform === "win32" || search.platform === "darwin" ? path.toLowerCase() : path;
+  if (search.platform === "win32") return path.replaceAll("/", "\\").toLowerCase();
+  return search.platform === "darwin" ? path.toLowerCase() : path;
 }
 
 async function executable(path: string): Promise<boolean> {
@@ -165,11 +163,15 @@ async function folders(path: string): Promise<string[]> {
   return entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => entry.name);
 }
 
-/** The start of a small text file, or null when it can't be read. */
+/**
+ * The start of a small text file, or null when it can't be read or is no file, such as a pipe, which would otherwise
+ * hold the read forever.
+ */
 async function readText(path: string): Promise<string | null> {
   try {
-    const file = await open(path, "r");
+    const file = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
     try {
+      if (!(await file.stat()).isFile()) return null;
       const bytes = new Uint8Array(MAX_TEXT_BYTES);
       const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
       return Buffer.from(bytes.subarray(0, bytesRead)).toString("utf8");
@@ -204,7 +206,8 @@ async function bundleVersion(bundle: string, search: BlenderSearch): Promise<str
 
 async function bundleExecutable(bundle: string): Promise<string | null> {
   const plist = await infoPlist(bundle, null);
-  return plist === null ? null : plistString(plist, "CFBundleExecutable");
+  const name = plist === null ? null : plistString(plist, "CFBundleExecutable");
+  return name !== null && /^[^\\/]+$/.test(name) && name !== "." && name !== ".." ? name : null;
 }
 
 /**
@@ -255,34 +258,26 @@ async function wrapperInstall(path: string, search: BlenderSearch): Promise<Foun
   return { path, version, key, size: file.size, modifiedMs: file.mtimeMs };
 }
 
-/** A program that may be Blender, and whether it may be run for its version when nothing else tells it. */
-interface Candidate {
-  path: string;
-  ask: boolean;
-}
-
 /** Every program that may be Blender, from the places this operating system's Blenders are found in. */
-async function candidates(search: BlenderSearch): Promise<Candidate[]> {
+async function candidates(search: BlenderSearch): Promise<string[]> {
   const { env, platform } = search;
-  const home = env.HOME || env.USERPROFILE || homedir();
+  const home = (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || homedir();
   const system = (...parts: string[]) => join(search.root, ...parts);
   const program = platform === "win32" ? "blender.exe" : "blender";
   const separator = platform === "win32" ? ";" : ":";
   const pathFolders = (env.PATH ?? env.Path ?? "").split(separator).filter((folder) => isAbsolute(folder));
-  const asked = (paths: readonly string[]) => paths.map((path) => ({ path, ask: true }));
-  const found = asked(pathFolders.map((folder) => join(folder, program)));
-  const files: string[] = [];
+  const found = pathFolders.map((folder) => join(folder, program));
   if (platform === "darwin") {
-    for (const folder of [system("Applications"), join(home, "Applications")]) files.push(...(await appsIn(folder)));
+    for (const folder of [system("Applications"), join(home, "Applications")]) found.push(...(await appsIn(folder)));
     for (const steam of await steamLibraries([join(home, "Library", "Application Support", "Steam")])) {
-      files.push(...(await appsIn(join(steam, "steamapps", "common"))));
+      found.push(...(await appsIn(join(steam, "steamapps", "common"))));
     }
-    files.push(...(await spotlight(search)));
+    found.push(...(await spotlight(search)));
   } else if (platform === "win32") {
     const programFiles = [env.ProgramW6432, env.ProgramFiles, env["ProgramFiles(x86)"]].filter(
       (folder): folder is string => Boolean(folder),
     );
-    found.push(...asked(await fileTypePrograms(search)));
+    found.push(...(await fileTypePrograms(search)));
     const scoop = [
       env.SCOOP || join(home, "scoop"),
       env.SCOOP_GLOBAL || (env.ProgramData && join(env.ProgramData, "scoop")),
@@ -290,52 +285,41 @@ async function candidates(search: BlenderSearch): Promise<Candidate[]> {
     for (const folder of scoop) {
       if (!folder) continue;
       for (const app of await folders(join(folder, "apps"))) {
-        if (/^blender/i.test(app)) files.push(join(folder, "apps", app, "current", program));
+        if (/^blender/i.test(app)) found.push(join(folder, "apps", app, "current", program));
       }
     }
     for (const steam of await steamLibraries(programFiles.map((folder) => join(folder, "Steam")))) {
-      files.push(join(steam, "steamapps", "common", "Blender", program));
+      found.push(join(steam, "steamapps", "common", "Blender", program));
     }
     const unpacked = [...programFiles, ...["", "Downloads", "Desktop", "Documents"].map((name) => join(home, name))];
-    files.push(...(await unpackedIn(unpacked, program)));
+    found.push(...(await unpackedIn(unpacked, program)));
   } else {
     for (const flatpak of [system("var", "lib", "flatpak"), join(home, ".local", "share", "flatpak")]) {
-      files.push(join(flatpak, "exports", "bin", FLATPAK_ID));
+      found.push(join(flatpak, "exports", "bin", FLATPAK_ID));
     }
-    files.push(system("snap", "bin", "blender"), system("var", "lib", "snapd", "snap", "bin", "blender"));
+    found.push(system("snap", "bin", "blender"), system("var", "lib", "snapd", "snap", "bin", "blender"));
     const applications = [
       join(home, ".local", "share", "applications"),
       system("usr", "share", "applications"),
       system("usr", "local", "share", "applications"),
     ];
-    found.push(...asked(await desktopEntries(applications)));
+    found.push(...(await desktopEntries(applications)));
     const steamRoots = [
       join(home, ".local", "share", "Steam"),
       join(home, ".steam", "steam"),
       join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
     ];
-    for (const steam of await steamLibraries(steamRoots))
-      files.push(join(steam, "steamapps", "common", "Blender", program));
-    const unpacked = [
-      ...[
-        "",
-        "Applications",
-        "applications",
-        "Downloads",
-        "Desktop",
-        "opt",
-        "bin",
-        "apps",
-        "software",
-        "programs",
-        "tools",
-      ],
-      ...[join(".local", "opt"), join(".local", "share")],
-    ].map((name) => join(home, name));
+    for (const steam of await steamLibraries(steamRoots)) {
+      found.push(join(steam, "steamapps", "common", "Blender", program));
+    }
+    const homeFolders = ["Applications", "applications", "Downloads", "Desktop", "opt", "bin", "apps", "software"];
+    const unpacked = ["", ...homeFolders, "programs", "tools", join(".local", "opt"), join(".local", "share")].map(
+      (name) => join(home, name),
+    );
     unpacked.push(system("opt"), system("usr", "local"), system("usr", "local", "share"));
-    files.push(...(await unpackedIn(unpacked, program)));
+    found.push(...(await unpackedIn(unpacked, program)));
   }
-  return [...found, ...files.map((path) => ({ path, ask: false }))];
+  return found;
 }
 
 /** The programs of the macOS apps named like Blender in a folder, and in its folders named like Blender. */
@@ -344,10 +328,13 @@ async function appsIn(folder: string): Promise<string[]> {
   for (const name of await folders(folder)) {
     if (!/blender/i.test(name)) continue;
     const inside = join(folder, name);
-    if (/\.app$/i.test(name)) found.push(await programAt(inside, "darwin"));
-    else
-      for (const app of await folders(inside))
-        if (/\.app$/i.test(app)) found.push(await programAt(join(inside, app), "darwin"));
+    if (/\.app$/i.test(name)) {
+      found.push(await programAt(inside, "darwin"));
+      continue;
+    }
+    for (const app of await folders(inside)) {
+      if (/\.app$/i.test(app)) found.push(await programAt(join(inside, app), "darwin"));
+    }
   }
   return found;
 }
@@ -374,8 +361,9 @@ async function unpackedIn(places: readonly string[], programName: string): Promi
       if (!/blender/i.test(name)) continue;
       const inside = join(place, name);
       found.push(join(inside, programName));
-      for (const child of await folders(inside))
+      for (const child of await folders(inside)) {
         if (/^blender/i.test(child)) found.push(join(inside, child, programName));
+      }
     }
   }
   return found;
@@ -406,7 +394,7 @@ async function desktopEntries(places: readonly string[]): Promise<string[]> {
       const text = (await readText(join(place, name))) ?? "";
       for (const match of text.matchAll(/^Exec=\s*(?:"([^"]+)"|(\S+))/gm)) {
         const program = match[1] ?? match[2] ?? "";
-        if (isAbsolute(program)) found.push(program);
+        if (isAbsolute(program)) found.push(await programAt(program, "linux"));
       }
     }
   }
@@ -427,8 +415,9 @@ async function fileTypePrograms(search: BlenderSearch): Promise<string[]> {
   const reg = regPath(search.env);
   const listed = await search.run(reg, ["query", "HKCR\\.blend", "/s"]);
   const ids = new Set(["blendfile"]);
-  for (const match of (listed ?? "").matchAll(/\b(blender\.\d+\.\d+|blendfile)\b/gi))
+  for (const match of (listed ?? "").matchAll(/\b(blender\.\d+\.\d+|blendfile)\b/gi)) {
     ids.add((match[1] ?? "").toLowerCase());
+  }
   const found: string[] = [];
   for (const id of ids) {
     const output = await search.run(reg, ["query", `HKCR\\${id}\\shell\\open\\command`, "/ve"]);
@@ -437,15 +426,14 @@ async function fileTypePrograms(search: BlenderSearch): Promise<string[]> {
       line === undefined ? null : (/^"([^"]+)"/.exec(line)?.[1] ?? /^(.+?\.exe)\b/i.exec(line)?.[1] ?? null);
     if (program === null) continue;
     const expanded = program.replace(/%([^%]+)%/g, (whole, name: string) => search.env[name] ?? whole);
-    const launcher = /^blender-launcher\.exe$/i.test(basename(expanded));
-    found.push(launcher ? join(dirname(expanded), "blender.exe") : expanded);
+    found.push(await programAt(expanded, "win32"));
   }
   return found;
 }
 
 /**
- * Runs a program at below-normal priority with no window, for at most a few seconds, and gives what it printed; null
- * when it couldn't start, failed or took too long.
+ * Runs a system program at below-normal priority with no window, for at most a few seconds, and gives what it printed;
+ * null when it couldn't start, failed or took too long.
  */
 export function runProgram(command: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
@@ -485,7 +473,7 @@ export function runProgram(command: string, args: readonly string[], env: NodeJS
 }
 
 interface Remembered extends FoundBlender {
-  /** An agent found it; a search doesn't, so later searches keep it while it is there. */
+  /** An agent found it; a search doesn't, so later searches keep it while it is still Blender. */
   byAgent?: boolean;
 }
 
@@ -502,18 +490,10 @@ function rememberedIn(text: string): Remembered[] | null {
   const remembered: Remembered[] = [];
   for (const entry of installs as unknown[]) {
     if (typeof entry !== "object" || entry === null) return null;
-    const { path, version, key, size, modifiedMs, asked, byAgent } = entry as Record<string, unknown>;
+    const { path, version, key, size, modifiedMs, byAgent } = entry as Record<string, unknown>;
     if (typeof path !== "string" || typeof version !== "string" || typeof key !== "string") return null;
     if (typeof size !== "number" || typeof modifiedMs !== "number") return null;
-    remembered.push({
-      path,
-      version,
-      key,
-      size,
-      modifiedMs,
-      ...(asked === true ? { asked } : {}),
-      ...(byAgent === true ? { byAgent } : {}),
-    });
+    remembered.push({ path, version, key, size, modifiedMs, ...(byAgent === true ? { byAgent } : {}) });
   }
   return remembered;
 }
@@ -524,8 +504,8 @@ export interface NodeBlenderHostOptions {
   /** Defaults to this process's environment. */
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
-  /** Where and how to search; this computer by default. */
-  search?: Partial<Omit<BlenderSearch, "known">>;
+  /** Where and how to search; this computer by default, ignoring its temporary folders. */
+  search?: Partial<BlenderSearch>;
   /** The PATH to search, such as the login shell's, which an app the Dock or Start menu started lacks. */
   searchPath?: () => Promise<string>;
   /** How long a search counts before `installs` starts another in the background. Defaults to 10 minutes. */
@@ -539,21 +519,23 @@ const STORE_BLENDER =
 
 /**
  * Knows the Blenders on this computer: those it remembers from the last search at once, then those a search in the
- * background finds, and those agents found that searches don't. It never runs a program an agent names.
+ * background finds, and those agents found that searches don't. It never runs a Blender.
  */
 export class NodeBlenderHost implements BlenderHost {
   readonly #file: string | null;
   readonly #log: (message: string) => void;
-  readonly #search: Omit<BlenderSearch, "known">;
+  readonly #search: Omit<BlenderSearch, "ignored"> & { ignored: readonly string[] | null };
   readonly #freshMs: number;
   readonly #now: () => number;
   readonly #searchPath: (() => Promise<string>) | null;
   #installs: Remembered[] | null = null;
   #loading: Promise<void> | null = null;
   #searching: Promise<void> | null = null;
+  #checking: Promise<Remembered[]> | null = null;
   #searchedAt = Number.NEGATIVE_INFINITY;
-  /** Changes since the search running now started, which it adds to what it finds. */
+  /** What agents found while the search running now ran, which it keeps too. */
   #rememberedSince: Remembered[] = [];
+  #disposed = false;
 
   constructor(options: NodeBlenderHostOptions = {}) {
     const env = options.env ?? process.env;
@@ -565,6 +547,7 @@ export class NodeBlenderHost implements BlenderHost {
       root: "/",
       run: (command, args) => runProgram(command, args, env),
       ...options.search,
+      ignored: options.search?.ignored ?? null,
     };
     this.#freshMs = options.freshMs ?? FRESH_MS;
     this.#now = options.now ?? Date.now;
@@ -572,48 +555,45 @@ export class NodeBlenderHost implements BlenderHost {
   }
 
   find(): void {
-    void this.#loaded().then(() => {
-      if (this.#searching === null && this.#searchedAt === Number.NEGATIVE_INFINITY) void this.#searchAgain();
-    });
+    this.#disposed = false;
+    this.#searchFirst();
   }
 
   async installs(): Promise<readonly BlenderInstall[] | null> {
     await this.#loaded();
     if (this.#installs === null) {
-      this.find();
+      this.#searchFirst();
       return null;
     }
-    const present: Remembered[] = [];
-    let changed = false;
-    for (const install of this.#installs) {
-      const file = await stat(install.path).catch(() => null);
-      if (file === null) {
-        changed = true;
-        continue;
-      }
-      if (file.size !== install.size || file.mtimeMs !== install.modifiedMs) changed = true;
-      present.push(install);
-    }
-    if (present.length !== this.#installs.length) {
-      this.#installs = present;
-      void this.#save();
-    }
-    if (changed || this.#now() - this.#searchedAt > this.#freshMs) void this.#searchAgain();
-    return present.map(({ path, version }) => ({ path, version }));
+    this.#checking ??= this.#check(this.#installs).finally(() => {
+      this.#checking = null;
+    });
+    return (await this.#checking).map(({ path, version }) => ({ path, version }));
   }
 
-  async remember(given: string): Promise<BlenderInstall> {
+  async remember(given: string, outside: readonly string[] = []): Promise<BlenderInstall> {
     const path = given.trim().replace(/^(["'])(.*)\1$/, "$2");
     const platform = this.#search.platform;
     if (!isAbsolute(path)) throw new ArcueError("invalid-input", "Give Blender's absolute path.");
-    if (platform === "win32" && /[\\/]WindowsApps[\\/]/i.test(path))
+    if (platform === "win32" && /^[\\/]{2}/.test(path)) {
+      throw new ArcueError("invalid-input", "Arcue keeps only a Blender on this computer's own drives.");
+    }
+    if (platform === "win32" && /[\\/]WindowsApps[\\/]/i.test(path)) {
       throw new ArcueError("invalid-input", STORE_BLENDER);
-    const program = await programAt(path, platform);
-    const found = await describeBlender(program, this.#search, false);
+    }
+    const search = await this.#searchIn();
+    const found = await describeBlender(await programAt(path, platform), search);
     if (found === null) {
       throw new ArcueError(
         "invalid-input",
-        `Arcue can't tell that ${path} is Blender: it looks for Blender's program with its version's folder, such as 4.2, beside it, or for Blender's app on macOS.`,
+        `Arcue can't tell that ${path} is Blender: it looks for Blender's program with its version's folder, such as 4.2, beside it, or for Blender's app on macOS, outside temporary folders.`,
+      );
+    }
+    const work = { ...search, ignored: await realFolders(outside) };
+    if (ignored(found.path, work) || ignored(found.key, work)) {
+      throw new ArcueError(
+        "invalid-input",
+        "Arcue keeps no Blender from a folder where chats change files, such as a model's project folder. Run it from there yourself.",
       );
     }
     await this.#loaded();
@@ -627,18 +607,56 @@ export class NodeBlenderHost implements BlenderHost {
     return { path: found.path, version: found.version };
   }
 
+  /** Stops writing what it finds until `find` is called again, as when the core stops. */
+  dispose(): void {
+    this.#disposed = true;
+  }
+
+  /**
+   * The installs that are still there, all checked at once. One that is gone or changed, or a search that is old, starts
+   * a search in the background.
+   */
+  async #check(list: Remembered[]): Promise<Remembered[]> {
+    const files = await Promise.all(list.map((install) => stat(install.path).catch(() => null)));
+    const present = list.filter((_, index) => files[index] !== null);
+    const changed = files.some((file, index) => {
+      const install = list[index];
+      return (
+        file === null || (install !== undefined && (file.size !== install.size || file.mtimeMs !== install.modifiedMs))
+      );
+    });
+    if (this.#installs === list && present.length !== list.length) {
+      this.#installs = present;
+      void this.#save();
+    }
+    if (changed || this.#now() - this.#searchedAt > this.#freshMs) void this.#searchAgain();
+    return present;
+  }
+
+  #searchFirst(): void {
+    void this.#loaded().then(() => {
+      if (this.#searching === null && this.#searchedAt === Number.NEGATIVE_INFINITY) void this.#searchAgain();
+    });
+  }
+
   #loaded(): Promise<void> {
-    this.#loading ??= this.#read();
+    this.#loading ??= this.#read().then((remembered) => {
+      if (remembered !== null && this.#installs === null) this.#installs = remembered;
+    });
     return this.#loading;
   }
 
-  async #read(): Promise<void> {
-    if (this.#file === null) return;
+  async #read(): Promise<Remembered[] | null> {
+    if (this.#file === null) return null;
     const text = await readText(this.#file);
-    if (text === null) return;
+    if (text === null) return null;
     const remembered = rememberedIn(text);
     if (remembered === null) this.#log(`Arcue couldn't read ${this.#file}, so it looks for Blender again`);
-    else this.#installs = remembered;
+    return remembered;
+  }
+
+  async #searchIn(): Promise<BlenderSearch> {
+    return { ...this.#search, ignored: this.#search.ignored ?? (await temporaryFolders(this.#search.env)) };
   }
 
   #searchAgain(): Promise<void> {
@@ -651,22 +669,23 @@ export class NodeBlenderHost implements BlenderHost {
   async #searchOnce(): Promise<void> {
     this.#searchedAt = this.#now();
     this.#rememberedSince = [];
-    const before = this.#installs ?? [];
     let found: FoundBlender[];
+    let search: BlenderSearch;
     try {
       const path = this.#searchPath === null ? null : await this.#searchPath();
-      const env = path === null ? this.#search.env : { ...this.#search.env, PATH: path };
-      found = await findBlenders({ ...this.#search, env, known: before });
+      search = await this.#searchIn();
+      if (path !== null) search = { ...search, env: { ...search.env, PATH: path } };
+      found = await findBlenders(search);
     } catch (error) {
       this.#log(`Arcue couldn't look for Blender: ${String(error)}`);
       if (this.#installs === null) this.#installs = [];
       return;
     }
-    const byAgent: Remembered[] = [];
-    for (const install of [...before, ...this.#rememberedSince]) {
-      if (!install.byAgent || found.some((blender) => blender.key === install.key)) continue;
-      if (await stat(install.path).catch(() => null)) byAgent.push(install);
-    }
+    const byAgent = await this.#stillBlender(
+      [...(this.#installs ?? []), ...((await this.#read()) ?? []), ...this.#rememberedSince],
+      found,
+      search,
+    );
     const next = merged([...found, ...byAgent]);
     const text = (list: readonly BlenderInstall[]) =>
       list.map((install) => `${install.version} ${install.path}`).join("\n");
@@ -679,9 +698,24 @@ export class NodeBlenderHost implements BlenderHost {
     await this.#save();
   }
 
+  /** The installs agents found that a search didn't, described again from their files, while they are Blender. */
+  async #stillBlender(
+    installs: readonly Remembered[],
+    found: readonly FoundBlender[],
+    search: BlenderSearch,
+  ): Promise<Remembered[]> {
+    const kept: Remembered[] = [];
+    for (const install of installs) {
+      if (!install.byAgent || [...found, ...kept].some((other) => other.key === install.key)) continue;
+      const now = await describeBlender(install.path, search).catch(() => null);
+      if (now !== null) kept.push({ ...now, byAgent: true });
+    }
+    return kept;
+  }
+
   async #save(): Promise<void> {
     const file = this.#file;
-    if (file === null || this.#installs === null) return;
+    if (file === null || this.#installs === null || this.#disposed) return;
     const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     try {
       await mkdir(dirname(file), { recursive: true });

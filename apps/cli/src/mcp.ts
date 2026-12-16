@@ -692,7 +692,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       {
         title: "Remember where Blender is",
         description:
-          "Tell Arcue where Blender is on this computer, once you found it where Arcue's notes said it found none, so that Arcue tells later chats. Arcue checks by its files that it is Blender and answers its version.",
+          "Tell Arcue where Blender is on this computer when Arcue said it found none and you found it, so that Arcue tells later chats. Arcue checks by its files, without running it, that it is Blender, and answers its version.",
         inputSchema: z.object({
           program: z
             .string()

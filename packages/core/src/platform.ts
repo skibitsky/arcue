@@ -67,9 +67,11 @@ export interface BlenderHost {
   installs(): Promise<readonly BlenderInstall[] | null>;
   /**
    * Keeps a Blender that an agent found, after checking by its files, without running it, that it is Blender. Rejects
-   * "invalid-input" when it isn't.
+   * "invalid-input" when it isn't, or when it is in one of the `outside` folders, which agents change files in.
    */
-  remember(path: string): Promise<BlenderInstall>;
+  remember(path: string, outside: readonly string[]): Promise<BlenderInstall>;
+  /** Stops writing what it finds until `find` is called again, as when the core stops. */
+  dispose?(): void;
 }
 
 /** A value SQLite keeps in a column or binds to a `?` parameter. */

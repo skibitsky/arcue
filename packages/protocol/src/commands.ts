@@ -259,7 +259,7 @@ export const commands = {
   }),
   "blender.remember": command({
     description:
-      "Keep a Blender that an agent found on this computer, so that agents in chats run it: Arcue checks by its files, without running it, that it is Blender's program or app, and reads its version. Chats hear of it with their next message. Fails when the path isn't Blender.",
+      "Keep a Blender that an agent found on this computer while Arcue knows none, so that agents in chats run it: Arcue checks by its files, without running it, that it is Blender's program or app, and reads its version. Chats hear of it with their next message. Fails with conflict when Arcue already knows a Blender, and when the path isn't Blender or is in a folder where chats change files.",
     runsIn: "core",
     input: z.object({ path: z.string().trim().min(1).max(4096) }),
     output: z.object({ path: z.string(), version: z.string() }),
