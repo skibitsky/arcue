@@ -458,8 +458,8 @@ export class ChatService {
   /**
    * A message that starts a turn shows at once, and the answer comes then, before it reaches the agent: if it never
    * does, it stays in the conversation with why, and waits for the person to try again. One that steers a turn shows
-   * once the agent took it. One that steers or waits is refused when the chat can't be saved. A chat id that no chat
-   * has starts a new chat.
+   * once the agent took it. One that steers or waits is refused when the chat can't be saved, unless it already took
+   * a round, which waits for the person to retry. A chat id that no chat has starts a new chat.
    */
   send(
     chatId: string,
@@ -1366,9 +1366,13 @@ export class ChatService {
     if (!turn && thread.running && folders.cwd === chat.cwd) {
       const steering = { ...lined, input, ...carried, itemId };
       chat.steeringNow = steering;
-      this.#confirmed(chat);
       let taken: boolean;
       try {
+        if (!this.#confirmed(chat)) {
+          if (carried.round === undefined || chat.frozen !== null || chat.closed) throw this.#unconfirmed(chat);
+          this.#addTraced(chat, this.#notice("error", UNSAVED, null));
+          return this.#hold(chat, steering);
+        }
         taken = await this.#unlessClosed(chat, thread.steer(sent));
       } finally {
         if (chat.steeringNow === steering) chat.steeringNow = null;
@@ -1972,7 +1976,7 @@ export class ChatService {
     if (current !== undefined && current !== chat && this.#settled(current)) this.#reload(current);
   }
 
-  /** Puts a message the person stopped on its way at the front of the queue, which waits for them. */
+  /** Holds a stopped message or a round the chat couldn't save at the front of the queue until the person resumes. */
   #hold(chat: Chat, message: Queued): "queue" {
     const { itemId, failed: _failed, ...held } = message;
     const sentAs = held.sentAs ?? itemId;
