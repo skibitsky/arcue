@@ -88,7 +88,7 @@ export interface ViewportEvents {
   time: { seconds: number; playing: boolean };
   /**
    * A pane's camera moved, by the user or by an animation, sent on every rendered frame while it moves.
-   * The UI uses it with `screenPosition` to keep the comment box beside its pin.
+   * The UI uses it with `projectAnchor` to keep the comment box beside its pin.
    */
   cameraChange: { camera: CameraAnchor; pane: number };
   /** Another pane took the focus, as when the pointer goes down in it, or the panes changed. */
@@ -243,6 +243,8 @@ export interface Viewport {
    * warning. Null or an empty list clears the tint. Unknown paths are ignored, and the paths survive `setScene`.
    */
   setHighlight(meshes: readonly string[] | null): void;
+  /** Position for layout, without reading the GPU to test occlusion. */
+  projectAnchor(anchor: SpatialAnchor): Pick<ScreenPosition, "x" | "y"> | null;
   /**
    * Where the anchor's point is in the focused pane in the current pose, or null when it is outside the pane or not in
    * the scene.

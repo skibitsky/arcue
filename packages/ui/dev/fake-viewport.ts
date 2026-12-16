@@ -782,6 +782,10 @@ export class FakeViewport implements Viewport {
     this.highlighted = meshes ? [...meshes] : [];
   }
 
+  projectAnchor(anchor: SpatialAnchor) {
+    return this.screenPosition(anchor);
+  }
+
   screenPosition(anchor: SpatialAnchor): ScreenPosition | null {
     const point = posePoint(anchorPoint(anchor), this.#swing());
     const { width, height } = this.#size();

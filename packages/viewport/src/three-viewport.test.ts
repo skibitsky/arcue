@@ -453,6 +453,23 @@ describe("pin visibility", () => {
     expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
   });
 
+  it("places and hovers a surface pin without redrawing the unchanged model", () => {
+    const render = vi.spyOn(fake.renderer, "render");
+    view.setOverlays([{ ...pinned, id: "c2", pending: true }]);
+    pin("c2").dispatchEvent(new PointerEvent("pointerenter"));
+    runFrames();
+    expect(pin("c2").classList.contains("is-offscreen")).toBe(false);
+    expect(pin("c2").classList.contains("is-hovered")).toBe(true);
+    expect(render).not.toHaveBeenCalled();
+    view.setOverlays([{ ...pinned, anchor: region(scene, [0]) }]);
+    runFrames();
+    expect(render).toHaveBeenCalledOnce();
+    view.setOverlays([pinned]);
+    runFrames();
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(tintAlpha(0)).toBe(0);
+  });
+
   it("drops a read that an anchor change made stale", async () => {
     view.setOverlays([{ ...pinned, anchor: surface(1) }]);
     fake.sample = NO_HIT;
@@ -1124,10 +1141,16 @@ describe("panes", () => {
 
   it("gives screen positions in the focused pane, from the view's top left", () => {
     const anchor = surface(0);
+    const read = vi.spyOn(fake.IdPass.prototype, "read");
+    const position = view.projectAnchor(anchor);
+    expect(read).not.toHaveBeenCalled();
     const single = view.screenPosition(anchor);
+    expect(position).toEqual({ x: single?.x, y: single?.y });
+    expect(read).toHaveBeenCalledTimes(1);
     const camera = view.getCamera();
     view.setPanes(layoutTree("quad", [camera, camera, camera, camera]), { focused: 3 });
     const quad = view.screenPosition(anchor);
+    expect(view.projectAnchor(anchor)).toEqual({ x: quad?.x, y: quad?.y });
     expect(single).not.toBeNull();
     expect(quad?.x).toBeGreaterThanOrEqual(200);
     expect(quad?.y).toBeGreaterThanOrEqual(150);

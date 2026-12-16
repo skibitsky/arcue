@@ -668,8 +668,8 @@ export class AssetSession {
     return { kind: "frame", clip, frame: this.currentFrame() };
   }
 
-  screenPosition(anchor: SpatialAnchor): ScreenPosition | null {
-    return this.#viewport?.screenPosition(anchor) ?? null;
+  projectAnchor(anchor: SpatialAnchor): Pick<ScreenPosition, "x" | "y"> | null {
+    return this.#viewport?.projectAnchor(anchor) ?? null;
   }
 
   setTool(tool: ToolId): void {

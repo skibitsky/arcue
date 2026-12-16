@@ -940,6 +940,7 @@ export class ThreeViewport implements Viewport {
 
   setOverlays(overlays: readonly CommentOverlay[]): void {
     if (this.disposed) return;
+    const hadTint = this.strokeFinished || this.overlays.some((entry) => entry.resolved?.kind === "region");
     const previous = new Map(this.overlays.map((entry) => [entry.overlay.id, entry]));
     let anchorsChanged = overlays.length !== this.overlays.length;
     let changed = this.strokeFinished || anchorsChanged;
@@ -966,9 +967,19 @@ export class ThreeViewport implements Viewport {
     }
     if (!changed) return;
     this.syncPins();
-    this.tintDirty = true;
     for (const pane of this.panes) pane.visibilityVersion = -1;
-    this.requestRender();
+    if (hadTint || this.overlays.some((entry) => entry.resolved?.kind === "region")) this.tintDirty = true;
+    if (this.tintDirty || this.poseDirty) {
+      this.requestRender();
+      return;
+    }
+    // Surface pins are DOM overlays. Only a painted region changes the model's pixels.
+    if (this.frameRequest || !this.active || this.contextLost) return;
+    for (const pane of this.panes) {
+      if (pane.earlier) continue;
+      this.placePins(pane);
+      this.checkVisibility(pane);
+    }
   }
 
   private resolveEntry(overlay: CommentOverlay): OverlayEntry {
@@ -989,13 +1000,18 @@ export class ThreeViewport implements Viewport {
 
   private setHoveredOverlay(id: string | null): void {
     if (id === this.hoveredOverlay) return;
+    const previous = this.hoveredOverlay;
     this.hoveredOverlay = id;
     for (const pane of this.panes) pane.pins.setHovered(id);
+    const changedTint = this.overlays.some(
+      (entry) => entry.resolved?.kind === "region" && (entry.overlay.id === previous || entry.overlay.id === id),
+    );
+    if (!changedTint) return;
     this.tintDirty = true;
     this.requestRender();
   }
 
-  screenPosition(anchor: SpatialAnchor): ScreenPosition | null {
+  private projection(anchor: SpatialAnchor) {
     const model = this.model;
     if (!model) return null;
     this.ensurePose();
@@ -1008,20 +1024,25 @@ export class ThreeViewport implements Viewport {
     const point = anchorPoint(resolved);
     const projected = projector.project(point.x, point.y, point.z);
     if (!projector.onScreen(projected)) return null;
+    return { pane, camera, resolved, point, projected, x: pane.rect.x + projected.x, y: pane.rect.y + projected.y };
+  }
+
+  projectAnchor(anchor: SpatialAnchor): { x: number; y: number } | null {
+    const position = this.projection(anchor);
+    return position && { x: position.x, y: position.y };
+  }
+
+  screenPosition(anchor: SpatialAnchor): ScreenPosition | null {
+    const position = this.projection(anchor);
+    if (!position) return null;
+    const { pane, camera, resolved, point, projected, x, y } = position;
     let visible = facesCamera(resolved, camera);
     if (visible) {
-      const key = anchorKey(anchor);
-      const entry = this.overlays.find((candidate) => candidate.key === key);
-      const known = entry ? pane.surfaceVisibility.get(entry.overlay.id) : undefined;
-      if (known !== undefined) {
-        visible = known;
-      } else {
-        pane.idPass.render(this.stage.scene, camera, pane.version());
-        const sample = pane.idPass.read(projected.x, projected.y, 1, 1).at(projected.x, projected.y);
-        visible = this.judgeVisible(resolved, point, projected.depth, sample);
-      }
+      pane.idPass.render(this.stage.scene, camera, pane.version());
+      const sample = pane.idPass.read(projected.x, projected.y, 1, 1).at(projected.x, projected.y);
+      visible = this.judgeVisible(resolved, point, projected.depth, sample);
     }
-    return { x: pane.rect.x + projected.x, y: pane.rect.y + projected.y, visible };
+    return { x, y, visible };
   }
 
   on<Name extends ViewportEventName>(name: Name, listener: (payload: ViewportEvents[Name]) => void): () => void {
