@@ -34,6 +34,8 @@ export interface NodeAgentHostOptions {
   fetch?: Fetch;
   /** Defaults to this process's environment. */
   env?: NodeJS.ProcessEnv;
+  /** System-wide install folders to search beyond PATH, before the user's own. */
+  systemFolders?: readonly string[];
   log?: (message: string) => void;
   /** Arcue's own tools, which chats give their agent. */
   tools?: ToolServer | null;
@@ -82,13 +84,15 @@ export class NodeAgentHost implements AgentHost {
   /** Where Arcue keeps the skills it gives agents, while it gives them its tools and has a data folder. */
   readonly #skills: string | null;
   readonly tools: ToolServer | null;
-  readonly blender: NodeBlenderHost;
+  readonly blender: NodeBlenderHost | null;
+  readonly #systemFolders: readonly string[];
   #shellPath: Promise<string | null> | null = null;
   #skillsWritten: Promise<void> | null = null;
 
   constructor(options: NodeAgentHostOptions) {
     this.#clientVersion = options.clientVersion;
     this.#env = options.env ?? process.env;
+    this.#systemFolders = options.systemFolders ?? SYSTEM_FOLDERS;
     this.#log = options.log ?? (() => undefined);
     this.#codexFolder = options.dataFolder ? join(options.dataFolder, "agents", "codex") : null;
     this.#codexHome = options.dataFolder ? join(options.dataFolder, "agents", "codex-home") : null;
@@ -97,13 +101,15 @@ export class NodeAgentHost implements AgentHost {
     this.#skills = tools && options.dataFolder ? join(options.dataFolder, "agents", "skills") : null;
     this.tools = tools && this.#skills ? { ...tools, guide: ARCUE_GUIDE.name } : tools;
     this.blender =
-      options.blender ??
-      new NodeBlenderHost({
-        ...(options.dataFolder ? { dataFolder: options.dataFolder } : {}),
-        env: this.#env,
-        log: this.#log,
-        searchPath: () => this.#searchPath(),
-      });
+      this.#env.ARCUE_DISABLE_BLENDER === "1"
+        ? null
+        : (options.blender ??
+          new NodeBlenderHost({
+            ...(options.dataFolder ? { dataFolder: options.dataFolder } : {}),
+            env: this.#env,
+            log: this.#log,
+            searchPath: () => this.#searchPath(),
+          }));
   }
 
   createProviders(context: { clock: AgentClock; log(message: string): void }): AgentProvider[] {
@@ -147,7 +153,7 @@ export class NodeAgentHost implements AgentHost {
     await this.#writeSkills();
     const path = await this.#searchPath();
     const managed = this.#codexFolder && !this.#env.ARCUE_CODEX_PATH ? await installedCodex(this.#codexFolder) : [];
-    const candidates = [...new Set([...managed, ...(await codexCandidates(this.#env, path))])];
+    const candidates = [...new Set([...managed, ...(await codexCandidates(this.#env, path, this.#systemFolders))])];
     if (candidates.length === 0) throw new AgentStartError("missing", "Arcue couldn't find Codex on this computer.");
     let failure: AgentStartError | null = null;
     for (const found of candidates) {
@@ -323,8 +329,10 @@ async function isExecutable(path: string): Promise<boolean> {
   }
 }
 
+const SYSTEM_FOLDERS: readonly string[] = ["/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin"];
+
 /** Folders installers put Codex in that a short PATH may lack. */
-async function usualFolders(env: NodeJS.ProcessEnv): Promise<string[]> {
+async function usualFolders(env: NodeJS.ProcessEnv, systemFolders: readonly string[]): Promise<string[]> {
   const home = env.HOME || env.USERPROFILE || homedir();
   if (process.platform === "win32") {
     return [
@@ -336,9 +344,7 @@ async function usualFolders(env: NodeJS.ProcessEnv): Promise<string[]> {
     ].filter(Boolean);
   }
   const folders = [
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    "/home/linuxbrew/.linuxbrew/bin",
+    ...systemFolders,
     join(home, ".local", "bin"),
     join(home, ".npm-global", "bin"),
     join(home, ".volta", "bin"),
@@ -370,11 +376,15 @@ function byVersion(a: string, b: string): number {
 }
 
 /** Every Codex this computer has, first the one to try first. `ARCUE_CODEX_PATH` alone counts when it is set. */
-export async function codexCandidates(env: NodeJS.ProcessEnv, path: string): Promise<string[]> {
+export async function codexCandidates(
+  env: NodeJS.ProcessEnv,
+  path: string,
+  systemFolders = SYSTEM_FOLDERS,
+): Promise<string[]> {
   const explicit = env.ARCUE_CODEX_PATH;
   if (explicit) return (await isFile(explicit)) ? [explicit] : [];
   const names = process.platform === "win32" ? ["codex.exe", "codex.cmd"] : ["codex"];
-  const folders = [...path.split(delimiter).filter(Boolean), ...(await usualFolders(env))];
+  const folders = [...path.split(delimiter).filter(Boolean), ...(await usualFolders(env, systemFolders))];
   const found: string[] = [];
   for (const folder of new Set(folders)) {
     for (const name of names) {
@@ -386,8 +396,12 @@ export async function codexCandidates(env: NodeJS.ProcessEnv, path: string): Pro
 }
 
 /** Where Codex is, or null when it is not installed. */
-export async function findCodex(env: NodeJS.ProcessEnv, path: string): Promise<string | null> {
-  return (await codexCandidates(env, path))[0] ?? null;
+export async function findCodex(
+  env: NodeJS.ProcessEnv,
+  path: string,
+  systemFolders = SYSTEM_FOLDERS,
+): Promise<string | null> {
+  return (await codexCandidates(env, path, systemFolders))[0] ?? null;
 }
 
 const SCRIPT = new Set([".js", ".mjs", ".cjs", ".ts", ".mts"]);

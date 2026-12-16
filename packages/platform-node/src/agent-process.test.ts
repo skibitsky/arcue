@@ -10,6 +10,7 @@ import {
   codexCommand,
   findCodex,
   NodeAgentHost,
+  type NodeAgentHostOptions,
   personalFolders,
   realFolder,
   taskkillPath,
@@ -20,8 +21,12 @@ import { systemClock } from "./node-platform";
 const fakeServer = fileURLToPath(new URL("../dev/fake-codex-server.ts", import.meta.url));
 const folders: string[] = [];
 
+function testHost(options: NodeAgentHostOptions): NodeAgentHost {
+  return new NodeAgentHost({ ...options, systemFolders: [] });
+}
+
 async function tempFolder(): Promise<string> {
-  const folder = await mkdtemp(join(tmpdir(), "arcue-agents-"));
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "arcue-agents-")));
   folders.push(folder);
   return folder;
 }
@@ -69,7 +74,7 @@ describe.skipIf(process.platform === "win32")("finding Codex", () => {
     const folder = await tempFolder();
     await executable(join(folder, ".nvm", "versions", "node", "v9.11.2", "bin", "codex"));
     await executable(join(folder, ".nvm", "versions", "node", "v24.1.0", "bin", "codex"));
-    expect(await findCodex({ HOME: folder }, "")).toBe(
+    expect(await findCodex({ HOME: folder }, "", [])).toBe(
       join(folder, ".nvm", "versions", "node", "v24.1.0", "bin", "codex"),
     );
   });
@@ -156,7 +161,7 @@ describe("NodeAgentHost", () => {
   });
 
   it("compares folders by their real path where they exist, so a link to the home folder is the home folder", async () => {
-    const folder = await realpath(await tempFolder());
+    const folder = await tempFolder();
     const home = join(folder, "home");
     await mkdir(home);
     const link = join(folder, "link");
@@ -166,9 +171,13 @@ describe("NodeAgentHost", () => {
     expect(realFolder(parse(folder).root)).toBe(parse(folder).root);
   });
 
+  it("can run the fake without discovering local Blender installations", () => {
+    expect(testHost({ clientVersion: "0.2.0", env: { ARCUE_DISABLE_BLENDER: "1" } }).blender).toBeNull();
+  });
+
   it("reports a missing Codex", async () => {
     const folder = await tempFolder();
-    const host = new NodeAgentHost({
+    const host = testHost({
       clientVersion: "0.2.0",
       env: { ARCUE_CODEX_PATH: join(folder, "codex"), HOME: folder, SHELL: "/bin/false" },
     });
@@ -180,13 +189,13 @@ describe("NodeAgentHost", () => {
     async () => {
       const folder = await tempFolder();
       const data = join(folder, "data");
-      const says = (name: string) => `#!/bin/sh\necho '{"method":"${name}"}'\nexec cat >/dev/null\n`;
+      const says = (name: string) => `#!/bin/sh\necho '{"method":"${name}"}'\nexec /bin/cat >/dev/null\n`;
       const platform = `${process.platform}-${process.arch}`;
       await executable(join(data, "agents", "codex", `0.177.4-${platform}`, "bin", "codex"), says("downloaded"));
       await executable(join(folder, "path", "codex"), says("path"));
       await executable(join(folder, "explicit", "codex"), says("explicit"));
       const first = async (env: NodeJS.ProcessEnv) => {
-        const host = new NodeAgentHost({ clientVersion: "0.2.0", dataFolder: data, env });
+        const host = testHost({ clientVersion: "0.2.0", dataFolder: data, env });
         const { channel, bundled } = await host.start("codex");
         const line = await new Promise<string>((resolve) => channel.onLine(resolve));
         channel.close();
@@ -208,11 +217,11 @@ describe("NodeAgentHost", () => {
       const data = join(folder, "data");
       await executable(
         join(folder, "path", "codex"),
-        `#!/bin/sh\nprintf '{"method":"%s"}\\n' "\${CODEX_HOME:-shared}"\nexec cat >/dev/null\n`,
+        `#!/bin/sh\nprintf '{"method":"%s"}\\n' "\${CODEX_HOME:-shared}"\nexec /bin/cat >/dev/null\n`,
       );
       const env = { HOME: folder, PATH: join(folder, "path"), SHELL: "/bin/false" };
       const home = async (ownSignIn: boolean) => {
-        const host = new NodeAgentHost({ clientVersion: "0.2.0", dataFolder: data, env });
+        const host = testHost({ clientVersion: "0.2.0", dataFolder: data, env });
         const { channel } = await host.start("codex", { ownSignIn });
         const line = await new Promise<string>((resolve) => channel.onLine(resolve));
         channel.close();
@@ -231,13 +240,13 @@ describe("NodeAgentHost", () => {
     async () => {
       const folder = await tempFolder();
       const data = join(folder, "data");
-      await executable(join(folder, "path", "codex"), `#!/bin/sh\necho '{"method":"up"}'\nexec cat >/dev/null\n`);
+      await executable(join(folder, "path", "codex"), `#!/bin/sh\necho '{"method":"up"}'\nexec /bin/cat >/dev/null\n`);
       const env = { HOME: folder, PATH: join(folder, "path"), SHELL: "/bin/false" };
       const tools = { name: "arcue", command: "arcue", args: ["mcp"], env: {}, hidden: [] };
       const guide = join(data, "agents", "skills", ARCUE_GUIDE.name);
       await mkdir(guide, { recursive: true });
       await writeFile(join(guide, "old.md"), "From an earlier Arcue.");
-      const host = new NodeAgentHost({ clientVersion: "0.2.0", dataFolder: data, env, tools });
+      const host = testHost({ clientVersion: "0.2.0", dataFolder: data, env, tools });
       expect(host.tools?.guide).toBe(ARCUE_GUIDE.name);
       const { channel } = await host.start("codex");
       channel.close();
@@ -245,7 +254,7 @@ describe("NodeAgentHost", () => {
       expect(await readFile(join(guide, "references", "blender.md"), "utf8")).toContain("# Arcue and Blender");
       await expect(stat(join(guide, "old.md"))).rejects.toMatchObject({ code: "ENOENT" });
       expect(ARCUE_GUIDE.files["SKILL.md"]).toMatch(/^---\nname: arcue-app\n/);
-      expect(new NodeAgentHost({ clientVersion: "0.2.0", env, tools }).tools?.guide).toBeUndefined();
+      expect(testHost({ clientVersion: "0.2.0", env, tools }).tools?.guide).toBeUndefined();
     },
     20_000,
   );
@@ -257,9 +266,9 @@ describe("NodeAgentHost", () => {
       const data = join(folder, "data");
       const platform = `${process.platform}-${process.arch}`;
       await executable(join(data, "agents", "codex", `0.177.4-${platform}`, "bin", "codex"), "#!/nowhere/sh\n");
-      await executable(join(folder, "path", "codex"), `#!/bin/sh\necho '{"method":"own"}'\nexec cat >/dev/null\n`);
+      await executable(join(folder, "path", "codex"), `#!/bin/sh\necho '{"method":"own"}'\nexec /bin/cat >/dev/null\n`);
       const lines: string[] = [];
-      const host = new NodeAgentHost({
+      const host = testHost({
         clientVersion: "0.2.0",
         dataFolder: data,
         env: { HOME: folder, PATH: join(folder, "path"), SHELL: "/bin/false" },
@@ -278,15 +287,15 @@ describe("NodeAgentHost", () => {
     "finds a Codex only the login shell's PATH has, even when the shell ends before what it printed arrives",
     async () => {
       const folder = await tempFolder();
-      await executable(join(folder, "shell-bin", "codex"), "#!/bin/sh\nexec cat >/dev/null\n");
+      await executable(join(folder, "shell-bin", "codex"), "#!/bin/sh\nexec /bin/cat >/dev/null\n");
       const shell = join(folder, "slow-shell");
       await executable(
         shell,
-        `#!/bin/sh\n(sleep 0.2; printf '__ARCUE_PATH__%s__ARCUE_PATH__' '${join(folder, "shell-bin")}') &\nexit 0\n`,
+        `#!/bin/sh\n(/bin/sleep 0.2; printf '__ARCUE_PATH__%s__ARCUE_PATH__' '${join(folder, "shell-bin")}') &\nexit 0\n`,
       );
-      const host = new NodeAgentHost({
+      const host = testHost({
         clientVersion: "0.2.0",
-        env: { SHELL: shell, PATH: "/usr/bin:/bin", HOME: folder },
+        env: { SHELL: shell, PATH: folder, HOME: folder },
       });
       const { channel } = await host.start("codex");
       channel.close();
@@ -298,15 +307,15 @@ describe("NodeAgentHost", () => {
     "reads the login shell's PATH again after it could not be read",
     async () => {
       const folder = await tempFolder();
-      await executable(join(folder, "shell-bin", "codex"), "#!/bin/sh\nexec cat >/dev/null\n");
+      await executable(join(folder, "shell-bin", "codex"), "#!/bin/sh\nexec /bin/cat >/dev/null\n");
       const shell = join(folder, "fickle-shell");
       await executable(
         shell,
         `#!/bin/sh\nif [ -e '${join(folder, "tried")}' ]; then printf '__ARCUE_PATH__%s__ARCUE_PATH__' '${join(folder, "shell-bin")}'; else : > '${join(folder, "tried")}'; fi\n`,
       );
-      const host = new NodeAgentHost({
+      const host = testHost({
         clientVersion: "0.2.0",
-        env: { SHELL: shell, PATH: "/usr/bin:/bin", HOME: folder },
+        env: { SHELL: shell, PATH: folder, HOME: folder },
       });
       await expect(host.start("codex")).rejects.toMatchObject({ reason: "missing" });
       const { channel } = await host.start("codex");
@@ -323,11 +332,11 @@ describe("NodeAgentHost", () => {
   it("offers to download Codex only where it keeps downloads and Codex has a build", () => {
     const clock = systemClock;
     const log = () => undefined;
-    const [withFolder] = new NodeAgentHost({ clientVersion: "0.2.0", dataFolder: "/tmp/arcue" }).createProviders({
+    const [withFolder] = testHost({ clientVersion: "0.2.0", dataFolder: "/tmp/arcue" }).createProviders({
       clock,
       log,
     });
-    const [without] = new NodeAgentHost({ clientVersion: "0.2.0" }).createProviders({ clock, log });
+    const [without] = testHost({ clientVersion: "0.2.0" }).createProviders({ clock, log });
     const supported =
       ["darwin", "linux", "win32"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
     expect(withFolder?.status.installable).toBe(supported);
@@ -336,10 +345,15 @@ describe("NodeAgentHost", () => {
     without?.dispose();
   });
 
-  it("talks to an app-server over stdio: a turn streams and Codex stops when the channel closes", async () => {
-    const host = new NodeAgentHost({
+  it("scripts attempts over stdio independently of the message, model and shared chat context", async () => {
+    const host = testHost({
       clientVersion: "0.2.0",
-      env: { ...process.env, ARCUE_CODEX_PATH: fakeServer, SHELL: "/bin/false" },
+      env: {
+        PATH: process.env.PATH,
+        ARCUE_CODEX_PATH: fakeServer,
+        FAKE_CODEX_SCENARIOS: "refuse,fast,table",
+        SHELL: "/bin/false",
+      },
     });
     const [provider] = host.createProviders({ clock: systemClock, log: () => undefined });
     if (!provider) throw new Error("The host runs no agent.");
@@ -353,19 +367,41 @@ describe("NodeAgentHost", () => {
         resume: null,
       });
       const events: ThreadEvent[] = [];
-      const ended = new Promise<void>((resolve) =>
-        thread.onEvent((event) => {
+      const input = {
+        text: "List clips as a table",
+        context: "Another chat is also working on Hero.fbx now, so its files may change while you work.",
+        images: [],
+        tag: null,
+      };
+      await expect(thread.start(input)).rejects.toThrow("couldn't start a turn");
+      const send = async (text: string) => {
+        events.length = 0;
+        const ended = Promise.withResolvers<void>();
+        const off = thread.onEvent((event) => {
           events.push(event);
-          if (event.type === "turn-ended") resolve();
-        }),
-      );
-      await thread.start({ text: "fast", context: null, images: [], tag: null });
-      await ended;
+          if (event.type === "turn-ended") ended.resolve();
+        });
+        await thread.start({ ...input, text });
+        await ended.promise;
+        off();
+      };
+      await send("Do not refuse, crash or hang.");
       const reply = events.findLast((event) => event.type === "item" && event.item.kind === "agent");
       expect(reply?.type === "item" && reply.item.kind === "agent" && reply.item.text).toMatch(
         /^Line 1: .*Line 400: /s,
       );
       expect(events.filter((event) => event.type === "append").length).toBeGreaterThan(100);
+      await send(input.text);
+      expect(events.filter((event) => event.type === "item" && event.item.kind === "agent")).toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ text: expect.stringContaining("| Clip | Frames |") }),
+        }),
+      );
+      expect(
+        events.some(
+          (event) => event.type === "item" && event.item.kind === "step" && event.item.detail === "arcue.screenshot",
+        ),
+      ).toBe(false);
     } finally {
       provider.dispose();
     }
@@ -380,7 +416,7 @@ describe("NodeAgentHost", () => {
         script,
         `process.stdout.write(JSON.stringify({ method: "env", params: process.env }) + "\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`,
       );
-      const host = new NodeAgentHost({
+      const host = testHost({
         clientVersion: "0.2.0",
         env: {
           ...process.env,
@@ -422,7 +458,7 @@ describe("NodeAgentHost", () => {
           `process.stdin.on("end", () => process.exit(0));`,
         ].join("\n"),
       );
-      const host = new NodeAgentHost({
+      const host = testHost({
         clientVersion: "0.2.0",
         env: { ...process.env, ARCUE_CODEX_PATH: script, SHELL: "/bin/false" },
       });
