@@ -3,6 +3,7 @@ import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { restartChat, setupChat } from "./chat-test-support";
+import { pinComment } from "./test-support";
 
 function sentTexts(fake: FakeCodex): string[] {
   return fake
@@ -41,6 +42,105 @@ describe("chat and agent stay in sync", () => {
       await test.settle();
     }
     expect(sentTexts(test.fake())).toEqual(["Start", "Also fix the tail"]);
+  });
+
+  it("keeps the round, comments and item id of a steer that raced the end of its turn", async () => {
+    const turns: { running: TurnScript | null } = { running: null };
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turns.running = turn;
+        };
+        fake.handle("turn/steer", (params) => {
+          turns.running?.complete();
+          throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
+        });
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    expect((await test.state()).status).toBe("working");
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("Also fix the tail", { itemId: "arcue:user:tail" });
+    await test.settle();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const turn = turns.running;
+      turns.running = null;
+      turn?.complete();
+      await test.settle();
+    }
+    const state = await test.untilIdle();
+    expect(shown(state.items)).toEqual(["user:Start", "turn", "user:Also fix the tail", "turn"]);
+    expect(state.items.find((item) => item.kind === "user" && item.text === "Also fix the tail")).toMatchObject({
+      id: "arcue:user:tail",
+      round: 1,
+      comments: [commentId],
+    });
+    const review = await test.core.client.query("review.get", { assetId: test.assetId });
+    expect(review.rounds.map((round) => [round.number, round.comments])).toEqual([[1, [commentId]]]);
+  });
+
+  it("keeps a message given to the running turn when Arcue dies right after the agent took it", async () => {
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (script) => {
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+          script.delta(`${script.turnId}-reply`, "Working");
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    test.clock.advance(3_000);
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    expect(await test.send("Also make the arm longer", { itemId: "arcue:user:arm" })).toEqual({ delivered: "steer" });
+    expect(test.fake().keptCalls("turn/steer")).toHaveLength(1);
+    test.clock.advance(500);
+    await test.settle();
+    const later = await restartChat(test, test, { crash: true });
+    test.clock.advance(31_000);
+    await test.settle();
+    const state = await later.state();
+    expect(state.items.find((item) => item.id === "arcue:user:arm")).toMatchObject({
+      kind: "user",
+      text: "Also make the arm longer",
+      delivery: "steer",
+      comments: [commentId],
+      round: 1,
+    });
+  });
+
+  it("keeps a message given to the running turn as one to send again when Arcue dies before the agent answers", async () => {
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (script) => {
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+        };
+        fake.handle("turn/steer", () => new Promise(() => undefined));
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    const steering = test.send("Also make the arm longer", { itemId: "arcue:user:arm" });
+    for (let attempt = 0; attempt < 20 && test.fake().calls("turn/steer").length === 0; attempt++) await test.settle();
+    expect(test.fake().calls("turn/steer")).toHaveLength(1);
+    const later = await restartChat(test, test, { crash: true });
+    void steering.catch(() => undefined);
+    test.clock.advance(31_000);
+    await test.settle();
+    const state = await later.state();
+    expect(state.items.find((item) => item.id === "arcue:user:arm")).toMatchObject({
+      kind: "user",
+      text: "Also make the arm longer",
+      comments: [commentId],
+      round: 1,
+      failed: expect.any(String),
+    });
   });
 
   it("keeps a message that quitting cut off before it reached the agent, to send again", async () => {

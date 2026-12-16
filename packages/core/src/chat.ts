@@ -258,6 +258,8 @@ interface Chat {
   conflicted: boolean;
   /** The message that shows as sent while it is on its way to the agent, before its turn starts. */
   inFlight: (Queued & { itemId: string }) | null;
+  /** The message on its way into the running turn, which shows once the agent took it. */
+  steeringNow: (Queued & { itemId: string }) | null;
   /** The messages the agent took into its running turn, by their tag. */
   steering: Map<string, Steered>;
   /** The conversation was opened again, so the agent still has the instructions it started with: send the current ones. */
@@ -681,6 +683,7 @@ export class ChatService {
       chat.tasks === 0 &&
       !chat.delivering &&
       chat.inFlight === null &&
+      chat.steeringNow === null &&
       !(chat.thread?.running ?? false) &&
       (chat.following || chat.state.status === "idle") &&
       !chat.dirty &&
@@ -775,6 +778,7 @@ export class ChatService {
       following: false,
       conflicted: false,
       inFlight: null,
+      steeringNow: null,
       steering: new Map(),
       briefing: false,
       cutOff: null,
@@ -1099,7 +1103,16 @@ export class ChatService {
     }
     if (chat.stopWanted) return stopped();
     if (!turn && thread.running) {
-      if (await this.#unlessClosed(chat, thread.steer(sent))) {
+      const steering = { ...message, input, ...carried, itemId };
+      chat.steeringNow = steering;
+      this.#confirmed(chat);
+      let taken: boolean;
+      try {
+        taken = await this.#unlessClosed(chat, thread.steer(sent));
+      } finally {
+        if (chat.steeringNow === steering) chat.steeringNow = null;
+      }
+      if (taken) {
         this.#delivered(chat, notes.length > 0, message.asset, described);
         if (input.tag !== null) chat.steering.set(input.tag, { itemId, asset: message.asset, ...carried });
         const into = thread.turn;
@@ -1114,6 +1127,7 @@ export class ChatService {
         this.#add(chat, steer);
         if (message.asset !== null && !chat.turnModels.has(message.asset)) this.#startTurn(chat, steer, message.asset);
         this.#traceSent(chat, "steer", text, carried.comments.length, input.images.length);
+        this.#confirmed(chat);
         return "steer";
       }
       if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) return "queue";
@@ -1512,7 +1526,7 @@ export class ChatService {
           this.#addTraced(chat, this.#notice("info", "Stopped.", null));
         }
         for (const input of [...event.unsent].reverse()) {
-          const steered = input.tag === null ? undefined : chat.steering.get(input.tag);
+          const steered = input.tag === null ? undefined : this.#steered(chat, input.tag);
           if (steered !== undefined) this.#remove(chat, steered.itemId);
           if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) continue;
           chat.queue.unshift({
@@ -1536,6 +1550,24 @@ export class ChatService {
         return;
       }
     }
+  }
+
+  /**
+   * A message given to the running turn, by its tag: one the agent took, or the one on its way, which then waits in the
+   * queue instead.
+   */
+  #steered(chat: Chat, tag: string): Steered | undefined {
+    const taken = chat.steering.get(tag);
+    if (taken !== undefined) return taken;
+    const now = chat.steeringNow;
+    if (now === null || now.input?.tag !== tag) return undefined;
+    chat.steeringNow = null;
+    return {
+      itemId: now.itemId,
+      asset: now.asset,
+      comments: now.comments,
+      ...(now.round === undefined ? {} : { round: now.round }),
+    };
   }
 
   /**
@@ -1855,20 +1887,13 @@ export class ChatService {
 
   /** The head as the database keeps it: the waiting messages, the turn after the last block, and what goes on from it. */
   #headText(chat: Chat): string {
-    const inFlight = chat.inFlight;
-    const waiting: Queued[] = inFlight
-      ? [{ ...inFlight, failed: `Arcue closed while it sent this message to ${chat.provider.name}.` }, ...chat.queue]
-      : chat.queue;
-    const queue = waiting.map(({ text, input, itemId, failed, asset, comments, round, sentAs }) => ({
-      text,
-      input,
-      ...(itemId === undefined ? {} : { itemId }),
-      ...(failed === undefined ? {} : { failed }),
-      asset,
-      comments,
-      ...(round === undefined ? {} : { round }),
-      ...(sentAs === undefined ? {} : { sentAs }),
-    }));
+    const { inFlight, steeringNow } = chat;
+    const failed = `Arcue closed while it sent this message to ${chat.provider.name}.`;
+    const queue = storedQueue([
+      ...(inFlight ? [{ ...inFlight, failed }] : []),
+      ...(steeringNow ? [{ ...steeringNow, failed }] : []),
+      ...chat.queue,
+    ]);
     const items = chat.state.items.filter(
       (item) => !chat.logged.has(item.id) && !isUnsent(item) && item.id !== inFlight?.itemId && !isShownOnly(item),
     );
@@ -2115,6 +2140,20 @@ function finished(item: ChatItem): ChatItem {
   if (item.kind === "request" && item.state === "pending") return { ...item, state: "expired" };
   if (item.kind === "step" && item.state === "running") return { ...item, state: "stopped" };
   return item;
+}
+
+/** The waiting messages as a chat's head keeps them. */
+function storedQueue(entries: readonly Queued[]): Head["queue"] {
+  return entries.map(({ text, input, itemId, failed, asset, comments, round, sentAs }) => ({
+    text,
+    input,
+    ...(itemId === undefined ? {} : { itemId }),
+    ...(failed === undefined ? {} : { failed }),
+    asset,
+    comments,
+    ...(round === undefined ? {} : { round }),
+    ...(sentAs === undefined ? {} : { sentAs }),
+  }));
 }
 
 /** A round's screenshots where its review keeps them now, as after the model was renamed while the message waited. */
