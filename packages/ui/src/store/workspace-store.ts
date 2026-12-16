@@ -131,6 +131,11 @@ export interface WorkspaceState {
   settingsPage: SettingsPage | null;
 }
 
+export interface WorkspaceWindow {
+  client: CoreClient;
+  store: WorkspaceStore;
+}
+
 export interface WorkspaceStoreOptions {
   client: CoreClient;
   /** Writes text to the clipboard when the core could not. Defaults to the browser's clipboard. */

@@ -1,28 +1,10 @@
 import { fileURLToPath } from "node:url";
-import type { CoreClient } from "@arcue/protocol";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-
-interface ArcueGlobal {
-  client: CoreClient;
-}
+import { readyAsset } from "./ready-asset";
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
 const STONE_STRIKER = fileURLToPath(new URL("../../../tools/samples/sources/stone-striker.blend", import.meta.url));
-
-async function readyAsset(page: Page, file: string): Promise<string> {
-  return page.evaluate(async (name) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
-    for (let tries = 0; tries < 600; tries++) {
-      const { assets } = await client.query("asset.list", {});
-      const asset = assets.find((entry) => entry.name === name);
-      if (asset?.status === "failed") throw new Error(asset.error ?? "import failed");
-      if (asset?.status === "ready" && asset.version) return asset.assetId;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error(`${name} did not load.`);
-  }, file);
-}
 
 async function covered(page: Page, png: Buffer): Promise<number> {
   return page.evaluate(async (base64) => {
@@ -55,10 +37,10 @@ test("opens a Blender file with its LODs, packed texture and actions, and shows 
   await page.getByRole("button", { name: "Open a file" }).click();
   await (await chooser).setFiles(STONE_STRIKER);
   await expect(page.getByRole("tab", { name: "stone-striker.blend" })).toBeVisible();
-  const assetId = await readyAsset(page, "stone-striker.blend");
+  const { assetId } = await readyAsset(page, "stone-striker.blend");
 
   const facts = await page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { scene } = await client.query("scene.get", { assetId: id });
     return {
       format: scene.source.format,
@@ -98,7 +80,7 @@ test("opens a Blender file with its LODs, packed texture and actions, and shows 
   await page.screenshot({ path: `${SHOTS}blend-opened.png` });
 
   await page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     await client.execute("view.setClip", { assetId: id, clip: "Walk" });
     await client.execute("view.setFrame", { assetId: id, frame: 15 });
   }, assetId);

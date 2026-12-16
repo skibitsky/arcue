@@ -1,11 +1,6 @@
 import { fileURLToPath } from "node:url";
-import type { CoreClient } from "@arcue/protocol";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-
-interface ArcueGlobal {
-  client: CoreClient;
-}
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
 const WALK_12 = "/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12";
@@ -199,7 +194,7 @@ test("four views share the pose and comments, and a pin takes the camera of its 
   await page.screenshot({ path: `${SHOTS}walk-four-views.png` });
 
   const camera = await page.evaluate(async () => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { assets } = await client.query("asset.list", {});
     const asset = assets[0];
     if (!asset) throw new Error("No asset.");
@@ -288,7 +283,7 @@ test("a click pins, a drag paints in the feedback color, and a copied round name
   await page.screenshot({ path: `${SHOTS}walk-two-comments.png` });
 
   const mesh = await page.evaluate(async () => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { assets } = await client.query("asset.list", {});
     const asset = assets[0];
     if (!asset) throw new Error("No asset.");

@@ -3,8 +3,7 @@ import "@arcue/ui/tokens.css";
 import "@arcue/ui/base.css";
 import "@arcue/ui/workspace.css";
 import "./main.css";
-import type { CoreClient } from "@arcue/protocol";
-import type { TabFileActions, WorkspaceStore } from "@arcue/ui";
+import type { TabFileActions, WorkspaceWindow } from "@arcue/ui";
 import { useSelect, Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import { StrictMode } from "react";
@@ -15,7 +14,7 @@ import { localHostOptions } from "./local-page";
 declare global {
   interface Window {
     /** For tests and agents: this window's core client and workspace store. */
-    arcueWindow: { client: CoreClient; store: WorkspaceStore };
+    arcueWindow: WorkspaceWindow;
   }
 }
 

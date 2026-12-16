@@ -36,5 +36,6 @@ export type {
   ViewCommandName,
   WorkspaceState,
   WorkspaceStoreOptions,
+  WorkspaceWindow,
 } from "./store/workspace-store";
 export { createWorkspaceStore, VIEW_COMMANDS, WorkspaceStore } from "./store/workspace-store";

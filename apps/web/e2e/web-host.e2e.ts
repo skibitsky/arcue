@@ -1,14 +1,8 @@
 import { fileURLToPath } from "node:url";
-import type { CoreClient } from "@arcue/protocol";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { readSampleEntries } from "../samples-plugin.ts";
-
-interface ArcueGlobal {
-  client: CoreClient;
-  store: { session(assetId: string): { addTextComment(text: string): Promise<boolean> } | null };
-  openSample(id: string, at?: { clip?: string; frame?: number }): Promise<string | null>;
-}
+import { readyAsset } from "./ready-asset";
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
 const samples = readSampleEntries(fileURLToPath(new URL("../../../samples/", import.meta.url)));
@@ -32,20 +26,6 @@ const clipsOf: Record<string, string[]> = {
   beetle: ["Turn", "Walk"],
   "beetle-turn": ["Turn"],
 };
-
-async function readyAsset(page: Page, file: string): Promise<{ assetId: string; version: string }> {
-  return page.evaluate(async (name) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
-    for (let tries = 0; tries < 200; tries++) {
-      const { assets } = await client.query("asset.list", {});
-      const asset = assets.find((entry) => entry.name === name);
-      if (asset?.status === "failed") throw new Error(asset.error ?? "import failed");
-      if (asset?.status === "ready" && asset.version) return { assetId: asset.assetId, version: asset.version };
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error(`${name} did not load.`);
-  }, file);
-}
 
 for (const sample of samples) {
   test(`opens ${sample.file} from the gallery with its clips`, async ({ page }) => {
@@ -103,16 +83,14 @@ test("opens nothing when a sample's tab is closed while it downloads", async ({ 
     await held.promise;
     await route.continue();
   });
-  const opened = page.evaluate(() => (window as unknown as { arcue: ArcueGlobal }).arcue.openSample("crate"));
+  const opened = page.evaluate(() => window.arcue.openSample("crate"));
   await page.getByRole("button", { name: "Close tab" }).click();
   await expect(page.getByRole("region", { name: "Open an asset" })).toBeVisible();
   held.resolve();
 
   expect(await opened).toBeNull();
   await expect(page.getByRole("tab")).toHaveCount(0);
-  const { assets } = await page.evaluate(() =>
-    (window as unknown as { arcue: ArcueGlobal }).arcue.client.query("asset.list", {}),
-  );
+  const { assets } = await page.evaluate(() => window.arcue.client.query("asset.list", {}));
   expect(assets).toEqual([]);
 });
 
@@ -125,7 +103,7 @@ test("opens the modular beetle: its shells ride the Body bone, the spiked one hi
   await expect(page.getByRole("button", { name: "Clip: Turn" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Frame 20 of 40" })).toBeVisible();
   const loaded = await page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { assets } = await client.query("asset.list", {});
     const { scene, version } = await client.query("scene.get", { assetId: id });
     const review = await client.query("review.get", { assetId: id });
@@ -161,7 +139,7 @@ async function addComment(page: Page, text: string): Promise<void> {
   const { assetId, version } = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(
     async ({ assetId, version, text }) => {
-      const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+      const { client } = window.arcue;
       await client.execute("comment.create", {
         assetId,
         text,
@@ -187,7 +165,7 @@ test("hides a part through view commands, keeps it in the view state and names i
   await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12");
   const { assetId } = await readyAsset(page, "stone-striker.fbx");
   const result = await page.evaluate(async (assetId) => {
-    const { client, store } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client, store } = window.arcue;
     const { parts } = await client.query("scene.parts", { assetId });
     const part = parts[0];
     if (!part) throw new Error("The Stone Striker has no parts.");
@@ -253,7 +231,7 @@ test("opens a picked file and a dropped file", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "Blob Export.fbx" })).toBeVisible();
   const { assetId } = await readyAsset(page, "Blob Export.fbx");
   const path = await page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { assets } = await client.query("asset.list", {});
     return assets.find((asset) => asset.assetId === id)?.path;
   }, assetId);
@@ -268,7 +246,7 @@ test("fails an import at once when the import worker cannot load", async ({ page
     page.getByText("The importer could not load; reload the page to get the current version."),
   ).toBeVisible();
   const status = await page.evaluate(async () => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     for (let tries = 0; tries < 100; tries++) {
       const { assets } = await client.query("asset.list", {});
       const asset = assets.find((entry) => entry.name === "blob.fbx");

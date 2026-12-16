@@ -15,22 +15,17 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CoreClient, LaunchInfo, ViewState } from "@arcue/protocol";
+import type { LaunchInfo } from "@arcue/protocol";
 import { BRIDGE_INFO_FILE, LAUNCH_INFO_FILE, roundDataSchema } from "@arcue/protocol";
+import type { WorkspaceWindow } from "@arcue/ui";
 import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
+import { outsideSessions } from "../src/session-view.ts";
 
-interface PageProbe {
-  arcueWindow: {
-    client: CoreClient;
-    store: {
-      state: { get(): { tabs: readonly { kind: string; id: string }[] } };
-      session(id: string): {
-        state: { get(): { viewportReady: boolean; summary: { path: string } } };
-        viewState(): ViewState | null;
-      } | null;
-    };
-  };
+declare global {
+  interface Window {
+    arcueWindow: WorkspaceWindow;
+  }
 }
 
 const BUILT = fileURLToPath(new URL("../dist-local", import.meta.url));
@@ -53,12 +48,6 @@ let data: string;
 let env: NodeJS.ProcessEnv;
 /** The processes of Arcue in the browser the tests started, to end any that arcue stop left running. */
 const started = new Set<number>();
-
-/** The environment without the variables that name an agent session, as a person at a terminal has it. */
-function outsideSessions(given: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const sessions = ["ARCUE_VIEW", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
-  return Object.fromEntries(Object.entries(given).filter(([name]) => !sessions.includes(name)));
-}
 
 function arcue(...args: string[]): Promise<{ code: number; out: string }> {
   return arcueIn(env, ...args);
@@ -132,7 +121,7 @@ function connected(page: Page): Promise<void> {
     page
       .evaluate(() =>
         Promise.race([
-          (window as unknown as PageProbe).arcueWindow.client.query("asset.list", {}).then(
+          window.arcueWindow.client.query("asset.list", {}).then(
             () => true,
             () => false,
           ),
@@ -146,7 +135,7 @@ function connected(page: Page): Promise<void> {
 /** The frame the page last reported to the core for the model at `path`, which the core keeps for its asset. */
 function reportedFrame(page: Page, path: string): Promise<number | null> {
   return page.evaluate(async (file) => {
-    const { client } = (window as unknown as PageProbe).arcueWindow;
+    const { client } = window.arcueWindow;
     const asset = (await client.query("asset.list", {})).assets.find((open) => open.path === file);
     return asset ? ((await client.query("viewState.get", { assetId: asset.assetId }))?.frame ?? null) : null;
   }, path);
@@ -155,7 +144,7 @@ function reportedFrame(page: Page, path: string): Promise<number | null> {
 /** The clip, frame and rounded camera of the tab that shows `path`, or null while its view is not ready. */
 function shown(page: Page, path: string) {
   return page.evaluate((file) => {
-    const { store } = (window as unknown as PageProbe).arcueWindow;
+    const { store } = window.arcueWindow;
     for (const tab of store.state.get().tabs) {
       const session = store.session(tab.id);
       if (session?.state.get().summary.path !== file) continue;
