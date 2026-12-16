@@ -526,8 +526,8 @@ describe("chat", () => {
           turn.complete();
         }),
     });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Look" });
-    await untilIdle(test);
+    await test.send("Look");
+    await test.untilIdle();
     const records = lines
       .filter((line) => line.startsWith("chat-trace "))
       .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>);
