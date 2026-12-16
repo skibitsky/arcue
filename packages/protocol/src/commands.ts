@@ -677,6 +677,12 @@ export const commands = {
        * screenshot draws the ghosts the view shows.
        */
       ghosts: ghostSettingsSchema.partial().nullable().optional(),
+      /**
+       * Draws the model lit, with the parts a view shows by default and without the skeleton, whatever the view shows.
+       */
+      neutral: z.boolean().optional(),
+      /** The version to render; while the view shows another, the command fails as not ready. */
+      version: versionIdSchema.optional(),
     }),
     output: z.object({
       png: bytesSchema,

@@ -269,6 +269,7 @@ export class FakeCodex {
                 { reasoningEffort: "xhigh", description: "Extra high reasoning depth for complex problems" },
               ],
               defaultReasoningEffort: "medium",
+              inputModalities: ["text", "image"],
             },
             {
               id: "gpt-5.5-mini",
@@ -281,6 +282,7 @@ export class FakeCodex {
                 { reasoningEffort: "medium", description: "Balances speed and reasoning depth for everyday tasks" },
               ],
               defaultReasoningEffort: "low",
+              inputModalities: ["text", "image"],
             },
             {
               id: "codex-auto-review",

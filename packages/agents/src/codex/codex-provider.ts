@@ -722,6 +722,7 @@ export class CodexProvider implements AgentProvider {
             defaultEffort: efforts.some((offered) => offered.id === effort)
               ? (effort ?? null)
               : (model.defaultReasoningEffort ?? null),
+            ...(model.inputModalities ? { images: model.inputModalities.includes("image") } : {}),
           };
         });
       if (ownDefault !== null && !models.some((model) => model.id === ownDefault)) {

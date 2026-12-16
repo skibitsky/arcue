@@ -122,6 +122,7 @@ describe("CodexProvider", () => {
           { id: "xhigh", name: "Extra high" },
         ],
         defaultEffort: "medium",
+        images: true,
       },
       {
         id: "gpt-5.5-mini",
@@ -132,6 +133,7 @@ describe("CodexProvider", () => {
           { id: "medium", name: "Medium" },
         ],
         defaultEffort: "low",
+        images: true,
       },
     ]);
   });
@@ -207,7 +209,12 @@ describe("CodexProvider", () => {
           supportedReasoningEfforts: [{ reasoningEffort: "deep_dive", description: null }, { reasoningEffort: "max" }],
           defaultReasoningEffort: "max",
         },
-        { model: "gpt-7-mini", displayName: "GPT-7 mini", supportedReasoningEfforts: [{ effort: 3 }] },
+        {
+          model: "gpt-7-mini",
+          displayName: "GPT-7 mini",
+          supportedReasoningEfforts: [{ effort: 3 }],
+          inputModalities: ["text"],
+        },
       ],
     }));
     await provider.check();
@@ -223,7 +230,7 @@ describe("CodexProvider", () => {
         ],
         defaultEffort: "max",
       },
-      { id: "gpt-7-mini", name: "GPT-7 mini", isDefault: false, efforts: [], defaultEffort: null },
+      { id: "gpt-7-mini", name: "GPT-7 mini", isDefault: false, efforts: [], defaultEffort: null, images: false },
     ]);
   });
 
@@ -1524,6 +1531,28 @@ describe("CodexProvider", () => {
     expect(fake().calls("turn/start")[1]?.params).toMatchObject({ model: "m", effort: "low" });
   });
 
+  it("asks once with images, which the agent gets as local images after the prompt", async () => {
+    const { provider, fake } = setup();
+    await provider.check();
+    let input: unknown[] = [];
+    fake().onEphemeralTurn = (turn) => {
+      input = turn.input;
+      turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "A stone golem." });
+      turn.complete();
+    };
+    const images = ["/data/looks/l1/front.png", "/data/looks/l1/side.png"];
+    expect(await askOnce(provider, { cwd: "/data/looks/l1", instructions: "", prompt: "Look", images })).toBe(
+      "A stone golem.",
+    );
+    expect(input).toEqual([
+      { type: "text", text: "Look", text_elements: [] },
+      { type: "localImage", path: "/data/looks/l1/front.png" },
+      { type: "localImage", path: "/data/looks/l1/side.png" },
+    ]);
+    expect(fake().calls("thread/start")[0]?.params).toMatchObject({ ephemeral: true, sandbox: "read-only" });
+    expect(fake().calls("thread/start")[0]?.params).not.toHaveProperty("config");
+  });
+
   it("picks the agent's quickest model with low effort for a small ask, else its default model", () => {
     const model = (id: string, efforts: string[], isDefault = false) => ({
       id,
@@ -1544,6 +1573,29 @@ describe("CodexProvider", () => {
       effort: "minimal",
     });
     expect(quickChoice(status([]))).toEqual({});
+  });
+
+  it("picks the quickest model that looks at images when an ask has images, and none when no model does", () => {
+    const model = (id: string, images: boolean | undefined, isDefault = false) => ({
+      id,
+      name: id,
+      isDefault,
+      efforts: [{ id: "low", name: "Low" }],
+      defaultEffort: null,
+      ...(images === undefined ? {} : { images }),
+    });
+    const status = (models: ReturnType<typeof model>[]) => ({ models }) as unknown as AgentStatus;
+    const both = status([model("gpt-5.5", true, true), model("gpt-5.5-mini", false)]);
+    expect(quickChoice(both)).toEqual({ model: "gpt-5.5-mini", effort: "low" });
+    expect(quickChoice(both, { images: true })).toEqual({ model: "gpt-5.5", effort: "low" });
+    expect(
+      quickChoice(status([model("gpt-5.5", false, true), model("gpt-5.5-vision", true)]), { images: true }),
+    ).toEqual({ model: "gpt-5.5-vision", effort: "low" });
+    expect(
+      quickChoice(status([model("gpt-5.5", undefined, true), model("gpt-5.5-mini", undefined)]), { images: true }),
+    ).toEqual({ model: "gpt-5.5-mini", effort: "low" });
+    expect(quickChoice(status([model("gpt-5.5", false, true)]), { images: true })).toBeNull();
+    expect(quickChoice(status([]), { images: true })).toEqual({});
   });
 
   it("expires a request another client of Codex answered", async () => {

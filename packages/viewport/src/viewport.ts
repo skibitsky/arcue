@@ -63,6 +63,8 @@ export interface ScreenshotOptions {
    * draw ghosts over the view's settings; null draws none. A screenshot shows ghosts also while the clip plays.
    */
   ghosts?: Partial<GhostSettings> | null;
+  /** Draws the model lit, with the parts a view shows by default and without the skeleton, whatever the view shows. */
+  neutral?: boolean;
 }
 
 /** What decides a screenshot's ghosts. */

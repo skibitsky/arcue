@@ -76,6 +76,8 @@ export const agentModelSchema = z.object({
   efforts: z.array(agentEffortSchema),
   /** The effort the model uses when the person chose none, by its id. */
   defaultEffort: z.string().nullable(),
+  /** Whether the model looks at images; absent when the agent did not say. */
+  images: z.boolean().optional(),
 });
 
 export const agentStatusSchema = z.object({

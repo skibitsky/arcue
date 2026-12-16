@@ -79,6 +79,7 @@ import { exporterName, inspectMembers, inspectScene } from "./inspect";
 import { insideWithoutLinks } from "./links";
 import type { LostFile } from "./lost-files";
 import { findLostFiles, lostFiles, withMovedFiles } from "./lost-files";
+import { LOOK_SIZE, ModelLooks } from "./model-looks";
 import type { Retry, RetryKind, ShowAt } from "./open-asset";
 import { FIRST_RETRY_MS, findComment, LAST_RETRY_MS, OpenAsset, readRootFor } from "./open-asset";
 import { basename, dirname, joinPath, normalizePath, pathInside, relativePath } from "./paths";
@@ -302,6 +303,7 @@ export class ArcueCore {
   #chatStore: ChatStore | null = null;
   readonly #history: VersionHistory;
   readonly #assetKeys: AssetKeys;
+  readonly #looks: ModelLooks;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
   #holds = 0;
@@ -360,6 +362,12 @@ export class ArcueCore {
         this.#adoptSignIn(status);
       });
     }
+    this.#looks = new ModelLooks({
+      platform: options.platform,
+      database: () => this.#database,
+      agent: () => this.#lookAgent(),
+      log,
+    });
     this.#chats = new ChatService({
       platform: options.platform,
       store: () => this.#chatStore,
@@ -471,6 +479,7 @@ export class ArcueCore {
    */
   dispose(): void {
     this.#chats.dispose();
+    this.#looks.dispose();
     this.#history.dispose();
     for (const provider of this.#providers.values()) provider.dispose();
     for (const asset of this.#assets.values()) {
@@ -511,6 +520,7 @@ export class ArcueCore {
   #chatAsset(asset: OpenAsset): ChatAsset {
     const clock = this.#platform.clock;
     const platform = this.#platform;
+    const looks = this.#looks;
     return {
       id: asset.id,
       path: asset.path,
@@ -539,7 +549,6 @@ export class ArcueCore {
         const openComments = asset.session.review.comments.filter((comment) => comment.status === "sent").length;
         return { ...sceneFacts(asset.scene), files: names(files), openComments };
       },
-      look: null,
       get screen() {
         return describeScreen(asset, asset.scene, asset.viewState);
       },
@@ -557,7 +566,44 @@ export class ArcueCore {
         }
         return null;
       },
+      get look() {
+        const key = asset.session.review.asset.key;
+        return key === undefined || asset.scene === null ? null : looks.look(key, asset.scene);
+      },
     };
+  }
+
+  /** The agent that writes models' looks: the one new chats use, while the person set it up and it can chat. */
+  #lookAgent(): AgentProvider | null {
+    const [provider] = this.#providers.values();
+    if (!provider || this.#settings.current.agents?.[provider.id]?.connected !== true) return null;
+    return blockedBy(provider.status, provider.name) === null ? provider : null;
+  }
+
+  /** Starts writing the look of an open model with a key in the background, while a window shows its version. */
+  #lookAt(asset: OpenAsset | undefined): void {
+    const key = asset?.session.review.asset.key;
+    if (!asset || key === undefined || asset.ending || !this.#windows.has(asset.window)) return;
+    const { scene, version } = asset;
+    if (scene === null || version === null) return;
+    this.#looks.want({
+      key,
+      name: asset.name,
+      scene,
+      screenshot: async (camera) => {
+        const shot = await this.registry.execute("view.screenshot", {
+          assetId: asset.id,
+          width: LOOK_SIZE,
+          height: LOOK_SIZE,
+          time: { kind: "none" },
+          camera,
+          ghosts: null,
+          neutral: true,
+          version,
+        });
+        return shot.png;
+      },
+    });
   }
 
   #registerHandlers(): void {
@@ -690,12 +736,24 @@ export class ArcueCore {
       registry.handleCommand("agent.restart", async (args) => {
         await this.#agent(args.provider, (provider) => provider.restart());
       }),
-      registry.handleQuery("chat.get", (args) => this.#chats.get(args.chatId)),
+      registry.handleQuery("chat.get", (args) => {
+        const state = this.#chats.get(args.chatId);
+        const key = state.model?.asset;
+        if (key !== undefined) {
+          const shown = [...this.#assets.values()].filter((asset) => asset.session.review.asset.key === key);
+          this.#lookAt(shown.find((asset) => this.#windows.has(asset.window)));
+        }
+        return state;
+      }),
       registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.chatId, args.before)),
       registry.handleQuery("chat.list", (args) => this.#chats.list(args)),
-      registry.handleCommand("chat.send", (args) =>
-        this.#chats.send(args.chatId, args.assetId, args.text, args.when, args.itemId),
-      ),
+      registry.handleCommand("chat.send", (args) => {
+        const { assetId } = args;
+        if (assetId === null) throw new ArcueError("invalid-input", "Open a model to chat about it.");
+        const look = () => this.#lookAt(this.#assets.get(assetId));
+        look();
+        return this.#chats.send(args.chatId, assetId, args.text, args.when, args.itemId).finally(look);
+      }),
       registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.chatId)),
       registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.chatId, args.itemId)),
       registry.handleCommand("chat.unqueue", (args) => ({ queued: this.#chats.unqueue(args.chatId, args.id) })),
