@@ -426,8 +426,8 @@ function Conversation({
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
     );
     if (outgoing && !items.some((item) => item.id === outgoing.item.id)) items.push(outgoing.item);
-    return foldTurns(items, running);
-  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, running]);
+    return foldTurns(items);
+  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying]);
   useLayoutEffect(() => {
     if (!outgoing) return;
     pinned.current = true;

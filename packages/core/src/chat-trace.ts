@@ -59,6 +59,7 @@ export class ChatTrace {
   readonly #log: (line: string) => void;
   readonly #turns = new Map<string, TurnTrace>();
   readonly #started = new Map<string, number>();
+  readonly #finished = new Set<string>();
 
   constructor(clock: Clock, log: (line: string) => void) {
     this.#clock = clock;
@@ -101,10 +102,12 @@ export class ChatTrace {
         if (item.text !== "") this.text(chat, asset);
         return;
       case "step": {
+        if (this.#finished.has(key)) return;
         if (item.state === "running") {
           if (!this.#started.has(key)) this.#started.set(key, now);
           return;
         }
+        this.#finished.add(key);
         const since = this.#started.get(key) ?? now;
         this.#started.delete(key);
         const turn = this.#turns.get(chat);
@@ -149,6 +152,7 @@ export class ChatTrace {
       case "turn": {
         const turn = this.#turns.get(chat);
         this.#turns.delete(chat);
+        this.#forgetFinished(chat);
         this.#write(asset, {
           event: "turn",
           outcome: item.outcome,
@@ -180,6 +184,11 @@ export class ChatTrace {
   close(chat: string): void {
     this.#turns.delete(chat);
     for (const key of this.#started.keys()) if (key.startsWith(`${chat}\n`)) this.#started.delete(key);
+    this.#forgetFinished(chat);
+  }
+
+  #forgetFinished(chat: string): void {
+    for (const key of this.#finished) if (key.startsWith(`${chat}\n`)) this.#finished.delete(key);
   }
 
   #write(asset: string, record: TraceRecord): void {
