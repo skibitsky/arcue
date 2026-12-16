@@ -540,7 +540,7 @@ export class ArcueCore {
       commentText: (commentId) =>
         asset.session.review.comments.find((comment) => comment.id === commentId)?.text ?? null,
       startTurn: (cause, startedAt) => asset.startTurn(cause, startedAt),
-      endTurn: (message) => asset.endTurn(message, clock.now()),
+      endTurn: (cause) => asset.endTurn(cause, clock.now()),
       get version() {
         return asset.version;
       },
@@ -2076,7 +2076,9 @@ export class ArcueCore {
       meshes = meshesOf(scene).map((entry) => ({ mesh: entry.path, topology: entry.mesh.topology }));
       recording = true;
       const sources = this.#versionSources(asset, files);
-      const cause = own ?? asset.turnAt((await lastWritten(this.#platform, files, sources)) ?? loadStarted);
+      const local = own ?? asset.turnAt((await lastWritten(this.#platform, files, sources)) ?? loadStarted);
+      const key = asset.session.review.asset.key;
+      const cause = local?.kind === "chat" && key && this.#chats.workingInAnotherCore(key, local.chat) ? null : local;
       const outcome = await asset.session.run(async (review) => {
         if (!(await sameStats(this.#platform, files.stats))) return { next: null, result: "superseded" as const };
         const record: AssetVersion = {

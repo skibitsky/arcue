@@ -1,7 +1,7 @@
 import { FakeRpcError, type TurnScript } from "@arcue/agents/testing";
 import type { ChangeEntry, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { type ChatTest, newChatId, setupChat } from "./chat-test-support";
+import { type ChatTest, newChatId, secondChatCore, setupChat } from "./chat-test-support";
 import { ArcueCore } from "./core";
 import { OBJECT_GRACE_MS, sha256Of } from "./objects";
 import { HELD_VERSIONS } from "./open-asset";
@@ -472,6 +472,48 @@ async function untilTurn(test: ChatTest): Promise<void> {
 }
 
 describe("changes an agent makes", () => {
+  it.each(["here", "another core"])(
+    "leaves overlapping writes unattributed when the second chat runs in %s",
+    async (where) => {
+      const test = await chatSetup(() => undefined);
+      const { assetId } = test;
+      await test.send("Raise body", { itemId: "arcue:user:raise" });
+      await untilTurn(test);
+      test.clock.advance(500);
+      const middle = await exportVersion(test, assetId, raised(0.01));
+      const other = where === "here" ? test : await secondChatCore(test);
+      test.clock.advance(500);
+      await other.send("Read only, tell me the current height", { chatId: newChatId(), itemId: "arcue:user:read" });
+      await test.settle();
+      test.clock.advance(500);
+      const last = await exportVersion(test, assetId, raised(0.02));
+      const list = (await changes(test, assetId)).changes;
+      expect(list[0]).toMatchObject({ from: middle, to: last, cause: { kind: "outside" } });
+      expect(list[1]?.cause).toMatchObject({ kind: "chat", chat: test.chatId, message: "arcue:user:raise" });
+    },
+  );
+
+  it("does not mistake the end of one chat for another with the same message id", async () => {
+    const turns: TurnScript[] = [];
+    const test = await chatSetup((turn) => {
+      turns.push(turn);
+    });
+    const { assetId } = test;
+    const itemId = "arcue:user:same";
+    await test.send("Raise body", { itemId });
+    await untilTurn(test);
+    const other = newChatId();
+    await test.send("What height?", { chatId: other, itemId });
+    await test.settle();
+    turns[1]?.complete();
+    await test.untilIdle(other);
+    await exportVersion(test, assetId, raised(0.01));
+    expect((await changes(test, assetId)).changes[0]?.cause).toEqual({ kind: "outside" });
+    test.clock.advance(TURN_GRACE_MS + 1);
+    await exportVersion(test, assetId, raised(0.02));
+    expect((await changes(test, assetId)).changes[0]?.cause).toMatchObject({ kind: "chat", chat: test.chatId });
+  });
+
   it("makes one change of a turn's writes, named after the message that started it", async () => {
     let finish: () => void = () => undefined;
     const test = await chatSetup((turn) => {

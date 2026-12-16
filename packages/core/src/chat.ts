@@ -80,7 +80,7 @@ export interface ChatAsset {
    */
   startTurn(cause: ChatCause, startedAt: number): void;
   /** The agent's turn for the message ended, or never started. */
-  endTurn(message: string): void;
+  endTurn(cause: ChatCause): void;
 }
 
 /** A round the chat sent: its prompt for the agent, and the screenshots as absolute paths. */
@@ -1723,11 +1723,16 @@ export class ChatService {
       if (other === chat || other.closed || other.following || other.state.status === "idle") continue;
       if (other.turnModels.has(key)) return true;
     }
+    return this.workingInAnotherCore(key, chat.id);
+  }
+
+  /** A local turn alone cannot claim a write while a different core also works on the model. */
+  workingInAnotherCore(key: string, chatId: string): boolean {
     try {
-      return (this.#usable()?.workingOn(key, chat.id, this.#staleBefore()).length ?? 0) > 0;
+      return (this.#usable()?.workingOn(key, chatId, this.#staleBefore()).length ?? 0) > 0;
     } catch (error) {
       this.#options.log(`Arcue couldn't read which chats work on ${key}: ${String(error)}`);
-      return false;
+      return true;
     }
   }
 
@@ -1883,7 +1888,7 @@ export class ChatService {
       if (current) told.set(current.id, current);
       for (const asset of told.values()) {
         try {
-          asset.endTurn(cause.message);
+          asset.endTurn(cause);
         } catch (error) {
           if (!(error instanceof ArcueError && error.code === "not-found")) throw error;
         }

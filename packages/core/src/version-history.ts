@@ -159,6 +159,7 @@ export class VersionHistory {
     const sameTurn =
       cause?.kind === "chat" &&
       latest?.cause.kind === "chat" &&
+      latest.cause.chat === cause.chat &&
       latest.cause.message === cause.message &&
       latest.from !== null &&
       last !== undefined &&
