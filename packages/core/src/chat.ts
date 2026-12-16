@@ -1827,7 +1827,7 @@ export class ChatService {
       case "compacted":
         chat.compactions++;
         chat.dirty = true;
-        this.#saveSoon(chat);
+        this.#save(chat);
         return;
       case "turn-started": {
         const started = chat.inFlight?.itemId;

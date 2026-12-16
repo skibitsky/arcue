@@ -410,4 +410,40 @@ describe("chats from an earlier build", () => {
     expect(after.model).toMatchObject({ asset: key, name: "Hero.fbx" });
     expect(userTexts(after.items)).toEqual(["One", "Two"]);
   });
+
+  it("sends in a long chat with many models open without reading the chat's earlier messages", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 12; index++) files[`/work/game/Assets/Art/M${index}.fbx`] = fakeAsset(heroSpec);
+    const test = await setupChat({ files });
+    await test.send("First");
+    await test.untilIdle();
+    const db = test.sql();
+    let seq = Number(db.get("SELECT MAX(seq) AS seq FROM chat_block WHERE chat_id = ?", [test.chatId])?.seq) + 1;
+    for (let turn = 0; turn < 300; turn++) {
+      const items: ChatItem[] = [
+        { kind: "user", id: `u${turn}`, text: `Message ${turn}`, comments: [], delivery: "turn" },
+        { kind: "agent", id: `a${turn}`, text: `Reply ${turn}` },
+      ];
+      db.run("INSERT INTO chat_block (chat_id, seq, at, items) VALUES (?, ?, ?, ?)", [
+        test.chatId,
+        seq++,
+        1,
+        JSON.stringify(items),
+      ]);
+    }
+    const later = await restartChat(test);
+    for (const path of Object.keys(files)) await later.window.client.execute("asset.open", { path });
+    await later.state();
+    await test.settle();
+    const statements: string[] = [];
+    test.platform.failSql = (sql) => {
+      statements.push(sql);
+      return false;
+    };
+    await later.send("Taller", { itemId: "arcue:user:taller" });
+    await later.untilIdle();
+    test.platform.failSql = null;
+    expect(statements.filter((sql) => /FROM chat_block/.test(sql))).toEqual([]);
+    expect(contexts(test).at(-1)).toContain("Open in other tabs:");
+  });
 });
