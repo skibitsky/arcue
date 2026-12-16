@@ -1352,7 +1352,7 @@ export class ChatService {
     };
     let sent = withNotes(news);
     if (chat.stopWanted || chat.closed) return stopped();
-    if (!turn && thread.running) {
+    if (!turn && thread.running && folders.cwd === chat.cwd) {
       const steering = { ...lined, input, ...carried, itemId };
       chat.steeringNow = steering;
       this.#confirmed(chat);
@@ -1387,11 +1387,11 @@ export class ChatService {
         return "steer";
       }
       if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) return "queue";
-      if (thread.running) {
-        const queued: Queued = { id: this.#id("queued"), text, input, asset: key, ...carried, sentAs: itemId };
-        this.#enqueue(chat, queued, true);
-        return "queue";
-      }
+    }
+    if (!turn && thread.running) {
+      const queued: Queued = { id: this.#id("queued"), text, input, asset: key, ...carried, sentAs: itemId };
+      this.#enqueue(chat, queued, true);
+      return "queue";
     }
     if (!turn) {
       news = await this.#news(chat, thread, key, carried.comments, true);

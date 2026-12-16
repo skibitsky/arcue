@@ -17,6 +17,9 @@ import { fakeAsset, HERO, heroSpec, looseComment, openAsset, pinComment } from "
 const ROCK = "/work/props/Rock.fbx";
 const PROPS = { "/work/props/.git/HEAD": "ref: refs/heads/main", [ROCK]: fakeAsset(heroSpec) };
 const STRIKER = "/work/game/Assets/Art/Striker.fbx";
+/** A model in the hero's repository, so a message about it can go into a turn on the hero. */
+const NEAR_ROCK = "/work/game/Assets/Props/Rock.fbx";
+const NEAR = { [NEAR_ROCK]: fakeAsset(heroSpec) };
 const STRIKER_REVIEW = "/work/game/.arcue/reviews/Assets/Art/Striker.fbx";
 
 /** What Arcue added to each message the agent got, in order, of every Codex the test started. */
@@ -153,8 +156,8 @@ describe("a chat across models", () => {
   });
 
   it("gives a steer on another model its own model line, and takes it back with the steer when Codex never took it", async () => {
-    const { test, finish } = await held({ files: PROPS });
-    const rock = await openAsset(test, ROCK);
+    const { test, finish } = await held({ files: NEAR });
+    const rock = await openAsset(test, NEAR_ROCK);
     await test.send("On the hero", { itemId: "arcue:user:hero" });
     await test.settle();
     await expect(test.send("Also the rock", { assetId: rock, itemId: "arcue:user:rock" })).resolves.toEqual({
@@ -169,7 +172,7 @@ describe("a chat across models", () => {
     ]);
     expect(state.model).toMatchObject({ asset: rockKey, name: "Rock.fbx" });
     expect(contexts(test)[1]).toMatch(
-      /^<arcue-review>\nThe person is looking at "Rock.fbx" \("\/work\/props\/Rock.fbx"\)/,
+      /^<arcue-review>\nThe person is looking at "Rock.fbx" \("\/work\/game\/Assets\/Props\/Rock.fbx"\)/,
     );
     expect(contexts(test)[1]).toContain('"Rock.fbx", as its file describes it:');
     test.clock.advance(2_000);
@@ -203,8 +206,8 @@ describe("a chat across models", () => {
   });
 
   it("sends a steer Codex never took again with its round and what Arcue adds to it, once and as it is then", async () => {
-    const { test, finish } = await held({ files: PROPS });
-    const rock = await openAsset(test, ROCK);
+    const { test, finish } = await held({ files: NEAR });
+    const rock = await openAsset(test, NEAR_ROCK);
     await test.send("On the hero", { itemId: "arcue:user:hero" });
     await test.settle();
     const { commentId } = await test.core.client.execute("comment.create", pinComment(rock));
@@ -241,6 +244,33 @@ describe("a chat across models", () => {
     expect(state.items.find((item) => item.id === "arcue:user:rock")).toMatchObject({
       comments: [commentId],
       round: 1,
+    });
+  });
+
+  it("waits with a message about a model in another folder until the running turn ends, then starts a turn there", async () => {
+    const { test, finish } = await held({ files: PROPS });
+    const rock = await openAsset(test, ROCK);
+    await test.send("On the hero", { itemId: "arcue:user:hero" });
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(rock));
+    await expect(test.send("Now the rock", { assetId: rock, itemId: "arcue:user:rock" })).resolves.toEqual({
+      delivered: "queue",
+    });
+    const rockKey = await test.core.assetKey(rock);
+    let state = await test.state();
+    expect(test.fake().calls("turn/steer")).toHaveLength(0);
+    expect(state.queue).toMatchObject([{ text: "Now the rock", asset: rockKey }]);
+    expect(lines(state.items)).toEqual(["Hero.fbx"]);
+    finish();
+    await test.settle();
+    finish();
+    state = await test.untilIdle();
+    expect(test.fake().turns.map((turn) => turn.cwd)).toEqual(["/work/game", "/work/props"]);
+    expect(lines(state.items)).toEqual(["Hero.fbx", "Rock.fbx"]);
+    expect(state.items.find((item) => item.kind === "user" && item.text === "Now the rock")).toMatchObject({
+      delivery: "turn",
+      comments: [commentId],
+      asset: rockKey,
     });
   });
 

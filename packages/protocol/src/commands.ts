@@ -259,7 +259,7 @@ export const commands = {
   }),
   "chat.send": command({
     description:
-      'Send a message to an agent chat, with the comments in the queue of the asset on screen, which become a round, and what the person looks at. A message about another model than the one before adds a model line first. A chat id no chat has yet starts a new chat with this message. While a turn runs, "now" steers it and "queue" waits for it to end. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
+      'Send a message to an agent chat, with the comments in the queue of the asset on screen, which become a round, and what the person looks at. A message about another model than the one before adds a model line first. A chat id no chat has yet starts a new chat with this message. While a turn runs, "now" steers it and "queue" waits for it to end; a message about a model in another folder than the running turn waits too, since a turn works in one folder. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
     runsIn: "core",
     internal: true,
     input: z.object({
