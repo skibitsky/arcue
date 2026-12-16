@@ -128,7 +128,7 @@ export const DRIVER_STALE_MS = 30_000;
 const LOOK_GAP_MS = 5_000;
 /** How many chats a core keeps in memory, besides those that are busy. */
 const KEPT_CHATS = 50;
-/** How many finished items a chat holds before a window that opens it gets only its latest page again. */
+/** How many finished items a chat gains after it opened before a window that opens it gets only its latest page again. */
 const KEPT_ITEMS = 200;
 
 const UNREADABLE = "Arcue couldn't read this chat. Start a new chat to go on.";
@@ -269,6 +269,8 @@ interface Chat {
   blocks: { seq: number; at: number; items: ChatItem[] }[];
   /** The items the blocks have, of those the chat holds. */
   logged: Set<string>;
+  /** How many items of blocks the chat held as it opened, or as it last started again from its latest page. */
+  opened: number;
   /** The models messages were sent on since the last write, by permanent id, and when. */
   models: Map<string, number>;
   /** When the chat last changed as the list orders it. */
@@ -339,11 +341,10 @@ export class ChatService {
   get(chatId: string): ChatState {
     const why = this.#unusable();
     if (why !== null && this.#options.providers.length > 0) return this.#empty(chatId, why);
-    let chat = this.#current(chatId, false, true);
+    const chat = this.#current(chatId, false, true);
     if (chat === null) return this.#empty(chatId);
-    if (chat.logged.size > KEPT_ITEMS && !chat.following && chat.frozen === null && this.#settled(chat)) {
-      chat = this.#reload(chat);
-    }
+    const grown = chat.logged.size > chat.opened + KEPT_ITEMS;
+    if (grown && !chat.following && chat.frozen === null && this.#settled(chat)) this.#trim(chat);
     this.#flush(chat);
     return chat.state;
   }
@@ -696,6 +697,23 @@ export class ChatService {
     return fresh;
   }
 
+  /**
+   * Starts the chat again from its latest page, as it shows after it grew long, and gives windows the new state, unless
+   * that page holds all it has. The agent's conversation and what follows the blocks stay as they are.
+   */
+  #trim(chat: Chat): void {
+    const latest = this.#page(chat.id, null);
+    if (latest.items.length >= chat.logged.size) {
+      chat.opened = chat.logged.size;
+      return;
+    }
+    const after = chat.state.items.filter((item) => !chat.logged.has(item.id));
+    chat.logged = new Set(latest.items.map((item) => item.id));
+    chat.opened = chat.logged.size;
+    chat.state = { ...chat.state, items: [...latest.items, ...after], earlier: latest.earlier };
+    chat.buffered.push({ type: "reset", state: chat.state });
+  }
+
   /** Makes room for one more chat: puts away those that went longest unused, of those with nothing waiting. */
   #evict(): void {
     if (this.#chats.size < KEPT_CHATS) return;
@@ -760,6 +778,7 @@ export class ChatService {
       nextSeq: 0,
       blocks: [],
       logged: new Set(),
+      opened: 0,
       models: new Map(),
       updatedAt: now,
       needed: null,
@@ -818,6 +837,7 @@ export class ChatService {
     const latest = this.#page(chatId, null);
     chat.nextSeq = latest.next;
     for (const item of latest.items) chat.logged.add(item.id);
+    chat.opened = chat.logged.size;
     chat.state = { ...chat.state, title: record.title, items: latest.items, earlier: latest.earlier };
     const head = known ? this.#head(record) : NEWER;
     if (typeof head === "string") {

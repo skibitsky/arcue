@@ -1174,7 +1174,7 @@ describe("chat", () => {
     ).resolves.toEqual({ items: [], earlier: null });
   });
 
-  it("opens a chat that grew long since it opened from its latest page again", async () => {
+  it("opens a chat that grew long since it opened from its latest page again, in the same conversation", async () => {
     const test = await setup();
     for (let turn = 1; turn <= 70; turn++) {
       await test.send(`Message ${turn}`);
@@ -1188,14 +1188,42 @@ describe("chat", () => {
     expect(shown.items).toEqual(whole.slice(-shown.items.length));
     expect(shown.earlier).not.toBeNull();
     expect(test.changes.some((change) => change.type === "reset")).toBe(true);
+    const resets = test.changes.filter((change) => change.type === "reset").length;
+    await test.state();
+    expect(test.changes.filter((change) => change.type === "reset")).toHaveLength(resets);
     await test.send("Message 71");
     expect(userTexts((await test.untilIdle()).items).at(-1)).toBe("Message 71");
-    expect(
-      test
-        .fake()
-        .calls("thread/resume")
-        .map((call) => call.params),
-    ).toEqual([expect.objectContaining({ threadId: "thread-1" })]);
+    expect(test.fake().calls("thread/resume")).toEqual([]);
+    expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
+  });
+
+  it("shows a chat whose one turn holds over a page of items as it is at every look, in the same conversation", async () => {
+    let long = true;
+    const test = await setup({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (script) => {
+          if (long)
+            for (let i = 0; i < 230; i++)
+              script.item({ type: "agentMessage", id: `${script.turnId}-m${i}`, text: `Step ${i}` });
+          long = false;
+          script.complete();
+        };
+      },
+    });
+    await test.send("Do a long job");
+    await test.untilIdle();
+    await pump(test);
+    const resets = () => test.changes.filter((change) => change.type === "reset").length;
+    const before = resets();
+    for (let look = 0; look < 3; look++) expect((await test.state()).items).toHaveLength(232);
+    expect(resets()).toBe(before);
+    await test.send("Next");
+    await test.untilIdle();
+    await test.state();
+    expect(resets()).toBe(before);
+    expect(test.fake().calls("thread/resume")).toEqual([]);
+    expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
   });
 
   it("says so when Codex no longer has the earlier conversation", async () => {
