@@ -183,7 +183,7 @@ const agentInputSchema = z.object({
 });
 
 /** The part of a chat after its last block, as the database keeps it in `chat.head`. */
-const headSchema = z.looseObject({
+export const headSchema = z.looseObject({
   format: z.number().int().nonnegative(),
   queue: z.array(
     z.object({
