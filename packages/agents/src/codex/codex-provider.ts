@@ -33,6 +33,9 @@ import {
   threadResult,
   threadScoped,
   toolsStatus,
+  windowsSandboxReadiness,
+  windowsSandboxSetupCompleted,
+  windowsSandboxSetupStarted,
 } from "./codex-messages";
 import { problem, requestProblem } from "./codex-problems";
 import { CodexThread, type ThreadHost } from "./codex-thread";
@@ -71,6 +74,8 @@ interface Session {
   modelsRead?: symbol | null;
   /** True while Arcue checks whether Codex still answers. */
   probing?: boolean;
+  /** True when Codex runs on Windows, where its sandbox needs Windows to allow it once. */
+  windows?: boolean;
 }
 
 interface ThreadSettings {
@@ -156,6 +161,7 @@ export class CodexProvider implements AgentProvider {
     progress: null,
     bundled: false,
     ownSignIn: false,
+    windowsSandbox: null,
     models: [],
   };
   #session: Session | null = null;
@@ -176,6 +182,8 @@ export class CodexProvider implements AgentProvider {
   #accountAnswered = 0;
   #limits: RateLimitSnapshot | null = null;
   #ownSignIn = false;
+  /** True once the person chose to go on without the Windows sandbox, until Arcue starts again. */
+  #windowsSkipped = false;
 
   constructor(options: CodexProviderOptions) {
     this.#options = options;
@@ -262,6 +270,28 @@ export class CodexProvider implements AgentProvider {
     this.#limits = null;
     this.#update({ usage: null });
     await this.#readAccount(session).catch(() => undefined);
+  }
+
+  async setUpWindowsSandbox(): Promise<void> {
+    const session = await this.#ensure();
+    if (!session.windows || this.#status.windowsSandbox === "running") return;
+    this.#windowsSkipped = false;
+    this.#update({ windowsSandbox: "running" });
+    try {
+      const result = windowsSandboxSetupStarted.parse(
+        await session.rpc.request("windowsSandbox/setupStart", { mode: "elevated" }, { timeoutMs: PROBE_TIMEOUT_MS }),
+      );
+      if (!result.started) throw new Error("Codex didn't start its Windows sandbox setup.");
+    } catch (error) {
+      this.#log(`Codex didn't start its Windows sandbox setup: ${String(error)}`);
+      if (this.#session === session) this.#update({ windowsSandbox: "failed" });
+      throw new AgentProblemError(requestProblem(error));
+    }
+  }
+
+  skipWindowsSandbox(): void {
+    this.#windowsSkipped = true;
+    this.#update({ windowsSandbox: null });
   }
 
   async restart(): Promise<AgentStatus> {
@@ -560,7 +590,9 @@ export class CodexProvider implements AgentProvider {
         },
         { timeoutMs: INITIALIZE_TIMEOUT_MS },
       );
-      const version = versionOf(initializeResult.parse(result).userAgent);
+      const initialized = initializeResult.parse(result);
+      const version = versionOf(initialized.userAgent);
+      session.windows = initialized.platformOs === "windows";
       if (version !== null && olderThan(version, MINIMUM_CODEX_VERSION)) {
         throw new AgentProblemError(
           problem("outdated", `Arcue needs Codex ${MINIMUM_CODEX_VERSION} or later. Update Codex to chat.`),
@@ -589,7 +621,28 @@ export class CodexProvider implements AgentProvider {
     }
     this.#watchIdle(session);
     if (this.#status.state === "ready") void this.#readLimits(session);
+    void this.#readWindowsSandbox(session);
     return session;
+  }
+
+  /**
+   * Asks Codex whether its Windows sandbox needs Windows to allow it, on Windows only. A sandbox Codex leaves off, and a
+   * Codex that can't say, need nothing from the person.
+   */
+  async #readWindowsSandbox(session: Session): Promise<void> {
+    if (!session.windows) return;
+    let status: string;
+    try {
+      status = windowsSandboxReadiness.parse(
+        await session.rpc.request("windowsSandbox/readiness", undefined, { timeoutMs: PROBE_TIMEOUT_MS }),
+      ).status;
+    } catch (error) {
+      this.#log(`Codex didn't say whether its Windows sandbox is ready: ${String(error)}`);
+      return;
+    }
+    this.#log(`Codex's Windows sandbox: ${status}`);
+    if (this.#session !== session || this.#status.windowsSandbox === "running") return;
+    this.#update({ windowsSandbox: status === "updateRequired" && !this.#windowsSkipped ? "needed" : null });
   }
 
   /** Gives Codex Arcue's skill folders. A Codex that doesn't take them still chats, only without them. */
@@ -783,6 +836,23 @@ export class CodexProvider implements AgentProvider {
         if (!thread) return;
         session.threads.delete(thread.id);
         thread.lost(problem("stopped", "Codex closed this conversation."));
+        return;
+      }
+      case "windowsSandbox/setupCompleted": {
+        const parsed = windowsSandboxSetupCompleted.safeParse(params);
+        const succeeded = parsed.success && parsed.data.success;
+        this.#log(
+          succeeded
+            ? "Codex set up its Windows sandbox."
+            : `Codex's Windows sandbox setup failed: ${parsed.success ? (parsed.data.error ?? "no reason given") : "unreadable"}`,
+        );
+        if (this.#session !== session) return;
+        if (succeeded) {
+          this.#update({ windowsSandbox: null });
+          void this.#readWindowsSandbox(session);
+        } else {
+          this.#update({ windowsSandbox: this.#windowsSkipped ? null : "failed" });
+        }
         return;
       }
       case "deprecationNotice":
