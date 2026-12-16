@@ -1338,16 +1338,20 @@ export class ChatService {
     if (reviewFolder !== null && carried.round !== undefined) {
       input = withRoundImagesIn(input, roundFolder(reviewFolder, carried.round));
     }
-    const news = await this.#news(chat, thread, key, carried.comments, turn);
-    const notes = [
-      chat.briefing ? briefing(this.#tools, this.#settingsPath) : null,
-      chat.handoff === null
-        ? null
-        : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
-      chat.cutOff === null ? null : `Your previous reply was cut off when Arcue closed. It had said:\n${chat.cutOff}`,
-      ...news.notes,
-    ].filter((note) => note !== null);
-    const sent = { ...input, context: [...notes, input.context].filter((part) => part !== null).join("\n\n") };
+    let news = await this.#news(chat, thread, key, carried.comments, turn);
+    const withNotes = (told: Told): AgentInput => {
+      const notes = [
+        chat.briefing ? briefing(this.#tools, this.#settingsPath) : null,
+        chat.handoff === null
+          ? null
+          : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
+        chat.cutOff === null ? null : `Your previous reply was cut off when Arcue closed. It had said:\n${chat.cutOff}`,
+        ...told.notes,
+        input.context,
+      ];
+      return { ...input, context: notes.filter((part) => part !== null).join("\n\n") };
+    };
+    let sent = withNotes(news);
     if (chat.stopWanted || chat.closed) return stopped();
     if (!turn && thread.running) {
       const steering = { ...lined, input, ...carried, itemId };
@@ -1389,6 +1393,11 @@ export class ChatService {
         this.#enqueue(chat, queued, true);
         return "queue";
       }
+    }
+    if (!turn) {
+      news = await this.#news(chat, thread, key, carried.comments, true);
+      sent = withNotes(news);
+      if (chat.stopWanted || chat.closed) return stopped();
     }
     const user: ChatUserItem = { kind: "user", id: itemId, text, ...carried, ...about, delivery: "turn" };
     if (turn) this.#add(chat, user);

@@ -471,6 +471,44 @@ describe("two chats on one model", () => {
     finish();
   });
 
+  it("tells the agent and the person again in a turn that a message sent as the last turn ended starts", async () => {
+    const turns: TurnScript[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          turns.push(turn);
+        };
+      },
+    });
+    const second = newChatId();
+    await test.send("First chat");
+    await test.settle();
+    await test.send("Second chat", { chatId: second });
+    await test.settle();
+    await test.core.client.execute("comment.create", looseComment(test.assetId));
+    test.platform.beforeWrite = (path) => {
+      if (!path.endsWith("review.json")) return;
+      test.platform.beforeWrite = null;
+      turns[1]?.complete();
+      return pump(test);
+    };
+    await expect(test.send("Second chat again", { chatId: second })).resolves.toEqual({ delivered: "turn" });
+    await test.settle();
+    const shared = 'Another chat is also working on "Hero.fbx" now, so its files may change while you work.';
+    expect(turnContexts(test.fake()).map((context) => context.includes(shared))).toEqual([false, true, true]);
+    expect((await test.state(second)).items.map((item) => item.kind)).toEqual([
+      "model",
+      "user",
+      "notice",
+      "turn",
+      "user",
+      "notice",
+    ]);
+    for (const turn of turns.splice(0)) turn.complete();
+    await test.untilIdle();
+    await test.untilIdle(second);
+  });
+
   it("tells a chat in one core that a chat another core runs works on its model", async () => {
     const { test, finish } = await held();
     const other = newChatId();
