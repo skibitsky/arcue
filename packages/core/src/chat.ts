@@ -2777,7 +2777,7 @@ function instructions(tools: ToolServer | null, settings: string): string {
     "Run Blender from the PATH, or on macOS from /Applications/Blender.app/Contents/MacOS/Blender. When it isn't there, ask the person where it is rather than searching the disk.",
     ...(tools
       ? [
-          `Arcue's own tools, the ${tools.name} MCP server, reach this Arcue: use them to read comments, inspect the model, take screenshots and show a clip and frame. The arcue command can't reach Arcue from your sandbox.`,
+          `Arcue's own tools, the ${tools.name} MCP server, reach this Arcue: use them to read comments, inspect the model, take screenshots and show a clip and frame. Give them a model's absolute path, since the folder you work in follows the model on screen. The arcue command can't reach Arcue from your sandbox.`,
           ...(tools.guide
             ? [`Read the ${tools.guide} skill before you change the model or its files: it says how to work in Arcue.`]
             : []),

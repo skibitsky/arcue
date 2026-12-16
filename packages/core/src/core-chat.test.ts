@@ -465,6 +465,7 @@ describe("chat", () => {
     expect(thread.developerInstructions).toContain("Arcue's own tools, the arcue MCP server, reach this Arcue");
     expect(thread.developerInstructions).toContain("Read the arcue-app skill before you change the model");
     expect(thread.developerInstructions).toContain("call open_model with compare: true");
+    expect(thread.developerInstructions).toContain("Give them a model's absolute path");
 
     const without = await setup();
     await without.send("Hi");

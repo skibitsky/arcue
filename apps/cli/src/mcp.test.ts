@@ -426,6 +426,36 @@ describe("arcue mcp", () => {
       expect(starts).toBe(0);
     });
 
+    it("takes only absolute paths when kept to a core, since an agent chat's folder changes between messages", async () => {
+      const desktop = await startFakeCore(userData, {
+        file: BRIDGE_INFO_FILE,
+        kind: "desktop",
+        locks: 1,
+        answers: {
+          "asset.list": () => ({ assets: [] }),
+          "asset.openInView": () => ({ assetId: "a2", shown: "window" }),
+        },
+      });
+      fakes.push(desktop);
+      const client = await connect({ core: "desktop" });
+
+      const refused = await call(client, "open_model", { path: "Hero.fbx" });
+      const shown = await call(client, "open_model", { path: model });
+
+      expect(refused.isError).toBe(true);
+      expect(texts(refused)).toEqual([
+        "Hero.fbx is not an absolute path. Give the model's absolute path, as list_models gives it.",
+      ]);
+      expect(texts(shown)).toEqual(["Arcue shows Hero.fbx in the Arcue app as a2."]);
+      expect(requestsNamed(desktop, "asset.openInView")).toHaveLength(1);
+      expect(client.getInstructions()).toContain("absolute paths");
+      expect(client.getInstructions()).not.toContain(temp);
+      for (const tool of (await client.listTools()).tools) {
+        const path = (tool.inputSchema.properties as Record<string, { description?: string }> | undefined)?.path;
+        if (path) expect(path.description).toMatch(/^The model file's absolute path/);
+      }
+    });
+
     it("shows a model in the app it is kept to for a client that shows views, and offers that client no view", async () => {
       const browser = await serve();
       const desktop = await startFakeCore(userData, {
