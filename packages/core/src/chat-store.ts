@@ -90,11 +90,16 @@ export class ChatStore {
   /** Why the database keeps no chats, as when a failed update left it on a schema without them; null when it does. */
   readonly missing: string | null;
 
+  /** Whether the database names the keys that keys were handed over to, which a read-only older one may not. */
+  readonly #aliased: boolean;
+
   constructor(db: ArcueDatabase, core: string) {
     this.#db = db;
     this.core = core;
     const found = db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'chat_model'");
     this.missing = found ? null : (db.readOnly ?? "Arcue's data keeps no chats.");
+    this.#aliased =
+      db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'asset_alias'") !== undefined;
   }
 
   /** Why the database takes no writes, or null when it does. */
@@ -420,6 +425,15 @@ export class ChatStore {
     return row ? { path: text(row.path) } : null;
   }
 
+  /** The keys that models' keys among `ids` were handed over to, by the key handed over. */
+  aliases(ids: readonly string[]): Map<string, string> {
+    const found = new Map<string, string>();
+    if (!this.#aliased || ids.length === 0) return found;
+    const rows = this.#db.all(`SELECT id, to_id FROM asset_alias WHERE id IN (${marks(ids.length)})`, ids);
+    for (const row of rows) found.set(text(row.id), text(row.to_id));
+    return found;
+  }
+
   /** What the chat last told its agent of the model, as a write gave it; null when nothing. */
   briefed(id: string, asset: string): string | null {
     const row = this.#db.get("SELECT briefed_version FROM chat_model WHERE chat_id = ? AND asset_id = ?", [id, asset]);
@@ -448,8 +462,10 @@ export class ChatStore {
          WHERE driver IS NOT NULL AND driver != ? AND status != 'idle' AND driven_at >= ? AND id != ?
            AND deleted_at IS NULL
            AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(head) THEN head ELSE '{}' END, '$.working')
-                       WHERE json_each.value = ?)`,
-        [this.core, staleBefore, except, asset],
+                       WHERE json_each.value = ?${
+                         this.#aliased ? " OR json_each.value IN (SELECT id FROM asset_alias WHERE to_id = ?)" : ""
+                       })`,
+        [this.core, staleBefore, except, asset, ...(this.#aliased ? [asset] : [])],
       )
       .map((row) => text(row.id));
   }

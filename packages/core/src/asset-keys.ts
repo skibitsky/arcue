@@ -273,13 +273,20 @@ export class AssetKeys {
  * Hands a key over to the key that took its model's place, in the caller's transaction, as when a review replaced an
  * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another,
  * and the chats that worked on the model link to the kept key, a chat that linked to both keys once, from the first
- * time it worked on either to the last. Only a move that removed the key's review, or a new key for a model whose
- * place had no review any more, hands it over; a row left where another review with a key is now is dropped, as two
- * models never become one without that evidence.
+ * time it worked on either to the last, and `asset_alias` names the kept key for it, and for keys handed over to it
+ * before, so the chats' model lines that name it show the kept key. Only a move that removed the key's review, or a new
+ * key for a model whose place had no review any more, hands it over; a row left where another review with a key is now
+ * is dropped, as two models never become one without that evidence.
  */
 export function handOverKey(db: Database, key: string, to: string): void {
   if (key === to) return;
   db.run("DELETE FROM asset WHERE id = ?", [key]);
+  db.run("DELETE FROM asset_alias WHERE id = ?", [to]);
+  db.run("UPDATE asset_alias SET to_id = ? WHERE to_id = ?", [to, key]);
+  db.run("INSERT INTO asset_alias (id, to_id) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET to_id = excluded.to_id", [
+    key,
+    to,
+  ]);
   db.run(
     `INSERT INTO chat_model (chat_id, asset_id, first_at, last_at, briefed_version)
      SELECT chat_id, ?, first_at, last_at, briefed_version FROM chat_model WHERE asset_id = ?

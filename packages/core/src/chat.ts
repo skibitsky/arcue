@@ -674,7 +674,7 @@ export class ChatService {
   keyHandedOver(keys: readonly string[], to: string, chats: readonly string[]): void {
     for (const key of keys) {
       this.#handedOver.set(key, to);
-      for (const chat of this.#chats.values()) if (!chat.closed) this.#rekey(chat, key, to);
+      for (const chat of this.#chats.values()) if (!chat.closed) this.#rekey(chat, key, to, true);
     }
     const store = this.#usable();
     if (store === null) return;
@@ -687,11 +687,22 @@ export class ChatService {
     }
   }
 
-  /** Names the model by `to` instead of `key` in what the chat holds, and writes the chat when what it keeps changed. */
-  #rekey(chat: Chat, key: string, to: string): void {
+  /**
+   * Names the model by `to` instead of `key` in what the chat holds and shows, and with `write` writes the chat when
+   * what it keeps changed. Windows get the conversation again, with its model lines and messages on the kept key.
+   */
+  #rekey(chat: Chat, key: string, to: string, write: boolean): void {
     const rekey = <T extends { asset: string | null }>(entry: T): T =>
       entry.asset === key ? { ...entry, asset: to } : entry;
+    const keys = new Map([[key, to]]);
     let changed = false;
+    const items = withKeys(chat.state.items, keys);
+    if (items !== chat.state.items) {
+      changed ||= items.some((item, index) => item !== chat.state.items[index] && !chat.logged.has(item.id));
+      chat.state = { ...chat.state, items };
+      this.#push(chat, { type: "reset", state: chat.state }, false);
+    }
+    chat.blocks = chat.blocks.map((block) => ({ ...block, items: withKeys(block.items, keys) }));
     const queue = chat.queue.map(rekey);
     if (queue.some((entry, index) => entry !== chat.queue[index])) {
       chat.queue = queue;
@@ -725,10 +736,24 @@ export class ChatService {
     chat.briefed.delete(to);
     chat.newlyBriefed.delete(key);
     this.#refreshModel(chat);
-    if (changed && chat.stored && !chat.following && chat.frozen === null) {
+    if (write && changed && chat.stored && !chat.following && chat.frozen === null) {
       chat.dirty = true;
       this.#save(chat);
     }
+  }
+
+  /**
+   * Names models by the keys their keys were handed over to, as another core handed them over, in what the chat holds,
+   * without writing it: the core that writes the chat next writes the kept keys.
+   */
+  #followAliases(chat: Chat): void {
+    const keys = [
+      ...keysOf(chat.state.items),
+      ...chat.queue.flatMap((entry) => (entry.asset === null ? [] : [entry.asset])),
+      ...(chat.lineKey === null ? [] : [chat.lineKey]),
+      ...chat.turnModels.keys(),
+    ];
+    for (const [key, to] of this.#aliases(keys)) this.#rekey(chat, key, to, false);
   }
 
   /** Resolves once every write scheduled so far is done. */
@@ -1032,11 +1057,12 @@ export class ChatService {
     for (const item of latest.items) chat.logged.add(item.id);
     chat.opened = chat.logged.size;
     chat.state = { ...chat.state, title: record.title, items: latest.items, earlier: latest.earlier };
-    const head = known ? this.#head(record) : NEWER;
-    if (typeof head === "string") {
-      this.#freeze(chat, head);
+    const read = known ? this.#head(record) : NEWER;
+    if (typeof read === "string") {
+      this.#freeze(chat, read);
       return chat;
     }
+    const head = headWithKeys(read, this.#aliases(headKeys(read)));
     chat.cutOff = head.cutOff ?? null;
     chat.cwd = head.cwd ?? null;
     if (head.format >= 3) {
@@ -1141,11 +1167,34 @@ export class ChatService {
         }
       }
     }
+    const items = pages.flat();
     return {
-      items: pages.flat(),
+      items: withKeys(items, this.#aliases(keysOf(items))),
       earlier: more && cursor !== null ? cursorOf(cursor) : null,
       next: next ?? 0,
     };
+  }
+
+  /**
+   * The keys that keys among `keys` were handed over to, as this core handed them over or the database says, so that
+   * what names a model by a key it no longer has names it by its key now.
+   */
+  #aliases(keys: Iterable<string>): Map<string, string> {
+    const found = new Map<string, string>();
+    const asked: string[] = [];
+    for (const key of new Set(keys)) {
+      let to = key;
+      for (let hops = 0; hops < 8; hops++) to = this.#handedOver.get(to) ?? to;
+      if (to !== key) found.set(key, to);
+      else asked.push(key);
+    }
+    if (asked.length === 0) return found;
+    try {
+      for (const [key, to] of this.#store?.aliases(asked) ?? []) found.set(key, to);
+    } catch (error) {
+      this.#options.log(`Arcue couldn't read which keys models took: ${String(error)}`);
+    }
+    return found;
   }
 
   /** The messages that never reached the agent, as the conversation shows them, unless it already does. */
@@ -1637,8 +1686,7 @@ export class ChatService {
    */
   #modelOf(chat: Chat, named: string | null): ChatModel | null {
     if (named === null) return null;
-    let key = named;
-    for (let hops = 0; hops < 8; hops++) key = this.#handedOver.get(key) ?? key;
+    const key = this.#aliases([named]).get(named) ?? named;
     const asset = this.#options.asset(key);
     if (asset) return { asset: key, name: asset.name, path: asset.path };
     let path: string | null = null;
@@ -2471,7 +2519,10 @@ export class ChatService {
       this.#options.listed(summary);
     } else this.#options.removed(chatId);
     const held = elsewhere ? this.#chats.get(chatId) : undefined;
-    if (held && !held.closed) this.#refreshModel(held);
+    if (held && !held.closed) {
+      this.#followAliases(held);
+      this.#refreshModel(held);
+    }
   }
 
   /** Notes where windows saw a model; one that another core moved since moves in this core's windows too. */
@@ -2650,6 +2701,56 @@ function lineIdOf(itemId: string): string {
 function withoutLine(message: Queued): Queued {
   const { line: _line, ...rest } = message;
   return rest;
+}
+
+/** The keys of the models that items name. */
+function keysOf(items: readonly ChatItem[]): string[] {
+  return items.flatMap((item) =>
+    (item.kind === "model" || item.kind === "user") && item.asset !== undefined ? [item.asset] : [],
+  );
+}
+
+/** The items with each key that `keys` names as handed over replaced by the key it was handed over to. */
+function withKeys(items: ChatItem[], keys: ReadonlyMap<string, string>): ChatItem[] {
+  if (keys.size === 0) return items;
+  let changed = false;
+  const next = items.map((item) => {
+    if (item.kind !== "model" && item.kind !== "user") return item;
+    const to = item.asset === undefined ? undefined : keys.get(item.asset);
+    if (to === undefined) return item;
+    changed = true;
+    return { ...item, asset: to };
+  });
+  return changed ? next : items;
+}
+
+/** The keys of the models a chat's head names, in its waiting messages, items and model line. */
+function headKeys(head: Head): string[] {
+  const named = (value: unknown): string[] => {
+    if (typeof value !== "object" || value === null || !("asset" in value)) return [];
+    return typeof value.asset === "string" ? [value.asset] : [];
+  };
+  return [
+    ...head.queue.flatMap((entry) => (entry.asset === null ? [] : [entry.asset])),
+    ...head.items.flatMap(named),
+    ...(head.asset === undefined ? [] : [head.asset]),
+  ];
+}
+
+/** The head with each key that `keys` names as handed over replaced by the key it was handed over to. */
+function headWithKeys(head: Head, keys: ReadonlyMap<string, string>): Head {
+  if (keys.size === 0) return head;
+  const key = (value: string): string => keys.get(value) ?? value;
+  return {
+    ...head,
+    queue: head.queue.map((entry) => (entry.asset === null ? entry : { ...entry, asset: key(entry.asset) })),
+    items: head.items.map((item) =>
+      typeof item === "object" && item !== null && "asset" in item && typeof item.asset === "string"
+        ? { ...item, asset: key(item.asset) }
+        : item,
+    ),
+    ...(head.asset === undefined ? {} : { asset: key(head.asset) }),
+  };
 }
 
 /** The waiting messages as a chat's head keeps them. */

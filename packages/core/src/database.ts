@@ -82,6 +82,14 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
       CREATE INDEX chat_model_asset ON chat_model (asset_id, last_at DESC);
     `),
+  (db) =>
+    db.exec(`
+      CREATE TABLE asset_alias (
+        id TEXT PRIMARY KEY,
+        to_id TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX asset_alias_to ON asset_alias (to_id);
+    `),
 ];
 
 /** Why a database takes no writes, as a write that it refuses says to the person. */

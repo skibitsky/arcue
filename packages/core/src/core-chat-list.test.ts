@@ -1,8 +1,9 @@
 import type { TurnScript } from "@arcue/agents/testing";
-import type { ChatSummary } from "@arcue/protocol";
+import type { ChatItem, ChatSummary } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import {
   type ChatTest,
+  modelLine,
   newChatId,
   pump,
   restartChat,
@@ -454,6 +455,50 @@ describe("a chat's models when their keys change", () => {
       .all("SELECT DISTINCT asset_id FROM chat_model")
       .map((row) => row.asset_id);
     expect(keys).toEqual([key]);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("shows a chat's model lines by the key its model took, in both cores and after a restart, without a second line", async () => {
+    const test = await setupChat();
+    await test.send("Fix the knee", { itemId: "arcue:user:knee" });
+    await test.untilIdle();
+    const before = await test.core.assetKey(test.assetId);
+    const second = await secondChatCore(test);
+    expect((await second.state()).items[0]).toEqual(modelLine("arcue:user:knee", before));
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.settle();
+    await test.platform.remove(HERO_REVIEW);
+    const assetId = await openAsset(test, HERO);
+    const seen = test.changes.length;
+    const key = await test.core.assetKey(assetId);
+    expect(key).not.toBe(before);
+
+    const lineKeys = (items: readonly ChatItem[]) =>
+      items.flatMap((item) => (item.kind === "model" ? [item.asset] : []));
+    const reset = test.changes.slice(seen).find((change) => change.type === "reset");
+    expect(reset?.type === "reset" ? lineKeys(reset.state.items) : null).toEqual([key]);
+    const state = await test.state();
+    expect(lineKeys(state.items)).toEqual([key]);
+    expect(state.items.find((item) => item.kind === "user")).toMatchObject({ asset: key });
+    expect(state.model).toEqual({ asset: key, name: "Hero.fbx", path: HERO });
+    await test.settle();
+    expect(storedChat(test.sql(), test.chatId)?.head.asset).toBe(key);
+    await pump(test);
+    expect(lineKeys((await second.state()).items)).toEqual([key]);
+    expect((await second.state()).model?.asset).toBe(key);
+
+    test.clock.advance(1_000);
+    await test.send("Back on it", { assetId });
+    await test.untilIdle();
+    expect(lineKeys((await test.state()).items)).toEqual([key]);
+    const later = await restartChat(test);
+    const restarted = await later.state();
+    expect(lineKeys(restarted.items)).toEqual([key]);
+    expect(restarted.items.filter((item) => item.kind === "user").map((item) => item.asset)).toEqual([key, key]);
+    expect(restarted.model).toEqual({ asset: key, name: "Hero.fbx", path: HERO });
+    await later.send("After a restart");
+    await later.untilIdle();
+    expect(lineKeys((await later.state()).items)).toEqual([key]);
     expect(test.errors).toEqual([]);
   });
 
