@@ -10,7 +10,7 @@ import { queuedComments } from "../store/history";
 import { useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { AgentPicker, useMinute } from "./AgentMenu";
-import { AgentSetup, DownloadButton, SigningIn } from "./AgentSetup";
+import { AgentSetup, asksWindows, DownloadButton, SigningIn } from "./AgentSetup";
 import { CommentChip, Fold, Item, type ItemContext, useElapsed } from "./ChatItems";
 import { RoundHistory } from "./CommentsPanel";
 import { foldTurns } from "./chat-turns";
@@ -73,7 +73,7 @@ export function ChatPanel({
   }, [agents, provider]);
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
-  const setup = status !== null && (!connected || status.state === "missing" || status.windowsSandbox !== null);
+  const setup = status !== null && (!connected || status.state === "missing" || asksWindows(status, connected));
   const limit = useMemo(() => trailingLimit(state), [state]);
   const [triedAgain, setTriedAgain] = useState<string | null>(null);
   const [boxFocus, setBoxFocus] = useState(0);
