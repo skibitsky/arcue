@@ -5,7 +5,7 @@ type TurnItem = Extract<ChatItem, { kind: "turn" }>;
 /** A run of the agent's steps between the messages around it, folded under one line. */
 export interface ChatFold {
   kind: "fold";
-  /** The id of its first item, so a fold the person opened stays open while it grows. */
+  /** The id of its first step, so a fold the person opened stays open while it grows. */
   id: string;
   items: ChatItem[];
   /** How many of them are steps, how many of those failed, and how many never finished in a turn that completed. */
@@ -19,7 +19,8 @@ export type ChatEntry = { kind: "item"; item: ChatItem } | ChatFold;
 /**
  * The conversation as the chat shows it, in the order it happened: the agent's words, the person's messages, Arcue's
  * notices and what waits for the person show where they came, and each run of steps between them folds under one
- * line. A turn that had steps ends with its own line, which says how long the agent worked.
+ * line. A turn that had steps ends with its own line, which says how long the agent worked. The agent's messages that
+ * have no words yet, or never got any, show nothing.
  */
 export function foldTurns(items: readonly ChatItem[]): ChatEntry[] {
   const entries: ChatEntry[] = [];
@@ -27,12 +28,13 @@ export function foldTurns(items: readonly ChatItem[]): ChatEntry[] {
   let folds: ChatFold[] = [];
   const close = () => {
     const steps = run.filter((item) => item.kind === "step");
-    if (steps.length === 0) {
+    const [first] = steps;
+    if (first === undefined) {
       for (const item of run) entries.push({ kind: "item", item });
     } else {
       const fold: ChatFold = {
         kind: "fold",
-        id: `fold:${run[0]?.id}`,
+        id: `fold:${first.id}`,
         items: run,
         steps: steps.length,
         failed: steps.filter((step) => step.state === "failed").length,
@@ -50,6 +52,7 @@ export function foldTurns(items: readonly ChatItem[]): ChatEntry[] {
     folds = [];
   };
   for (const item of items) {
+    if (item.kind === "agent" && item.text.trim() === "") continue;
     if (item.kind === "user" && item.delivery === "turn") end(null);
     if (item.kind === "turn") {
       end(item);
@@ -62,6 +65,16 @@ export function foldTurns(items: readonly ChatItem[]): ChatEntry[] {
   }
   end(null);
   return entries;
+}
+
+/** Whether two folds show the same: the same items, so a fold that did not change need not render again. */
+export function sameFold(a: ChatFold, b: ChatFold): boolean {
+  return (
+    a.id === b.id &&
+    a.stopped === b.stopped &&
+    a.items.length === b.items.length &&
+    a.items.every((item, index) => item === b.items[index])
+  );
 }
 
 /** Whether an item shows outside the folds: what the agent and the person said, what waits for them, and notices. */

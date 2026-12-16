@@ -191,4 +191,29 @@ describe("command titles", () => {
     expect(titleOf(zsh("echo done\\;blender -b hero.blend"))).toBe("Ran a command");
     expect(titleOf(zsh("blender \\\n  -b hero.blend"))).toBe("Worked in Blender");
   });
+
+  it("finds the commands after heredocs written in other ways, and after a `<<` that starts none", () => {
+    expect(titleOf(zsh("cat >fix.py <<\\PY\nimport bpy\nPY\nblender -b -P fix.py"))).toBe("Worked in Blender");
+    expect(titleOf(zsh("cat >fix.py <<'PY'\r\nimport bpy\r\nPY\r\nblender -b -P fix.py\r\n"))).toBe(
+      "Worked in Blender",
+    );
+    expect(titleOf(zsh("echo $((1 << 2))\nblender -b -P fix.py"))).toBe("Worked in Blender");
+  });
+
+  it("looks past programs that run another one", () => {
+    expect(titleOf(zsh("timeout 120 blender -b hero.blend -P fix.py"))).toBe("Worked in Blender");
+    expect(titleOf(zsh("xvfb-run -a -s '-screen 0 1280x720x24' blender -P fix.py"))).toBe("Worked in Blender");
+    expect(titleOf(zsh("exec blender -b hero.blend"))).toBe("Worked in Blender");
+    expect(titleOf(zsh("if false; then ls; elif true; then blender -b x.blend; fi"))).toBe("Worked in Blender");
+    expect(titleOf(zsh("until blender -b x.blend -P fix.py; do sleep 1; done"))).toBe("Worked in Blender");
+    expect(titleOf(zsh("timeout 5 python3 measure.py"))).toBe("Ran measure.py");
+    expect(titleOf(zsh("timeout 5 sleep 1"))).toBe("Ran a command");
+  });
+
+  it("names a huge script quickly, reading only its start", () => {
+    const script = `blender -b hero.blend -P fix.py\n${"echo 'x'; ".repeat(150_000)}`;
+    const started = Date.now();
+    expect(titleOf(zsh(script))).toBe("Worked in Blender");
+    expect(Date.now() - started).toBeLessThan(500);
+  });
 });
