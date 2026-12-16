@@ -1,6 +1,6 @@
 import type { AssetVersion, Comment } from "@arcue/protocol";
-import type { SceneDescription, SpatialAnchor } from "@arcue/scene";
-import { describeParts } from "@arcue/scene";
+import type { Mesh, SceneDescription, SpatialAnchor, Vec3 } from "@arcue/scene";
+import { composeScene, decodeRanges, defaultViewBounds, describeParts, topologyFingerprint } from "@arcue/scene";
 import { describe, expect, it } from "vitest";
 import { Reanchorer } from "./reanchor";
 import { anchorRestPositions, meshesOf } from "./scene-lookup";
@@ -56,7 +56,61 @@ function reanchor(next: SceneDescription, comment: Comment): Comment {
   return new Reanchorer([version("v1", v1), version("v2", next)], "v2", next).reanchor(comment);
 }
 
+function splitEveryCorner(mesh: Mesh): Mesh {
+  const sourceVertex = mesh.indices;
+  const indices = Uint32Array.from(sourceVertex, (_, i) => i);
+  const positions = Float32Array.from({ length: indices.length * 3 }, (_, i) => {
+    const vertex = sourceVertex[Math.floor(i / 3)] ?? 0;
+    return mesh.positions[vertex * 3 + (i % 3)] ?? 0;
+  });
+  return {
+    ...mesh,
+    indices,
+    sourceVertex,
+    positions,
+    normals: new Float32Array(positions.length),
+    topology: topologyFingerprint({ indices, sourceVertex, sourceVertexCount: mesh.sourceVertexCount }),
+  };
+}
+
+function exhaustiveRegion(grid: Mesh, points: readonly Vec3[], radius: number) {
+  const positions = Array.from({ length: grid.sourceVertexCount }, (_, index) => {
+    const [x = 0, y = 0, z = 0] = grid.restPositions.subarray(index * 3, index * 3 + 3);
+    return [x, y, z] as const;
+  });
+  const selected = new Set<number>();
+  for (const [x, y, z] of points) {
+    const distances = positions.map(([a, b, c]) => Math.hypot(x - a, y - b, z - c));
+    const nearest = Math.min(...distances);
+    if (nearest <= radius) selected.add(distances.indexOf(nearest));
+  }
+  const counts = Array.from(
+    { length: grid.indices.length / 3 },
+    (_, i) => grid.indices.subarray(i * 3, i * 3 + 3).filter((vertex) => selected.has(vertex)).length,
+  );
+  const minCorners = counts.includes(3) ? 3 : 1;
+  const vertices = [...selected].sort((a, b) => a - b);
+  return {
+    vertices,
+    triangles: counts.flatMap((count, i) => (count >= minCorners ? [i] : [])),
+    positions: vertices.map((index) => positions[index]),
+  };
+}
+
 describe("Reanchorer", () => {
+  it("preserves source vertices and weights when the renderer splits every corner at a seam", () => {
+    const next = fakeScene({ meshes: [body({ offset: [0, 0, 1] })] });
+    next.meshes = next.meshes.map(splitEveryCorner);
+    for (const target of [pin, region]) {
+      const original = commentOn(v1, "v1", target);
+      expect(reanchor(next, original)).toEqual({
+        ...original,
+        anchorVersion: "v2",
+        anchorRestPositions: original.anchorRestPositions.map(([x, y]) => [x, y, 1]),
+      });
+    }
+  });
+
   it("keeps the anchor exactly when the topology matches, and takes the new rest positions", () => {
     const v2 = fakeScene({ meshes: [body({ offset: [0, 0, 0.5] })] });
     const moved = reanchor(v2, commentOn(v1, "v1", pin));
@@ -135,6 +189,70 @@ describe("Reanchorer", () => {
     }
   });
 
+  it.each([2, 12])("maps paint to the surface past closer loose vertices on a %i-wide grid", (grid) => {
+    const before = fakeScene({ meshes: [body({ grid })] });
+    const next = fakeScene({ meshes: [body({ grid, offset: [0, 0, 0.01] })] });
+    const [previous] = before.meshes;
+    const [mesh] = next.meshes;
+    if (!previous || !mesh) throw new Error("Missing grid.");
+    const count = mesh.sourceVertexCount;
+    mesh.restPositions = Float32Array.of(...previous.restPositions, ...mesh.restPositions);
+    mesh.sourceVertex = mesh.sourceVertex.map((vertex) => vertex + count);
+    mesh.sourceVertexCount = 2 * count;
+    mesh.topology = topologyFingerprint(mesh);
+    next.bounds = defaultViewBounds(next.meshes, next.parts);
+    const original = commentOn(before, "v1", {
+      kind: "region",
+      mesh: "Hero/Body",
+      vertices: [[0, count - 1]],
+      triangles: [[0, previous.indices.length / 3 - 1]],
+    });
+    const index = new Reanchorer([version("v1", before), version("v2", next)], "v2", next);
+    expect(index.reanchor(original)).toMatchObject({
+      anchorState: "moved",
+      target: { ...original.target, vertices: [[count, 2 * count - 1]] },
+    });
+  });
+
+  it.each([
+    { seed: 136, grid: 21 },
+    { seed: 529, grid: 41 },
+  ])("matches exhaustive region mapping before and after indexing, seed $seed", ({ seed, grid }) => {
+    const before = fakeScene({ meshes: [body({ grid: 16, size: 15 })] });
+    const next = fakeScene({ meshes: [body({ grid, size: 20, flip: true })] });
+    const [previous] = before.meshes;
+    const [source] = next.meshes;
+    if (!source || !previous) throw new Error("Missing grid.");
+    let state = seed;
+    const quarterStep = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 30) / 4;
+    };
+    for (let vertex = 0; vertex < previous.sourceVertexCount; vertex++) {
+      previous.restPositions.set([(vertex % 16) + quarterStep(), Math.floor(vertex / 16), quarterStep()], vertex * 3);
+    }
+    previous.positions.set(previous.restPositions);
+    before.bounds = defaultViewBounds(before.meshes, before.parts);
+    next.meshes = next.meshes.map(splitEveryCorner);
+    const index = new Reanchorer([version("v1", before), version("v2", next)], "v2", next);
+    for (const count of [127, 128, 127]) {
+      const firstOutside = previous.indices.findIndex((vertex) => vertex >= count);
+      const original = commentOn(before, "v1", {
+        kind: "region",
+        mesh: pin.mesh,
+        triangles: [[0, Math.floor(firstOutside / 3) - 1]],
+        vertices: [[0, count - 1]],
+      });
+      const expected = exhaustiveRegion(source, original.anchorRestPositions, 0.02 * Math.hypot(20, 20));
+      const moved = index.reanchor(original);
+      if (moved.target?.kind !== "region") throw new Error("Expected a region.");
+      expect(moved.anchorState).toBe("moved");
+      expect([...decodeRanges(moved.target.vertices)], `${count} vertices`).toEqual(expected.vertices);
+      expect([...decodeRanges(moved.target.triangles)], `${count} vertices`).toEqual(expected.triangles);
+      expect(moved.anchorRestPositions).toEqual(expected.positions);
+    }
+  });
+
   it("reanchors a tiny region without paying the coordinate work of building a spatial index", () => {
     const next = fakeScene({ meshes: [body({ grid: 64, size: 2 })] });
     const mesh = next.meshes[0];
@@ -192,12 +310,72 @@ describe("Reanchorer", () => {
     expect(reanchor(v2, commentOn(v1, "v1", region)).anchorState).toBe("detached");
   });
 
-  it("detaches at 2% of the model's size, the diagonal of its bounds", () => {
-    const threshold = 0.02 * Math.hypot(2, 2);
-    const near = fakeScene({ meshes: [body({ grid: 4, offset: [0, 0, threshold * 0.95] })] });
-    const far = fakeScene({ meshes: [body({ grid: 4, offset: [0, 0, threshold * 1.05] })] });
-    expect(reanchor(near, commentOn(v1, "v1", pin)).anchorState).toBe("moved");
-    expect(reanchor(far, commentOn(v1, "v1", pin)).anchorState).toBe("detached");
+  it.each([0.09999, 0.1, 0.10001])("keeps hits up to 2% of the bounds diagonal, distance %s m", (z) => {
+    const before = fakeScene({ meshes: [body({ offset: [0, 0, z] })] });
+    const next = fakeScene({
+      meshes: [body({ grid: 4, size: 3 }), body({ name: "Base", size: 3, offset: [0, 1, 0] })],
+    });
+    expect(next.bounds).toEqual({ min: [0, 0, 0], max: [3, 4, 0] });
+    next.meshes = next.meshes.map(splitEveryCorner);
+    const index = new Reanchorer([version("v1", before), version("v2", next)], "v2", next);
+    for (const target of [pin, region]) {
+      const original = commentOn(before, "v1", target);
+      const result = index.reanchor(original);
+      if (z > 0.1) {
+        expect(result).toEqual({ ...original, anchorState: "detached" });
+      } else {
+        const vertices =
+          target.kind === "surface"
+            ? [5, 6, 9]
+            : [
+                [0, 1],
+                [4, 5],
+              ];
+        expect(result).toEqual({
+          ...original,
+          anchorState: "moved",
+          anchorVersion: "v2",
+          target: { ...target, vertices },
+          anchorRestPositions: original.anchorRestPositions.map(([x, y]) => [x, y, 0]),
+        });
+      }
+    }
+  });
+
+  it("waits for a missing member and follows its surface even with repeated attachments and identical names", () => {
+    const file = "Gear/Shell.fbx";
+    const composed = (scene: SceneDescription | null) =>
+      composeScene(v1, {
+        animations: [],
+        attach: [
+          { member: { file: "Other/Shell.fbx", scene: v1 }, bone: null, node: null },
+          ...(scene
+            ? [null, scene.meshes[0]?.name ?? null].map((node) => ({ member: { file, scene }, bone: null, node }))
+            : []),
+        ],
+        hidden: [],
+        materials: {},
+      });
+    const before = composed(v1);
+    const absent = composed(null);
+    const back = composed(fakeScene({ meshes: [body({ name: "Torso", offset: [0, 0, 0.01] })] }));
+    const versions = [version("v1", before), version("v2", absent)];
+    const missing = new Reanchorer(versions, "v2", absent);
+    const restored = new Reanchorer([...versions, version("v3", back)], "v3", back);
+    for (const target of [pin, region]) {
+      const original = commentOn(before, "v1", { ...target, mesh: `${file}//Hero/Body` });
+      const held = missing.reanchor(original);
+      expect(held).toBe(original);
+      const moved = restored.reanchor(held);
+      expect(moved).toEqual({
+        ...original,
+        anchorVersion: "v3",
+        anchorState: "moved",
+        target: { ...target, mesh: `${file}//Hero/Torso` },
+        anchorRestPositions: original.anchorRestPositions.map(([x, y]) => [x, y, 0.01]),
+      });
+      expect(restored.reanchor(moved)).toBe(moved);
+    }
   });
 
   it("finds a renamed mesh by searching every mesh", () => {

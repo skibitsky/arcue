@@ -3,25 +3,15 @@ import "@arcue/ui/tokens.css";
 import "@arcue/ui/base.css";
 import "@arcue/ui/workspace.css";
 import "./desktop.css";
-import type { CoreChannel, CoreClient } from "@arcue/protocol";
+import type { CoreChannel } from "@arcue/protocol";
 import { portEndpoint } from "@arcue/protocol";
-import type { WorkspaceStore } from "@arcue/ui";
 import { handlingMessage, inTextField, Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import type { DesktopBridge } from "../shared/ipc";
 import { CORE_PORT_MESSAGE } from "../shared/ipc";
 import { UpdateButton } from "./UpdateButton";
 import { WindowHost } from "./window-host";
-
-declare global {
-  interface Window {
-    arcueDesktop: DesktopBridge;
-    /** For tests and agents: this window's core client, workspace store and the app's update. */
-    arcueWindow: { client: CoreClient; store: WorkspaceStore; update: WindowHost["update"] };
-  }
-}
 
 /**
  * The window's channel to the core, which runs in a utility process. Electron delivers a message whose buffers a window

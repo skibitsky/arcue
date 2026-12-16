@@ -6,5 +6,5 @@
     "types": ["node"],
     "allowImportingTsExtensions": true
   },
-  "include": ["*.ts", "e2e", "src/**/*.test.ts"]
+  "include": ["*.ts", "e2e", "src/web-host.ts", "src/**/*.test.ts"]
 }

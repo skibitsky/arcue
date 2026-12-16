@@ -3,8 +3,7 @@ import { ArcueError, COMPOSITION_VERSION, joinsByName } from "@arcue/protocol";
 import { memberPath, splitMemberPath } from "@arcue/scene";
 import { CHANGES_FOLDER } from "./change-log";
 import { readComposition, serializeComposition, withRewrittenPaths, writtenPaths } from "./composition-file";
-import { insideWithoutLinks } from "./links";
-import { basename, dirname, joinPath, pathInside, relativePath, stemOf } from "./paths";
+import { basename, dirname, joinPath, relativePath, stemOf } from "./paths";
 import type { Platform } from "./platform";
 import type { ReviewLocation } from "./review-store";
 import {
@@ -13,13 +12,11 @@ import {
   compositionFilePath,
   isNewerFormat,
   parseReview,
-  prepareArcueFolder,
-  removeReviewFile,
   reviewFilePath,
   savedReview,
   serializeReview,
-  writeReviewFile,
 } from "./review-store";
+import type { ReviewWriter } from "./review-writer";
 
 /** A review folder to move from one model's path to another's. */
 export interface ReviewMove {
@@ -53,8 +50,9 @@ export interface MovedKeys {
  * lock since a review moves only inside its reviews root, and records the keys it returns with `AssetKeys.moved`
  * before it lets go.
  */
-export async function moveReview(platform: Platform, move: ReviewMove): Promise<MovedKeys> {
+export async function moveReview(platform: Platform, writer: ReviewWriter, move: ReviewMove): Promise<MovedKeys> {
   const { from, to } = move;
+  writer.checkMove(from, to);
   const source = reviewFilePath(from);
   await checkReviewPath(platform, from, source);
   await checkReviewPath(platform, to, to.folder);
@@ -64,30 +62,28 @@ export async function moveReview(platform: Platform, move: ReviewMove): Promise<
   const review = parseReview(await platform.readText(source), source);
   checkSavable(review, from);
   const composition = await movedComposition(platform, move, review);
-  const replaced = await clearTarget(platform, move);
+  const replaced = await clearTarget(platform, writer, move);
   const key = review.asset.key ?? replaced?.asset.key;
-  await prepareArcueFolder(platform, to);
-  await platform.rename(from.folder, to.folder);
+  await writer.prepareArcueFolder();
+  await writer.moveFrom(from);
   const compositionPath = compositionFilePath(to);
   try {
-    if (composition.text !== null) await writeReviewFile(platform, to, compositionPath, composition.text);
+    if (composition.text !== null) await writer.files.write(compositionPath, composition.text);
     const asset = { ...review.asset, path: to.assetPath, ...(key === undefined ? {} : { key }) };
     const moved = relabelMembers({ ...review, asset }, composition.labels);
-    await writeReviewFile(platform, to, reviewFilePath(to), serializeReview(savedReview(moved, review.revision + 1)));
+    await writer.saveReview(serializeReview(savedReview(moved, review.revision + 1)));
   } catch (error) {
     const undo = async () => {
       if (composition.text !== null) {
-        if (composition.original === null) await removeReviewFile(platform, to, compositionPath);
-        else await writeReviewFile(platform, to, compositionPath, composition.original);
+        if (composition.original === null) await writer.files.remove(compositionPath);
+        else await writer.files.write(compositionPath, composition.original);
       }
-      await checkReviewPath(platform, to, to.folder);
-      await checkReviewPath(platform, from, from.folder);
-      await platform.rename(to.folder, from.folder);
+      await writer.moveFrom(from, true);
     };
     await undo().catch(() => undefined);
     throw error;
   }
-  await removeEmptyFolders(platform, from);
+  await writer.removeEmptyParents(from).catch(() => undefined);
   const replacedKey = replaced?.asset.key;
   return { key, replaced: replacedKey === key ? undefined : replacedKey };
 }
@@ -106,7 +102,7 @@ export function isUntouched(review: ReviewFile): boolean {
 }
 
 /** Clears the review folder at the new place, and returns the untouched review it replaced, if any. */
-async function clearTarget(platform: Platform, move: ReviewMove): Promise<ReviewFile | null> {
+async function clearTarget(platform: Platform, writer: ReviewWriter, move: ReviewMove): Promise<ReviewFile | null> {
   const { folder } = move.to;
   const stat = await platform.stat(folder);
   if (stat === null) return null;
@@ -130,8 +126,8 @@ async function clearTarget(platform: Platform, move: ReviewMove): Promise<Review
       );
     }
   }
-  if (log) await platform.remove(joinPath(folder, CHANGES_FOLDER));
-  await removeReviewFile(platform, move.to, folder);
+  if (log) await writer.files.remove(joinPath(folder, CHANGES_FOLDER));
+  await writer.clearTarget();
   return replaced;
 }
 
@@ -316,16 +312,4 @@ function renameMember(id: string, rename: (label: string) => string): string {
 function renameWarningId(id: string, rename: (label: string) => string): string {
   const match = /^([^:]*:[^:]*:)(.*)$/s.exec(id);
   return match ? `${match[1]}${renameMember(match[2] ?? "", rename)}` : id;
-}
-
-/** Removes the folders above `folder` that the move left empty, up to the reviews root, one empty folder at a time. */
-async function removeEmptyFolders(platform: Platform, location: ReviewLocation): Promise<void> {
-  try {
-    for (let current = dirname(location.folder); pathInside(location.root, current); current = dirname(current)) {
-      if (!(await insideWithoutLinks(platform, location.workspaceRoot ?? platform.appDataDir, current))) return;
-      await platform.removeEmptyFolder(current);
-    }
-  } catch {
-    return;
-  }
 }

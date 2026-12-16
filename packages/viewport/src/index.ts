@@ -18,6 +18,7 @@ export {
   removePaneAt,
   splitPaneAt,
 } from "./pane-tree";
+export { TOKEN_DEFAULTS as VIEWPORT_TOKEN_DEFAULTS } from "./render/palette";
 export type {
   CommentOverlay,
   CreateViewport,

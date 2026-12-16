@@ -5,12 +5,12 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fromNativePath, NodePlatform, toNativePath } from "@arcue/platform-node";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import type { AssetInspection } from "@arcue/protocol";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { formatInspection } from "./inspect";
 import { run } from "./run";
-import { outsideSessions } from "./session-view";
 import { heldLockFiles, holdLockElsewhere } from "./test-locks";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
@@ -57,7 +57,7 @@ async function runBuilt(args: string[]): Promise<{ code: number; out: string; er
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [join(dist, "arcue.js"), ...args], {
       cwd: samples,
-      env: outsideSessions({ ...process.env, ARCUE_USER_DATA: userData }),
+      env: arcueTestEnv(userData),
     });
     return { code: 0, out: stdout, err: stderr };
   } catch (error) {

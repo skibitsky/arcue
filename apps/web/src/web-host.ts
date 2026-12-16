@@ -44,9 +44,15 @@ function sampleAsset(sample: SampleInfo): SampleAsset {
   return { name: sample.file, path: samplePath(sample.file), description: sample.description };
 }
 
-export interface OpenAt {
+interface OpenAt {
   clip?: string;
   frame?: number;
+}
+
+declare global {
+  interface Window {
+    arcue: Pick<WebHost, "client" | "store" | "openSample" | "writeComposition" | "renameFile">;
+  }
 }
 
 /** A sample's download until its files are written, and the tabs that show how much of it arrived. */

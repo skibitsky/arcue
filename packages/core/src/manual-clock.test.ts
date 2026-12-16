@@ -9,6 +9,24 @@ describe("ManualClock", () => {
     expect(clock.now()).toBe(1250);
   });
 
+  it("keeps timer deadlines and elapsed time independent of changes to the wall clock", () => {
+    const clock = new ManualClock(1_000_000);
+    const readings: number[][] = [];
+    clock.setTimer(300, () => {
+      clock.jump(-120_000);
+      readings.push([clock.now(), clock.monotonicMs()]);
+    });
+    clock.setTimer(800, () => readings.push([clock.now(), clock.monotonicMs()]));
+    clock.advance(500);
+    expect(readings).toEqual([[880_300, 300]]);
+    expect([clock.now(), clock.monotonicMs()]).toEqual([880_500, 500]);
+    clock.jump(360_000);
+    clock.sleep(400);
+    expect(readings).toHaveLength(1);
+    clock.advance(0);
+    expect(readings[1]).toEqual([1_240_900, 900]);
+  });
+
   it("runs due timers in order, at their due time", () => {
     const clock = new ManualClock(0);
     const calls: string[] = [];

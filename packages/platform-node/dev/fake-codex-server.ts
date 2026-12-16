@@ -1,24 +1,27 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing";
 
 /*
  * Codex's app-server on stdin and stdout, for trying Arcue's chat without Codex or an account. Point
- * ARCUE_CODEX_PATH at this file. A message with "approve" asks for approval first, "tool" asks before a tool runs,
- * "question" asks a question, "name it" asks one that takes typed text, "limit" fails on a usage limit, "nearly"
- * uses 92% of the 5-hour limit, "offline" retries and then fails to connect, "too long" fails on the conversation's
- * length, "compact" summarizes the earlier conversation for 2 seconds first, "expire" ends the sign-in, "fast" streams a long reply in thousands of small parts, "numbered" a list of 12, "table" a table, "long" streams a long reply of paragraphs,
- * lists and code at a quick reading pace, "work" says something, then uses Arcue's tools, Blender and a script, "hang"
- * does that with a screenshot that never ends, "refuse" fails to start the turn ("refuse once" only the first time), "folders" says
- * the folder and sandbox the turn got, and "crash" ends the program. A request with images, as for a model's look, gets a
- * short look after 2.5 seconds.
+ * ARCUE_CODEX_PATH at this file. FAKE_CODEX_SCENARIOS selects one scenario per non-ephemeral turn attempt,
+ * such as "question,table,refuse,fast". Join effects within a turn with "+". Unscripted turns use the short reply.
  * FAKE_CODEX_SIGNED_OUT=1 starts signed out, FAKE_CODEX_USED sets the 5-hour limit's percentage,
  * FAKE_CODEX_LOGIN_MS how long a sign-in takes, FAKE_CODEX_START_MS how long it takes to start, and FAKE_CODEX_VERSION
- * the version it reports. With CODEX_HOME set, as
- * for Arcue's own sign-in, it starts signed out and keeps its sign-in in that folder.
+ * the version it reports. With CODEX_HOME set it keeps its sign-in there and starts signed out.
  */
 
 const fake = new FakeCodex();
+const capture = process.env.FAKE_CODEX_CAPTURE;
+if (capture) {
+  fake.beforeAnswer = (method, params) => {
+    if ((method === "thread/start" || method === "thread/resume") && !params.ephemeral) {
+      writeFileSync(join(capture, "tools.json"), JSON.stringify(params.config ?? {}));
+    }
+    return undefined;
+  };
+}
 fake.signedIn = process.env.FAKE_CODEX_SIGNED_OUT !== "1";
 if (process.env.FAKE_CODEX_VERSION) fake.version = process.env.FAKE_CODEX_VERSION;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -46,14 +49,44 @@ if (startMs > 0) {
     };
   });
 }
-const refusedOnce = new Set<string>();
-fake.refuseTurn = (params) => {
-  const input = JSON.stringify(params.input ?? "").toLowerCase();
-  if (!input.includes("refuse")) return null;
-  if (input.includes("refuse once")) {
-    if (refusedOnce.has(input)) return null;
-    refusedOnce.add(input);
+const effects = [
+  "reply",
+  "refuse",
+  "crash",
+  "limit",
+  "expire",
+  "nearly",
+  "offline",
+  "compact",
+  "too-long",
+  "approve",
+  "tool",
+  "name-it",
+  "question",
+  "review",
+  "work",
+  "hang",
+  "folders",
+  "fast",
+  "table",
+  "numbered",
+  "long",
+] as const;
+type Effect = (typeof effects)[number];
+
+const scenarios = (process.env.FAKE_CODEX_SCENARIOS || "reply").split(",").map((scenario) => {
+  const turn = new Set<Effect>();
+  for (const name of scenario.split("+")) {
+    const effect = effects.find((entry) => entry === name.trim());
+    if (!effect) throw new Error(`Unknown fake Codex scenario "${name}". Choose from ${effects.join(", ")}.`);
+    turn.add(effect);
   }
+  return turn;
+});
+
+fake.refuseTurn = () => {
+  if (!scenarios[0]?.has("refuse")) return null;
+  scenarios.shift();
   return new FakeRpcError(-32603, "Codex couldn't start a turn right now.");
 };
 
@@ -108,17 +141,6 @@ fake.handle("account/logout", () => {
   return {};
 });
 
-function said(turn: TurnScript, word: string): boolean {
-  return turn.input.some(
-    (part) =>
-      typeof part === "object" &&
-      part !== null &&
-      String((part as { text?: unknown }).text ?? "")
-        .toLowerCase()
-        .includes(word),
-  );
-}
-
 async function stream(turn: TurnScript, id: string, text: string, chunk: number, delay: number): Promise<void> {
   turn.item({ type: "agentMessage", id, text: "" }, "started");
   for (let index = 0; index < text.length; index += chunk) {
@@ -160,26 +182,82 @@ fake.onEphemeralTurn = async (turn) => {
 };
 
 fake.onTurn = async (turn) => {
-  if (said(turn, "crash")) process.exit(3);
-  if (said(turn, "limit")) {
+  const scenario = scenarios.shift() ?? new Set<Effect>();
+  if (scenario.has("review")) {
+    if (capture) writeFileSync(join(capture, "review-input.json"), JSON.stringify(turn.input));
+    const images = turn.input.flatMap((part) =>
+      typeof part === "object" &&
+      part &&
+      "type" in part &&
+      part.type === "localImage" &&
+      "path" in part &&
+      typeof part.path === "string"
+        ? [part.path]
+        : [],
+    );
+    const context = turn.input
+      .flatMap((part) =>
+        typeof part === "object" &&
+        part &&
+        "text" in part &&
+        typeof part.text === "string" &&
+        part.text.startsWith("<arcue-review>")
+          ? [part.text]
+          : [],
+      )
+      .join("\n");
+    const [image] = images;
+    if (images.length !== 1 || !image || !existsSync(image) || !context.includes(basename(image))) {
+      turn.complete("failed", { message: "Expected one review screenshot with its prompt." });
+      return;
+    }
+    const choices = ["Only this frame", "The whole clip"] as const;
+    const answer = await turn.request("item/tool/requestUserInput", {
+      itemId: "review",
+      isBlocking: true,
+      autoResolutionMs: null,
+      questions: [
+        {
+          id: "scope",
+          header: "Review the walk",
+          question: "Which part should I check?",
+          isOther: false,
+          isSecret: false,
+          options: choices.map((label) => ({ label, description: "" })),
+        },
+      ],
+    });
+    const single = isDeepStrictEqual(answer, { answers: { scope: { answers: [choices[0]] } } });
+    await stream(
+      turn,
+      `${turn.turnId}-reply`,
+      single ? "I’ll focus on the marked frame. I received the pin and its screenshot." : "I’ll check the whole clip.",
+      3,
+      20,
+    );
+    turn.complete();
+    return;
+  }
+  if (scenario.has("crash")) process.exit(3);
+  if (scenario.has("limit")) {
     await wait(400);
     used = 100;
     fake.notify("account/rateLimits/updated", { rateLimits: usage() });
     turn.complete("failed", { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded" });
     return;
   }
-  if (said(turn, "expire")) {
+  if (scenario.has("expire")) {
     await wait(300);
     fake.signedIn = false;
     fake.notify("account/updated", { authMode: null });
     turn.complete("failed", { message: "Your access token could not be refreshed.", codexErrorInfo: "unauthorized" });
     return;
   }
-  if (said(turn, "nearly")) {
+  if (scenario.has("nearly")) {
     used = 92;
     fake.notify("account/rateLimits/updated", { rateLimits: usage() });
   }
-  if (said(turn, "offline")) {
+  if (scenario.has("offline")) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       fake.notify("error", {
         threadId: turn.threadId,
@@ -195,13 +273,13 @@ fake.onTurn = async (turn) => {
     });
     return;
   }
-  if (said(turn, "compact")) {
+  if (scenario.has("compact")) {
     const compaction = { type: "contextCompaction", id: `${turn.turnId}-compaction` };
     turn.item(compaction, "started");
     await wait(2000);
     turn.item(compaction, "completed");
   }
-  if (said(turn, "too long")) {
+  if (scenario.has("too-long")) {
     await wait(300);
     turn.complete("failed", { message: null, codexErrorInfo: "contextWindowExceeded" });
     return;
@@ -215,7 +293,7 @@ fake.onTurn = async (turn) => {
   turn.item({ ...search, status: "inProgress" }, "started");
   await wait(500);
   turn.item({ ...search, status: "completed", exitCode: 0 });
-  if (said(turn, "approve")) {
+  if (scenario.has("approve")) {
     const answer = await turn.request("item/commandExecution/requestApproval", {
       itemId: "a",
       command: "/bin/zsh -lc 'blender -b Hero.blend -P widen.py'",
@@ -224,7 +302,7 @@ fake.onTurn = async (turn) => {
     });
     await stream(turn, `${turn.turnId}-answer`, `You answered ${JSON.stringify(answer)}.`, 4, 20);
   }
-  if (said(turn, "tool")) {
+  if (scenario.has("tool")) {
     const answer = await turn.request("mcpServer/elicitation/request", {
       serverName: "blender",
       mode: "form",
@@ -234,7 +312,7 @@ fake.onTurn = async (turn) => {
     });
     await stream(turn, `${turn.turnId}-answer`, `You answered ${JSON.stringify(answer)}.`, 4, 20);
   }
-  if (said(turn, "name it")) {
+  if (scenario.has("name-it")) {
     const answer = await turn.request("item/tool/requestUserInput", {
       itemId: "n",
       isBlocking: true,
@@ -252,7 +330,7 @@ fake.onTurn = async (turn) => {
     });
     await stream(turn, `${turn.turnId}-answer`, `You answered ${JSON.stringify(answer)}.`, 4, 20);
   }
-  if (said(turn, "question")) {
+  if (scenario.has("question")) {
     const answer = await turn.request("item/tool/requestUserInput", {
       itemId: "q",
       isBlocking: true,
@@ -273,7 +351,7 @@ fake.onTurn = async (turn) => {
     });
     await stream(turn, `${turn.turnId}-answer`, `You answered ${JSON.stringify(answer)}.`, 4, 20);
   }
-  if (said(turn, "work") || said(turn, "hang")) {
+  if (scenario.has("work") || scenario.has("hang")) {
     await stream(turn, `${turn.turnId}-look`, "Let me look at the head first.", 3, 20);
     const call = (id: string, tool: string) => ({
       type: "mcpToolCall",
@@ -286,7 +364,7 @@ fake.onTurn = async (turn) => {
       ["shot", "screenshot"],
     ] as const) {
       turn.item({ ...call(id, tool), status: "inProgress" }, "started");
-      if (tool === "screenshot" && said(turn, "hang")) {
+      if (tool === "screenshot" && scenario.has("hang")) {
         await wait(1500);
         break;
       }
@@ -316,7 +394,7 @@ fake.onTurn = async (turn) => {
   turn.item({ ...edit, status: "inProgress" }, "started");
   await wait(300);
   turn.item({ ...edit, status: "completed" });
-  if (said(turn, "folders")) {
+  if (scenario.has("folders")) {
     const got = fake.turns.find((entry) => entry.turnId === turn.turnId);
     const roots = got?.sandbox?.writableRoots;
     const text = [
@@ -325,19 +403,19 @@ fake.onTurn = async (turn) => {
       `Writable: ${Array.isArray(roots) && roots.length > 0 ? roots.join(", ") : "nothing else"}`,
     ].join("\n\n");
     await stream(turn, `${turn.turnId}-reply`, text, 4, 10);
-  } else if (said(turn, "fast")) {
+  } else if (scenario.has("fast")) {
     const long = Array.from(
       { length: 400 },
       (_, index) => `Line ${index + 1}: the quick brown fox jumps over the lazy dog.`,
     ).join("\n");
     await stream(turn, `${turn.turnId}-reply`, long, 3, 1);
-  } else if (said(turn, "table")) {
+  } else if (scenario.has("table")) {
     const rows = ["| Clip | Frames |", "| --- | ---: |", "| Idle | 121 |", "| Walk | 33 |", "| Death | 96 |"];
     await stream(turn, `${turn.turnId}-reply`, `The clips:\n\n${rows.join("\n")}\n\nAll loop but Death.`, 4, 10);
-  } else if (said(turn, "numbered")) {
+  } else if (scenario.has("numbered")) {
     const list = Array.from({ length: 12 }, (_, index) => `${index + 1}. Basalt fact number ${index + 1}.`).join("\n");
     await stream(turn, `${turn.turnId}-reply`, `Here they are:\n\n${list}`, 4, 10);
-  } else if (said(turn, "long")) {
+  } else if (scenario.has("long")) {
     const section = (index: number) =>
       [
         `### Pass ${index + 1}`,

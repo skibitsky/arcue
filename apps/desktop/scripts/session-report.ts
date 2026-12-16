@@ -2,11 +2,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { type LogLine, parseLog, sessionReport } from "../src/diagnostics/session-report.ts";
+import { type LogLine, parseLog, sessionReport, sessionSignals } from "../src/diagnostics/session-report.ts";
 
-const usage = `Usage: pnpm --filter @arcue/desktop session-report [--data <folder>] [--since <time>] [--codex-home <folder>]
+const usage = `Usage: pnpm --filter @arcue/desktop session-report [--data <folder>] [--since <time>] [--codex-home <folder>] [--share]
 
 Reports what Arcue's logs and Codex's records say about a test session, leading with what needs a look.
+--share       Print only local timing, count and outcome data as JSON. Skips Codex records. Nothing is sent.
 --data        Arcue's data folder, as ARCUE_USER_DATA names it. Default: the app's own.
 --since       Where the session starts: an ISO time, a local time such as 12:24, or "90m" for the last 90 minutes.
               Default: the app's last start.
@@ -17,6 +18,7 @@ const { values } = parseArgs({
     data: { type: "string" },
     since: { type: "string" },
     "codex-home": { type: "string" },
+    share: { type: "boolean" },
     help: { type: "boolean" },
   },
 });
@@ -37,6 +39,10 @@ if (logs.length === 0) {
 }
 
 const since = sinceTime(values.since, logs);
+if (values.share) {
+  console.log(JSON.stringify(sessionSignals(logs, since), null, 2));
+  process.exit(0);
+}
 const codexHomes = [
   values["codex-home"] ?? process.env.CODEX_HOME ?? join(homedir(), ".codex"),
   join(data, "agents", "codex-home"),

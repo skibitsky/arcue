@@ -45,6 +45,7 @@ export interface NodePlatformOptions {
 
 export const systemClock: Clock = {
   now: () => Date.now(),
+  monotonicMs: () => Math.floor(performance.now()),
   setTimer(delayMs, callback) {
     const handle = setTimeout(callback, delayMs);
     return () => clearTimeout(handle);

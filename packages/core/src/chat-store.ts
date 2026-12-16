@@ -318,7 +318,7 @@ export class ChatStore {
     return this.#db.transaction((db) =>
       stale.flatMap((row) => {
         const done = db.run(
-          `UPDATE chat SET status = 'idle', driver = NULL, driven_at = NULL,
+          `UPDATE chat SET status = 'idle', driver = NULL, driven_at = NULL, revision = revision + 1,
              needed_at = MAX(driven_at, COALESCE(read_at, -1) + 1), changed = ?, changed_by = ?
            WHERE id = ? AND driver = ? AND driven_at = ?`,
           [nextChange(db), this.core, row.id ?? null, row.driver ?? null, row.driven_at ?? null],

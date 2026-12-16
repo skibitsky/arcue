@@ -1,34 +1,15 @@
 import { fileURLToPath } from "node:url";
-import type { CoreClient } from "@arcue/protocol";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-
-interface ArcueGlobal {
-  client: CoreClient;
-  store: { session(assetId: string): { addTextComment(text: string): Promise<boolean> } | null };
-}
+import { readyAsset } from "./ready-asset";
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
-
-async function readyAsset(page: Page, file: string): Promise<string> {
-  return page.evaluate(async (name) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
-    for (let tries = 0; tries < 200; tries++) {
-      const { assets } = await client.query("asset.list", {});
-      const asset = assets.find((entry) => entry.name === name);
-      if (asset?.status === "failed") throw new Error(asset.error ?? "import failed");
-      if (asset?.status === "ready" && asset.version) return asset.assetId;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error(`${name} did not load.`);
-  }, file);
-}
 
 /** Where a node of the scene on screen hangs: its parent's name, or null at the top. */
 function parentOf(page: Page, assetId: string, path: string): Promise<string | null> {
   return page.evaluate(
     async ({ assetId, path }) => {
-      const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+      const { client } = window.arcue;
       const { scene } = await client.query("scene.get", { assetId });
       const node = scene.nodes.find((candidate) => candidate.path === path);
       return node ? (scene.nodes[node.parent]?.name ?? null) : "missing";
@@ -57,7 +38,7 @@ async function rows(page: Page): Promise<string[]> {
 
 async function openBeetle(page: Page): Promise<string> {
   await page.goto("/?sample=beetle");
-  const assetId = await readyAsset(page, "beetle.fbx");
+  const { assetId } = await readyAsset(page, "beetle.fbx");
   await expect(page.locator(".arcue-vp-canvas")).toBeVisible();
   return assetId;
 }
@@ -97,7 +78,7 @@ test("the beetle's outline lists files, bones and parts; the eye hides, Alt-clic
   await expect
     .poll(() =>
       page.evaluate(async (id) => {
-        const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+        const { client } = window.arcue;
         const state = await client.query("viewState.get", { assetId: id });
         return state && { outlineOpen: state.outlineOpen, parts: state.parts };
       }, assetId),
@@ -168,7 +149,7 @@ test("a comment made with a part hidden carries a view chip, and selecting it re
   await page.keyboard.press("o");
   await outline(page).getByRole("button", { name: "Hide ShellRound" }).click();
   await page.evaluate(async (id) => {
-    await (window as unknown as { arcue: ArcueGlobal }).arcue.store.session(id)?.addTextComment("Show the seam.");
+    await window.arcue.store.session(id)?.addTextComment("Show the seam.");
   }, assetId);
   const item = page
     .getByRole("complementary", { name: "Comments" })

@@ -183,7 +183,7 @@ const agentInputSchema = z.object({
 });
 
 /** The part of a chat after its last block, as the database keeps it in `chat.head`. */
-const headSchema = z.looseObject({
+export const headSchema = z.looseObject({
   format: z.number().int().nonnegative(),
   queue: z.array(
     z.object({
@@ -266,6 +266,7 @@ interface Steered {
 /** What a message tells the agent besides the person's text, and what the chat keeps of it once the agent took it. */
 interface Told {
   notes: string[];
+  tools: ToolServer | null;
   briefed: { key: string; value: Briefed } | null;
   open: { conversation: string; models: string };
   /** The name of the model another chat works on too, which the person hears of once the agent took the message. */
@@ -458,8 +459,8 @@ export class ChatService {
   /**
    * A message that starts a turn shows at once, and the answer comes then, before it reaches the agent: if it never
    * does, it stays in the conversation with why, and waits for the person to try again. One that steers a turn shows
-   * once the agent took it. One that steers or waits is refused when the chat can't be saved. A chat id that no chat
-   * has starts a new chat.
+   * once the agent took it. One that steers or waits is refused when the chat can't be saved, unless it already took
+   * a round, which waits for the person to retry. A chat id that no chat has starts a new chat.
    */
   send(
     chatId: string,
@@ -1350,8 +1351,9 @@ export class ChatService {
     }
     let news = await this.#news(chat, thread, key, carried.comments, turn);
     const withNotes = (told: Told): AgentInput => {
+      told.tools = thread.tools;
       const notes = [
-        chat.briefing ? briefing(this.#tools, this.#settingsPath) : null,
+        chat.briefing ? briefing(told.tools, this.#settingsPath) : null,
         chat.handoff === null
           ? null
           : `Your conversation with the person so far, which you no longer have:\n${chat.handoff}`,
@@ -1363,13 +1365,36 @@ export class ChatService {
     };
     let sent = withNotes(news);
     if (chat.stopWanted || chat.closed) return stopped();
+    if (turn && thread.running)
+      return unsent(new ArcueError("conflict", `${chat.provider.name} started your earlier message.`));
     if (!turn && thread.running && folders.cwd === chat.cwd) {
       const steering = { ...lined, input, ...carried, itemId };
       chat.steeringNow = steering;
-      this.#confirmed(chat);
       let taken: boolean;
       try {
+        if (!this.#confirmed(chat)) {
+          if (carried.round === undefined || chat.frozen !== null || chat.closed) throw this.#unconfirmed(chat);
+          this.#addTraced(chat, this.#notice("error", UNSAVED, null));
+          return this.#hold(chat, steering);
+        }
         taken = await this.#unlessClosed(chat, thread.steer(sent));
+      } catch (error) {
+        if (!(error instanceof AgentProblemError && error.deliveryUnknown)) throw error;
+        const failed = `${chat.provider.name} didn't confirm this message. Check before sending it again.`;
+        const line = this.#lineFor(chat, key, itemId);
+        chat.queue.unshift({ ...steering, failed, ...(line ? { line: line.name } : {}) });
+        this.#showMessage(chat, line, {
+          kind: "user",
+          id: itemId,
+          text,
+          ...carried,
+          ...about,
+          delivery: "steer",
+          failed,
+        });
+        this.#setState(chat, { paused: true });
+        this.#save(chat);
+        return "queue";
       } finally {
         if (chat.steeringNow === steering) chat.steeringNow = null;
       }
@@ -1429,7 +1454,6 @@ export class ChatService {
       if (error instanceof AgentProblemError && (thread.closed || error.problem.code === "stopped")) {
         this.#closeThread(chat);
       }
-      this.#endTurn(chat);
       return this.#unsentMessage(chat, { ...lined, input, ...carried, itemId }, error);
     }
     if (chat.inFlight?.itemId === itemId) chat.inFlight = null;
@@ -1573,7 +1597,14 @@ export class ChatService {
     if (models !== toldModels && (others.length > 0 || toldModels !== "")) notes.push(describeOpen(others));
     const blender = await this.#blenderNews(chat, conversation);
     if (blender !== null) notes.push(blender.text);
-    const told: Told = { notes, briefed: null, open: { conversation, models }, shared: null, blender };
+    const told: Told = {
+      notes,
+      tools: thread.tools,
+      briefed: null,
+      open: { conversation, models },
+      shared: null,
+      blender,
+    };
     const name = asset?.name ?? model?.name ?? null;
     if (key !== null && name !== null && (turn || (!chat.sharedTold && !chat.turnModels.has(key)))) {
       if (this.#workingElsewhere(chat, key)) {
@@ -1737,7 +1768,7 @@ export class ChatService {
     }
     chat.openTold = told.open;
     if (told.blender !== null) chat.blenderTold = told.blender;
-    chat.briefing = false;
+    chat.briefing = told.tools !== chat.thread?.tools;
     chat.handoff = null;
     chat.cutOff = null;
   }
@@ -1868,7 +1899,7 @@ export class ChatService {
   async #title(chat: Chat, key: string | null): Promise<void> {
     const first = chat.state.items.find((item) => item.kind === "user");
     if (first?.kind !== "user") return;
-    const started = this.#clock.now();
+    const started = this.#clock.monotonicMs();
     chat.naming = true;
     const until = Promise.withResolvers<void>();
     const cancelTimer = this.#clock.setTimer(NAMING_MS, until.resolve);
@@ -1905,7 +1936,7 @@ export class ChatService {
         this.#push(current, { type: "title", title });
       }
       this.#announce(store, chat.id);
-      this.#options.log(`Named the chat ${chat.id} in ${this.#clock.now() - started} ms.`);
+      this.#options.log(`Named the chat ${chat.id} in ${this.#clock.monotonicMs() - started} ms.`);
     } catch (error) {
       this.#options.log(`Couldn't name the chat: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -1932,10 +1963,11 @@ export class ChatService {
     }
     const item = chat.state.items.find((entry) => entry.id === message.itemId);
     if (item?.kind === "user") this.#add(chat, { ...item, ...carriedOf(message), failed });
-    this.#trace.notice(this.#name(chat), "error", `Not sent: ${failed}`);
+    const deliveryUnknown = error instanceof AgentProblemError && error.deliveryUnknown;
+    this.#trace.startFailed(chat.id, this.#name(chat), failed, deliveryUnknown);
     chat.queue.unshift({ ...message, id: this.#id("queued"), failed });
     this.#refreshModel(chat);
-    this.#setState(chat, { status: "idle", startedAt: null, paused: true });
+    this.#setState(chat, chat.thread?.turn ? { paused: true } : { status: "idle", startedAt: null, paused: true });
     this.#save(chat);
     return "queue";
   }
@@ -1971,7 +2003,7 @@ export class ChatService {
     if (current !== undefined && current !== chat && this.#settled(current)) this.#reload(current);
   }
 
-  /** Puts a message the person stopped on its way at the front of the queue, which waits for them. */
+  /** Holds a stopped message or a round the chat couldn't save at the front of the queue until the person resumes. */
   #hold(chat: Chat, message: Queued): "queue" {
     const { itemId, failed: _failed, ...held } = message;
     const sentAs = held.sentAs ?? itemId;
@@ -2019,7 +2051,7 @@ export class ChatService {
       cwd: folders.cwd,
       access: folders.access,
       approvals: "auto",
-      instructions: instructions(this.#tools, this.#settingsPath),
+      instructions: (tools) => instructions(tools, this.#settingsPath),
       resume,
       ...(this.#tools ? { tools: this.#tools } : {}),
     });
@@ -2040,6 +2072,10 @@ export class ChatService {
           null,
         ),
       );
+    }
+    if (!thread.tools && (this.#tools || this.#options.platform.agents?.tools === null)) {
+      if (this.#tools) chat.briefing = true;
+      this.#toolsUnavailable(chat);
     }
     chat.thread = thread;
     chat.stopThread = thread.onEvent((event) => this.#onEvent(chat, thread, event));
@@ -2101,9 +2137,20 @@ export class ChatService {
     return handoffText(items, chat.provider.name);
   }
 
+  #toolsUnavailable(chat: Chat): void {
+    this.#addTraced(
+      chat,
+      this.#notice("warning", `${chat.provider.name} can still chat but can't use the 3D view right now.`, null),
+    );
+  }
+
   #onEvent(chat: Chat, thread: AgentThread, event: ThreadEvent): void {
     if (chat.thread !== thread || chat.closed) return;
     switch (event.type) {
+      case "tools-changed":
+        chat.briefing = true;
+        if (!thread.tools) this.#toolsUnavailable(chat);
+        return;
       case "item":
         if (event.item.kind === "turn") this.#settleSteps(chat);
         this.#add(chat, event.item);
@@ -2117,7 +2164,7 @@ export class ChatService {
         return;
       case "retrying":
         this.#setState(chat, { retrying: event.message });
-        this.#trace.retrying(this.#name(chat), event.message);
+        this.#trace.retrying(chat.id, this.#name(chat), event.message);
         return;
       case "compacted":
         chat.compactions++;
@@ -2125,12 +2172,16 @@ export class ChatService {
         this.#save(chat);
         return;
       case "turn-started": {
-        const started = chat.inFlight?.itemId;
-        chat.inFlight = null;
-        if (started !== undefined) this.#startedTurn(chat, started, event.turn);
-        if (event.late !== undefined) this.#arrived(chat, event.late, event.turn);
+        if (event.late !== undefined) {
+          if (chat.inFlight) this.#endTurn(chat);
+          this.#arrived(chat, event.late, event.turn);
+        } else {
+          const started = chat.inFlight?.itemId;
+          chat.inFlight = null;
+          if (started !== undefined) this.#startedTurn(chat, started, event.turn);
+        }
         if (chat.state.status === "idle") this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
-        this.#trace.started(chat.id, this.#name(chat));
+        this.#trace.started(chat.id, this.#name(chat), thread.id, event.late !== undefined);
         return;
       }
       case "turn-ended": {

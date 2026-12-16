@@ -17,13 +17,18 @@ type Block = { line: number } & (
   | { kind: "rule" }
   | {
       kind: "table";
-      header: string[] | null;
+      header: TextPiece[] | null;
       /** Each column's alignment, from the separator row. */
       align: ("left" | "center" | "right" | null)[];
-      rows: { line: number; cells: string[] }[];
+      rows: { line: number; cells: TextPiece[] }[];
       end: number;
     }
 );
+
+interface TextPiece {
+  offset: number;
+  text: string;
+}
 
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*)$/;
@@ -34,13 +39,18 @@ const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const TABLE_ROW = /^\s{0,3}\|/;
 const TABLE_SEPARATOR = /^\s{0,3}\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*)?$/;
 
-function cellsOf(line: string): string[] {
+function cellsOf(line: string): TextPiece[] {
+  let offset = line.indexOf("|") + 1;
   return line
-    .trim()
-    .replace(/^\|/, "")
+    .slice(offset)
+    .trimEnd()
     .replace(/\|$/, "")
     .split("|")
-    .map((cell) => cell.trim());
+    .map((raw) => {
+      const cell = { offset, text: raw.trim() };
+      offset += raw.length + 1;
+      return cell;
+    });
 }
 
 function linesOf(text: string): string[] {
@@ -91,7 +101,7 @@ function parseLines(lines: readonly string[], start: number, blocks: Block[]): B
       }
       if (table.header === null && table.rows.length === 1 && TABLE_SEPARATOR.test(line)) {
         table.header = table.rows[0]?.cells ?? [];
-        table.align = cellsOf(line).map((cell) =>
+        table.align = cellsOf(line).map(({ text: cell }) =>
           cell.startsWith(":") && cell.endsWith(":")
             ? "center"
             : cell.endsWith(":")
@@ -142,7 +152,7 @@ function parseLines(lines: readonly string[], start: number, blocks: Block[]): B
       continue;
     }
     if (paragraph.length === 0) paragraphLine = index;
-    paragraph.push(line.trim());
+    paragraph.push(line);
   }
   endParagraph();
   return blocks;
@@ -154,19 +164,18 @@ const INLINE =
 export function renderInline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let last = 0;
-  let key = 0;
   for (const match of text.matchAll(INLINE)) {
     const start = match.index ?? 0;
     if (start > last) nodes.push(text.slice(last, start));
     const [, ticks, code, bold, boldUnderscore, italic, italicUnderscore, label, href] = match;
-    if (ticks !== undefined) nodes.push(<code key={key++}>{code?.trim()}</code>);
+    if (ticks !== undefined) nodes.push(<code key={start}>{code?.trim()}</code>);
     else if (bold !== undefined || boldUnderscore !== undefined) {
-      nodes.push(<strong key={key++}>{renderInline(bold ?? boldUnderscore ?? "")}</strong>);
+      nodes.push(<strong key={start}>{renderInline(bold ?? boldUnderscore ?? "")}</strong>);
     } else if (italic !== undefined || italicUnderscore !== undefined) {
-      nodes.push(<em key={key++}>{renderInline(italic ?? italicUnderscore ?? "")}</em>);
+      nodes.push(<em key={start}>{renderInline(italic ?? italicUnderscore ?? "")}</em>);
     } else if (label !== undefined) {
       nodes.push(
-        <span key={key++} className="md-link" title={href}>
+        <span key={start} className="md-link" title={href}>
           {renderInline(label)}
         </span>,
       );
@@ -250,12 +259,15 @@ const CodePiece = memo(function CodePiece({ text }: { text: string }) {
   return <>{text}</>;
 });
 
-function codePieces(text: string): string[] {
+function codePieces(text: string): TextPiece[] {
   const lines = text.split("\n");
-  const pieces: string[] = [];
+  const pieces: TextPiece[] = [];
+  let offset = 0;
   for (let index = 0; index < lines.length; index += CODE_PIECE_LINES) {
     const end = Math.min(index + CODE_PIECE_LINES, lines.length);
-    pieces.push(lines.slice(index, end).join("\n") + (end < lines.length ? "\n" : ""));
+    const piece = lines.slice(index, end).join("\n") + (end < lines.length ? "\n" : "");
+    pieces.push({ offset, text: piece });
+    offset += piece.length;
   }
   return pieces;
 }
@@ -263,17 +275,18 @@ function codePieces(text: string): string[] {
 const MarkdownBlock = memo(
   function MarkdownBlock({ block }: { block: Block }) {
     switch (block.kind) {
-      case "paragraph": {
-        const lines = block.text.split("\n");
+      case "paragraph":
         return (
           <p>
-            {lines.map((line, index) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a line's place names it while the paragraph grows.
-              <MarkdownLine key={index} text={line} last={index === lines.length - 1} />
+            {Array.from(block.text.matchAll(/[^\n]+/g), (line) => (
+              <MarkdownLine
+                key={line.index}
+                text={line[0].trim()}
+                last={line.index + line[0].length === block.text.length}
+              />
             ))}
           </p>
         );
-      }
       case "heading":
         return <p className="md-heading">{renderInline(block.text)}</p>;
       case "quote":
@@ -284,9 +297,8 @@ const MarkdownBlock = memo(
         return (
           <pre>
             <code>
-              {codePieces(block.text).map((piece, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: a piece's place names it while the code grows.
-                <CodePiece key={index} text={piece} />
+              {codePieces(block.text).map((piece) => (
+                <CodePiece key={piece.offset} text={piece.text} />
               ))}
             </code>
           </pre>
@@ -299,9 +311,8 @@ const MarkdownBlock = memo(
                 <thead>
                   <tr>
                     {block.header.map((cell, index) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: a cell's column names it.
-                      <th key={index} style={aligned(block.align[index])}>
-                        {renderInline(cell)}
+                      <th key={cell.offset} style={aligned(block.align[index])}>
+                        {renderInline(cell.text)}
                       </th>
                     ))}
                   </tr>
@@ -311,9 +322,8 @@ const MarkdownBlock = memo(
                 {block.rows.map((row) => (
                   <tr key={row.line}>
                     {row.cells.map((cell, index) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: a cell's column names it.
-                      <td key={index} style={aligned(block.align[index])}>
-                        {renderInline(cell)}
+                      <td key={cell.offset} style={aligned(block.align[index])}>
+                        {renderInline(cell.text)}
                       </td>
                     ))}
                   </tr>

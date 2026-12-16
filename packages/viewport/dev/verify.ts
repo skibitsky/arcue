@@ -5,18 +5,11 @@ import type { SurfaceAnchor } from "@arcue/scene";
 import type { Page } from "playwright";
 import { chromium } from "playwright";
 import { createServer } from "vite";
-import type { Harness } from "./main";
 
 /**
  * Checks the viewport in headless Chromium against the dev harness and saves screenshots to dev/out.
  * Run with `pnpm --filter @arcue/viewport verify`; pass --software to render with SwiftShader instead of the GPU.
  */
-
-declare global {
-  interface Window {
-    harness?: Harness;
-  }
-}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "out");
@@ -874,15 +867,17 @@ async function main(): Promise<void> {
         last = next;
       }
     };
+    const surface = page.locator("#view .arcue-vp-surface");
     const trackpad = async (deltaX: number, deltaY: number, modifiers: { ctrlKey?: boolean; metaKey?: boolean }) => {
       await settled();
       const before = await camera();
-      await page.evaluate(
-        async ({ deltaX, deltaY, modifiers }) => {
-          const canvas = document.querySelector("#view canvas");
+      await surface.evaluate(
+        async (element, { deltaX, deltaY, modifiers }) => {
+          const rect = element.getBoundingClientRect();
+          const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
           for (let step = 0; step < 10; step++) {
             const init = { deltaX, deltaY, wheelDeltaX: -3 * deltaX, wheelDeltaY: -3 * deltaY, ...modifiers };
-            canvas?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init }));
+            element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ...center, ...init }));
             await new Promise((resolve) => setTimeout(resolve, 16));
           }
         },
@@ -927,12 +922,11 @@ async function main(): Promise<void> {
       });
     }
     const beforePinch = await camera();
-    await page.evaluate(async () => {
-      const canvas = document.querySelector("#view canvas");
+    await surface.evaluate(async (element) => {
       const gesture = (type: string, scale: number) => {
         const event = new Event(type, { bubbles: true, cancelable: true });
         Object.defineProperty(event, "scale", { value: scale });
-        canvas?.dispatchEvent(event);
+        element.dispatchEvent(event);
       };
       gesture("gesturestart", 1);
       for (const scale of [1.1, 1.25, 1.4]) {
@@ -1024,20 +1018,20 @@ async function main(): Promise<void> {
     await page.evaluate(() => window.harness?.setOverlays([]));
 
     const beforeLoss = await page.evaluate(() => window.harness?.screenshotBase64({ width: 480, height: 480 }));
-    await page.evaluate(() => {
-      const context = document.querySelector("canvas")?.getContext("webgl2");
-      const lose = context?.getExtension("WEBGL_lose_context");
-      Object.assign(window, { loseContext: lose });
-      lose?.loseContext();
+    const extension = await page.evaluateHandle(() => {
+      const lose = document.querySelector("canvas")?.getContext("webgl2")?.getExtension("WEBGL_lose_context");
+      if (!lose) throw new Error("Cannot test WebGL context recovery without WEBGL_lose_context.");
+      lose.loseContext();
+      return lose;
     });
-    await page.waitForTimeout(400);
-    const lost = await page.evaluate(() => window.harness?.events.contextLost ?? 0);
-    await page.evaluate(() => {
-      const lose = (window as unknown as { loseContext?: WEBGL_lose_context }).loseContext;
-      lose?.restoreContext();
-    });
-    await page.waitForTimeout(800);
-    const restored = await page.evaluate(() => window.harness?.events.contextRestored ?? 0);
+    await page.waitForFunction(() => window.harness?.events.contextLost, undefined, { timeout: 5000 });
+    await extension.evaluate((lose) => lose.restoreContext());
+    await extension.dispose();
+    await page.waitForFunction(() => window.harness?.events.contextRestored, undefined, { timeout: 5000 });
+    const { lost, restored } = await page.evaluate(() => ({
+      lost: window.harness?.events.contextLost,
+      restored: window.harness?.events.contextRestored,
+    }));
     const afterRestore = await page.evaluate(() => window.harness?.screenshotBase64({ width: 480, height: 480 }));
     const difference = await page.evaluate(
       async ([first, second]) => {

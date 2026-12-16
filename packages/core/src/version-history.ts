@@ -6,7 +6,8 @@ import { contentHash } from "./hash";
 import { collectObjects, copiesFolder, type KeepLimits, sha256Of } from "./objects";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
-import { checkReviewPath, lockReviews, prepareArcueFolder, type ReviewLocation } from "./review-store";
+import type { ReviewLocation } from "./review-store";
+import { lockReviews, type ReviewWriter } from "./review-writer";
 
 /** The cause of a change an agent's chat turn made. */
 export type ChatCause = Extract<ChangeCause, { kind: "chat" }>;
@@ -142,12 +143,13 @@ export class VersionHistory {
    * the turn brought the model back to where it started.
    */
   async plan(
-    location: ReviewLocation,
+    writer: ReviewWriter,
     version: string,
     read: PreparedVersion,
     cause: KnownCause | null,
     holds: (version: string) => boolean,
   ): Promise<PlannedChange | null> {
+    const location = writer.location;
     const folder = changesFolder(location);
     const { change: latest, newest } = await latestChange(this.#platform, folder);
     if (latest?.to === version) return null;
@@ -166,8 +168,7 @@ export class VersionHistory {
       return {
         entry: null,
         write: async () => {
-          await checkReviewPath(this.#platform, location, folder);
-          undo = await writeChange(this.#platform, folder, latest, "drop");
+          undo = await writeChange(this.#platform, writer, latest, "drop");
         },
         rollback: () => undo(),
       };
@@ -196,9 +197,8 @@ export class VersionHistory {
     return {
       entry: { ...change, shows: { from, to: true } },
       write: async () => {
-        await this.#keepCopies(location, read);
-        await checkReviewPath(this.#platform, location, folder);
-        undo = await writeChange(this.#platform, folder, change, mode);
+        await this.#keepCopies(writer, read);
+        undo = await writeChange(this.#platform, writer, change, mode);
       },
       rollback: () => undo(),
     };
@@ -259,16 +259,14 @@ export class VersionHistory {
   }
 
   async #collect(location: ReviewLocation): Promise<void> {
-    let unlock: (() => Promise<void>) | null = null;
     try {
-      unlock = await lockReviews(this.#platform, location);
-      if (this.#disposed) return;
-      const removed = await collectObjects(this.#platform, location, this.#limits());
-      if (removed > 0) this.#gone(location);
+      await lockReviews(this.#platform, location, async (writer) => {
+        if (this.#disposed) return;
+        const removed = await collectObjects(this.#platform, writer, this.#limits());
+        if (removed > 0) this.#gone(location);
+      });
     } catch (error) {
       if (!(error instanceof ArcueError && error.code === "timeout")) this.#onError(error);
-    } finally {
-      await unlock?.();
     }
   }
 
@@ -310,30 +308,7 @@ export class VersionHistory {
   async #objectsMade(location: ReviewLocation): Promise<string | null> {
     const objects = await copiesFolder(this.#platform, location);
     if (objects === null || ((await this.#ready(objects)) && (await this.#ignored(location, objects)))) return objects;
-    const unlock = await lockReviews(this.#platform, location);
-    try {
-      return await this.#makeObjects(location);
-    } finally {
-      await unlock();
-    }
-  }
-
-  /**
-   * Makes the objects folder when it is missing, and in a repository its `.gitignore` when that is missing, so the
-   * copies stay out of git even where the repository shares its reviews. The caller holds the reviews lock. Null where
-   * Arcue keeps no copies.
-   */
-  async #makeObjects(location: ReviewLocation): Promise<string | null> {
-    const objects = await copiesFolder(this.#platform, location);
-    if (objects === null) return null;
-    const stat = await this.#platform.stat(objects);
-    if (stat !== null && stat.kind !== "directory") return null;
-    await prepareArcueFolder(this.#platform, location);
-    if (location.workspaceRoot === null) await this.#platform.mkdir(objects);
-    else if (!(await this.#ignored(location, objects))) {
-      await this.#platform.writeFileAtomic(joinPath(objects, IGNORE_FILE), "*\n");
-    }
-    return objects;
+    return lockReviews(this.#platform, location, (writer) => writer.prepareObjects());
   }
 
   async #ready(objects: string): Promise<boolean> {
@@ -347,7 +322,7 @@ export class VersionHistory {
 
   /**
    * Writes a copy before the reviews lock is taken, while the objects folder is there, so the write never makes the
-   * folder, nor `.arcue/` around it, without the `.gitignore` that `#makeObjects` writes under the lock.
+   * folder, nor `.arcue/` around it, without the `.gitignore` that `prepareObjects` writes under the lock.
    */
   async #storeEarly(objects: string, sha256: string, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     if (await this.#ready(objects)) await this.#store(objects, sha256, bytes);
@@ -357,8 +332,8 @@ export class VersionHistory {
    * Checks that every file of the version has its copy, with the reviews lock held, and writes again a copy that went
    * missing since it was prepared, or that is not whole.
    */
-  async #keepCopies(location: ReviewLocation, read: PreparedVersion): Promise<void> {
-    const objects = await this.#makeObjects(location);
+  async #keepCopies(writer: ReviewWriter, read: PreparedVersion): Promise<void> {
+    const objects = await writer.prepareObjects();
     if (objects === null) return;
     for (const file of read.files) {
       if (await this.#has(objects, file)) continue;

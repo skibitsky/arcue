@@ -4,33 +4,14 @@ import "@arcue/ui/base.css";
 import "@arcue/ui/workspace.css";
 import "./main.css";
 import samples from "virtual:arcue-samples";
-import type { CoreClient } from "@arcue/protocol";
 import { MODEL_FILE_EXTENSIONS } from "@arcue/protocol";
-import type { WorkspaceStore } from "@arcue/ui";
 import { Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { chooseFiles } from "./choose-files";
 import { parseDeepLink } from "./deep-link";
-import type { OpenAt } from "./web-host";
 import { WebHost } from "./web-host";
-
-declare global {
-  interface Window {
-    /**
-     * For tests and agents: the window's core client and workspace store, a way to open a sample by id, and ways to
-     * write a model's composition file and to rename a file, as an agent or a person does on disk in the desktop app.
-     */
-    arcue: {
-      client: CoreClient;
-      store: WorkspaceStore;
-      openSample(id: string, at?: OpenAt): Promise<string | null>;
-      writeComposition(model: string, text: string): Promise<void>;
-      renameFile(from: string, to: string): Promise<void>;
-    };
-  }
-}
 
 const host = new WebHost(samples, import.meta.env.BASE_URL);
 const { store } = host;

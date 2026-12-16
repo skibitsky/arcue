@@ -83,7 +83,7 @@ import { LOOK_SIZE, ModelLooks } from "./model-looks";
 import type { Retry, RetryKind, ShowAt } from "./open-asset";
 import { FIRST_RETRY_MS, findComment, LAST_RETRY_MS, OpenAsset, readRootFor } from "./open-asset";
 import { basename, dirname, joinPath, normalizePath, pathInside, relativePath } from "./paths";
-import type { FileStat, Platform, Unlock } from "./platform";
+import type { FileStat, Platform } from "./platform";
 import { renderPrompt } from "./prompt";
 import { Reanchorer } from "./reanchor";
 import type { CallContext } from "./registry";
@@ -107,14 +107,11 @@ import {
   compositionFilePath,
   loadReview,
   locateReview,
-  lockReviews,
-  prepareArcueFolder,
-  removeReviewFile,
   reviewFilePath,
   reviewLocationIn,
   roundFolder,
-  writeReviewFile,
 } from "./review-store";
+import { lockReviews, type ReviewFiles } from "./review-writer";
 import { buildRoundData } from "./round-data";
 import {
   anchorRestPositions,
@@ -978,37 +975,37 @@ export class ArcueCore {
     return this.#track(
       asset.recording.run(async () => {
         if (asset.ending || (retried && asset.version !== version)) return;
-        let unlock: Unlock | null = null;
         try {
           if (await recorded()) return;
           const read = await this.#history.prepare(asset.session.location, sources);
           if (read === null || asset.ending) return;
-          unlock = await lockReviews(this.#platform, asset.session.location);
           const location = asset.session.location;
-          if (asset.ending || !(await this.#platform.exists(reviewFilePath(location)))) return;
-          if (!(await sameStats(this.#platform, stats))) return;
-          const change = await this.#history.plan(location, version, read, cause, holds);
-          if (change === null) {
-            await recorded();
-            return;
-          }
-          try {
-            await change.write();
-          } catch (error) {
-            await change.rollback().catch(() => undefined);
-            throw error;
-          }
-          this.#retrySucceeded(asset, "change");
-          this.registry.emit("changes.updated", { assetId: asset.id, change: change.entry });
-          void this.#track(this.#history.collect(location));
+          const written = await lockReviews(this.#platform, location, async (writer) => {
+            if (asset.ending || asset.session.location.folder !== location.folder) return false;
+            if (!(await this.#platform.exists(reviewFilePath(location)))) return false;
+            if (!(await sameStats(this.#platform, stats))) return false;
+            const change = await this.#history.plan(writer, version, read, cause, holds);
+            if (change === null) {
+              await recorded();
+              return false;
+            }
+            try {
+              await change.write();
+            } catch (error) {
+              await change.rollback().catch(() => undefined);
+              throw error;
+            }
+            this.#retrySucceeded(asset, "change");
+            this.registry.emit("changes.updated", { assetId: asset.id, change: change.entry });
+            return true;
+          });
+          if (written) void this.#track(this.#history.collect(location));
         } catch (error) {
           if (hasCode(error, "timeout")) {
             this.#retryLater(asset, "change", () => this.#recordChange(asset, version, sources, stats, cause, true));
           } else if (!asset.ending) {
             this.#onError(error);
           }
-        } finally {
-          await unlock?.();
         }
       }),
     );
@@ -1461,24 +1458,17 @@ export class ArcueCore {
    * meanwhile, and "refused" when its model is back, the move was refused or the lock stayed busy.
    */
   async #takeEarlierReview(move: ReviewMove): Promise<"moved" | "none" | "refused"> {
-    let unlock: Unlock;
     try {
-      unlock = await lockReviews(this.#platform, move.to);
-    } catch (error) {
-      if (!hasCode(error, "timeout")) this.#onError(error);
-      return "refused";
-    }
-    try {
-      if ((await this.#platform.stat(reviewFilePath(move.to))) !== null) return "none";
-      if (!(await reviewedModelGone(this.#platform, move.from, move.fromModel))) return "refused";
-      await this.#assetKeys.moveReview(move);
-      return "moved";
+      return await lockReviews(this.#platform, move.to, async (writer) => {
+        if ((await this.#platform.stat(reviewFilePath(move.to))) !== null) return "none";
+        if (!(await reviewedModelGone(this.#platform, move.from, move.fromModel))) return "refused";
+        await this.#assetKeys.moveReview(writer, move);
+        return "moved";
+      });
     } catch (error) {
       if (hasCode(error, "not-found")) return "none";
       if (!hasCode(error, "conflict") && !hasCode(error, "timeout")) this.#onError(error);
       return "refused";
-    } finally {
-      await unlock();
     }
   }
 
@@ -1525,11 +1515,11 @@ export class ArcueCore {
         if ([...this.#assets.values()].some((open) => open.location.folder === earlier.folder)) {
           throw new ArcueError("conflict", `The review of ${basename(from)} is open in a tab.`);
         }
-        await asset.session.moveTo(asset.location, async () => {
+        await asset.session.moveTo(asset.location, async (writer) => {
           if (!(await reviewedModelGone(this.#platform, earlier, from))) {
             throw new ArcueError("conflict", `${basename(from)} still exists, so its review stays with it.`);
           }
-          await this.#assetKeys.moveReview({
+          await this.#assetKeys.moveReview(writer, {
             from: earlier,
             fromModel: from,
             to: asset.location,
@@ -1769,8 +1759,8 @@ export class ArcueCore {
           next: relabelMembers(review, labels),
           result: true,
           clearHistory: true,
-          prepare: () => writeReviewFile(this.#platform, asset.location, path, text),
-          rollback: () => writeReviewFile(this.#platform, asset.location, path, found.text),
+          prepare: (files) => files.write(path, text),
+          rollback: (files) => files.write(path, found.text),
         };
       }),
     );
@@ -1906,10 +1896,10 @@ export class ArcueCore {
         if (how.kind === "rename") await this.#checkReviewTaken(asset, location, path);
         const renamed: { undo?: () => Promise<void> } = {};
         try {
-          await asset.session.moveTo(location, async () => {
+          await asset.session.moveTo(location, async (writer) => {
             if (how.kind === "rename") renamed.undo = await this.#renameModel(from, path);
             if (!(await this.#platform.exists(reviewFilePath(asset.location)))) return;
-            await this.#assetKeys.moveReview({
+            await this.#assetKeys.moveReview(writer, {
               from: asset.location,
               fromModel: from,
               to: location,
@@ -2246,14 +2236,13 @@ export class ArcueCore {
   }
 
   #screenshotWrite(
-    asset: OpenAsset,
     slot: { path: string } | null,
     png: Uint8Array | null | undefined,
   ): Pick<ReviewChange<unknown>, "prepare" | "rollback"> {
     if (!slot || !png) return {};
     return {
-      prepare: () => writeReviewFile(this.#platform, asset.location, slot.path, png),
-      rollback: () => removeReviewFile(this.#platform, asset.location, slot.path),
+      prepare: (files) => files.write(slot.path, png),
+      rollback: (files) => files.remove(slot.path),
     };
   }
 
@@ -2286,14 +2275,11 @@ export class ArcueCore {
       const same = (target: string) => (written: string) => joinPath(folder, written) === target;
       const text = serializeComposition(change(current, same));
       if (text === serializeComposition(current)) return { next: null, result: false };
-      await prepareArcueFolder(this.#platform, asset.location);
-      const at = this.#platform.clock.now();
-      await writeReviewFile(this.#platform, asset.location, path, text);
-      asset.ownComposition = { id: versionIdOf(encoder.encode(text)), at };
       return {
         next: null,
         result: true,
         edit: { kind: "composition", path, before: found?.text ?? null, after: text },
+        prepare: (files) => this.#writeComposition(files, asset, path, text),
       };
     });
     if (changed) await this.#load(asset).catch(() => undefined);
@@ -2309,7 +2295,12 @@ export class ArcueCore {
    * Puts back the composition file's text from one side of an edit, or removes the file where it did not exist. It
    * writes only when the file still holds the other side's text, so a change made since then is never lost.
    */
-  async #restoreComposition(asset: OpenAsset, edit: CompositionEdit, direction: "undo" | "redo"): Promise<void> {
+  async #restoreComposition(
+    files: ReviewFiles,
+    asset: OpenAsset,
+    edit: CompositionEdit,
+    direction: "undo" | "redo",
+  ): Promise<void> {
     const expected = direction === "undo" ? edit.after : edit.before;
     const restored = direction === "undo" ? edit.before : edit.after;
     await this.#checkCompositionPath(asset);
@@ -2321,14 +2312,14 @@ export class ArcueCore {
     if (current !== expected) {
       throw new ArcueError("conflict", `${basename(edit.path)} changed since then, so it was left as it is.`);
     }
+    await this.#writeComposition(files, asset, edit.path, restored);
+  }
+
+  async #writeComposition(files: ReviewFiles, asset: OpenAsset, path: string, text: string | null): Promise<void> {
     const at = this.#platform.clock.now();
-    if (restored === null) {
-      await removeReviewFile(this.#platform, asset.location, edit.path);
-    } else {
-      await prepareArcueFolder(this.#platform, asset.location);
-      await writeReviewFile(this.#platform, asset.location, edit.path, restored);
-    }
-    asset.ownComposition = { id: restored === null ? null : versionIdOf(encoder.encode(restored)), at };
+    if (text === null) await files.remove(path);
+    else await files.write(path, text);
+    asset.ownComposition = { id: text === null ? null : versionIdOf(encoder.encode(text)), at };
   }
 
   /** A path a composition command names: absolute, or relative to the model's folder. */
@@ -2532,7 +2523,7 @@ export class ArcueCore {
         next,
         result: { commentId: id },
         edit: editBetween(review, next, { comments: [id] }),
-        ...this.#screenshotWrite(asset, slot, args.screenshot),
+        ...this.#screenshotWrite(slot, args.screenshot),
       };
     });
   }
@@ -2582,7 +2573,7 @@ export class ArcueCore {
         next,
         result: undefined,
         edit: editBetween(review, next, { comments: [comment.id] }),
-        ...this.#screenshotWrite(asset, slot, args.screenshot),
+        ...this.#screenshotWrite(slot, args.screenshot),
       };
     });
   }
@@ -2720,18 +2711,24 @@ export class ArcueCore {
     const asset = this.#asset(assetId);
     const history = asset.session.history;
     return asset.compositionEdits.run(async () => {
-      const step = await asset.session.run<{ changed: boolean; reload: boolean }>(async (review) => {
+      const step = await asset.session.run<{ changed: boolean; reload: boolean }>((review) => {
         const edit = direction === "undo" ? history.peekUndo() : history.peekRedo();
         if (!edit) return { next: null, result: { changed: false, reload: false } };
         const apply = () => (direction === "undo" ? history.undone() : history.redone());
         if (edit.kind === "composition") {
-          try {
-            await this.#restoreComposition(asset, edit, direction);
-          } catch (error) {
-            if (error instanceof ArcueError && error.code === "conflict") history.drop(direction);
-            throw error;
-          }
-          return { next: null, result: { changed: true, reload: true }, apply };
+          return {
+            next: null,
+            result: { changed: true, reload: true },
+            prepare: async (files) => {
+              try {
+                await this.#restoreComposition(files, asset, edit, direction);
+              } catch (error) {
+                if (error instanceof ArcueError && error.code === "conflict") history.drop(direction);
+                throw error;
+              }
+            },
+            apply,
+          };
         }
         return {
           next: applySnapshot(review, direction === "undo" ? edit.before : edit.after),
@@ -2826,19 +2823,14 @@ export class ArcueCore {
         next,
         result: { round, prompt, comments: [...review.queue], images },
         clearHistory: true,
-        prepare: async () => {
-          for (const [id, bytes] of screenshots)
-            await writeReviewFile(this.#platform, asset.location, joinPath(folder, `${id}.png`), bytes);
-          await writeReviewFile(
-            this.#platform,
-            asset.location,
-            joinPath(folder, "round.json"),
-            `${JSON.stringify(data, null, 2)}\n`,
-          );
-          await writeReviewFile(this.#platform, asset.location, joinPath(folder, "prompt.md"), prompt);
+        prepare: async (files) => {
+          for (const [id, bytes] of screenshots) await files.write(joinPath(folder, `${id}.png`), bytes);
+          await files.write(joinPath(folder, "round.json"), `${JSON.stringify(data, null, 2)}\n`);
+          await files.write(joinPath(folder, "prompt.md"), prompt);
         },
-        rollback: () => removeReviewFile(this.#platform, asset.location, folder),
-        afterSave: () => this.#removeUnusedScreenshots(asset, next).catch((error: unknown) => this.#onError(error)),
+        rollback: (files) => files.remove(folder),
+        afterSave: (files) =>
+          this.#removeUnusedScreenshots(files, asset, next).catch((error: unknown) => this.#onError(error)),
       };
     });
   }
@@ -2848,7 +2840,7 @@ export class ArcueCore {
    * like screenshots. Runs inside the round's save, under the reviews lock, so no core can be saving a screenshot
    * meanwhile and nothing another core can undo still refers to one.
    */
-  async #removeUnusedScreenshots(asset: OpenAsset, review: ReviewFile): Promise<void> {
+  async #removeUnusedScreenshots(files: ReviewFiles, asset: OpenAsset, review: ReviewFile): Promise<void> {
     const folder = joinPath(asset.location.folder, "screenshots");
     await checkReviewPath(this.#platform, asset.location, folder);
     const stat = await this.#platform.stat(folder);
@@ -2858,8 +2850,7 @@ export class ArcueCore {
     for (const comment of review.comments) if (comment.context.screenshot) kept.add(comment.context.screenshot);
     for (const entry of await this.#platform.list(folder)) {
       if (entry.kind !== "file" || !UNSENT_SCREENSHOT_NAME.test(entry.name)) continue;
-      if (!kept.has(`screenshots/${entry.name}`))
-        await removeReviewFile(this.#platform, asset.location, joinPath(folder, entry.name));
+      if (!kept.has(`screenshots/${entry.name}`)) await files.remove(joinPath(folder, entry.name));
     }
   }
 }

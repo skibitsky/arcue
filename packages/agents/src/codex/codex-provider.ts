@@ -72,6 +72,7 @@ export interface CodexProviderOptions {
 interface Session {
   rpc: JsonRpcConnection;
   threads: Map<string, CodexThread>;
+  startingTools: Set<{ name: string; available: boolean; scoped: Map<string, boolean> }>;
   /** Conversations being continued, by id, so callers that continue one at the same time share its thread. */
   resuming: Map<string, Promise<CodexThread>>;
   closed: ChannelClosed | null;
@@ -290,7 +291,7 @@ export class CodexProvider implements AgentProvider {
     if (!session.windows || session.windowsSetup) return;
     this.#windowsSkipped = false;
     session.windowsSetup = true;
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     this.#update({ windowsSandbox: "running" });
     try {
       if ((await this.#windowsReadiness(session)) === "ready") {
@@ -365,7 +366,7 @@ export class CodexProvider implements AgentProvider {
 
   async openThread(options: ThreadOptions): Promise<AgentThread> {
     const session = await this.#ensure();
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     const { resume } = options;
     if (resume === null) return this.#open(session, options);
     const open = session.threads.get(resume);
@@ -386,22 +387,40 @@ export class CodexProvider implements AgentProvider {
       approvalPolicy: options.approvals === "never" ? "never" : "on-request",
       approvalsReviewer: options.approvals === "auto" ? "auto_review" : "user",
       sandbox: access,
-      developerInstructions: options.instructions,
+      developerInstructions: options.instructions(options.tools ?? null),
       ...(options.tools ? { config: toolsConfig(options.tools, options.cwd) } : {}),
     };
-    const resumed = options.resume === null ? null : await this.#resume(session, options.resume, settings);
-    const opened = resumed ?? (await this.#start(session, settings, options.ephemeral ?? false));
+    let opened: ReturnType<typeof threadResult.parse>;
+    const startup = options.tools
+      ? { name: options.tools.name, available: true, scoped: new Map<string, boolean>() }
+      : null;
+    if (startup) session.startingTools.add(startup);
+    try {
+      const resumed = options.resume === null ? null : await this.#resume(session, options.resume, settings);
+      opened = resumed ?? (await this.#start(session, settings, options.ephemeral ?? false));
+    } catch (error) {
+      if (error instanceof RpcTimeoutError) this.#unresponsive(session);
+      if (options.tools && error instanceof RpcError && error.message.includes("mcp_servers")) {
+        this.#log(`Codex refused Arcue's tools, so the conversation goes on without them: ${error.message}`);
+        const { tools: _refused, ...withoutTools } = options;
+        return this.#open(session, withoutTools);
+      }
+      if (error instanceof AgentProblemError) throw error;
+      throw new AgentProblemError(requestProblem(error));
+    } finally {
+      if (startup) session.startingTools.delete(startup);
+    }
     if (this.#session !== session) throw new AgentProblemError(problem("stopped"));
     const applied = opened.sandbox?.type === "readOnly" ? "read-only" : access;
-    const titles = options.tools?.titles ? { [options.tools.name]: options.tools.titles } : {};
     const thread = new CodexThread(
       opened.thread.id,
       this.#threadHost(session),
       applied,
       options.cwd,
-      titles,
+      options.tools ?? null,
       sandboxOf(access, opened.sandbox ?? null),
     );
+    if (startup) thread.setToolsAvailable(startup.scoped.get(thread.id) ?? startup.available);
     session.threads.set(thread.id, thread);
     return thread;
   }
@@ -411,29 +430,12 @@ export class CodexProvider implements AgentProvider {
     settings: ThreadSettings,
     ephemeral: boolean,
   ): Promise<ReturnType<typeof threadResult.parse>> {
-    try {
-      const result = await session.rpc.request(
-        "thread/start",
-        { ...settings, ...(ephemeral ? { ephemeral: true } : {}) },
-        { timeoutMs: THREAD_TIMEOUT_MS },
-      );
-      return threadResult.parse(result);
-    } catch (error) {
-      if (error instanceof RpcTimeoutError) this.#unresponsive(session);
-      const fallback = this.#withoutTools(settings, error);
-      if (fallback) return this.#start(session, fallback, ephemeral);
-      throw new AgentProblemError(requestProblem(error));
-    }
-  }
-
-  /** The settings without tools when Codex refused them, so that a change in how Codex reads them costs only the tools. */
-  #withoutTools(settings: ThreadSettings, error: unknown): ThreadSettings | null {
-    if (settings.config === undefined || !(error instanceof RpcError) || !error.message.includes("mcp_servers")) {
-      return null;
-    }
-    this.#log(`Codex refused Arcue's tools, so the conversation goes on without them: ${error.message}`);
-    const { config: _refused, ...rest } = settings;
-    return rest;
+    const result = await session.rpc.request(
+      "thread/start",
+      { ...settings, ...(ephemeral ? { ephemeral: true } : {}) },
+      { timeoutMs: THREAD_TIMEOUT_MS },
+    );
+    return threadResult.parse(result);
   }
 
   /**
@@ -443,9 +445,8 @@ export class CodexProvider implements AgentProvider {
   async #resume(
     session: Session,
     threadId: string,
-    asked: ThreadSettings,
+    settings: ThreadSettings,
   ): Promise<ReturnType<typeof threadResult.parse> | null> {
-    let settings = asked;
     for (let attempt = 0; ; attempt++) {
       try {
         const result = await session.rpc.request(
@@ -455,13 +456,6 @@ export class CodexProvider implements AgentProvider {
         );
         return threadResult.parse(result);
       } catch (error) {
-        if (error instanceof RpcTimeoutError) this.#unresponsive(session);
-        const fallback = this.#withoutTools(settings, error);
-        if (fallback) {
-          settings = fallback;
-          attempt--;
-          continue;
-        }
         const message = error instanceof RpcError ? error.message : "";
         if (message.endsWith(`no rollout found for thread id ${threadId}`)) {
           this.#log(`Codex no longer has conversation ${threadId}, so a new one starts.`);
@@ -480,7 +474,7 @@ export class CodexProvider implements AgentProvider {
             problem("other", "This conversation is open in another Codex. Close it there to continue here."),
           );
         }
-        throw new AgentProblemError(requestProblem(error));
+        throw error;
       }
     }
   }
@@ -605,9 +599,10 @@ export class CodexProvider implements AgentProvider {
         onLostNotification: (method) => this.#lost(session, method),
       }),
       threads: new Map(),
+      startingTools: new Set(),
       resuming: new Map(),
       closed: null,
-      active: clock.now(),
+      active: clock.monotonicMs(),
       cancelIdleCheck: () => undefined,
     };
     session.rpc.onNotification((method, params) => this.#onNotification(session, method, params));
@@ -705,8 +700,9 @@ export class CodexProvider implements AgentProvider {
         this.#signingIn ||
         session.windowsSetup === true ||
         [...session.threads.values()].some((thread) => thread.running);
-      if (busy) session.active = this.#options.clock.now();
-      if (this.#options.clock.now() - session.active >= IDLE_STOP_MS) {
+      const now = this.#options.clock.monotonicMs();
+      if (busy) session.active = now;
+      if (now - session.active >= IDLE_STOP_MS) {
         this.#log("Codex was idle, so Arcue stops it until it is needed.");
         this.#end(session, null);
         return;
@@ -835,7 +831,7 @@ export class CodexProvider implements AgentProvider {
 
   #onNotification(session: Session, method: string, params: unknown): void {
     if (this.#session !== session) return;
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     switch (method) {
       case "account/login/completed": {
         const parsed = loginCompleted.safeParse(params);
@@ -906,9 +902,22 @@ export class CodexProvider implements AgentProvider {
         return;
       case "mcpServer/startupStatus/updated": {
         const parsed = toolsStatus.safeParse(params);
-        if (parsed.success && parsed.data.status === "failed") {
-          this.#log(`Codex could not start the tools "${parsed.data.name}": ${parsed.data.error ?? "no reason given"}`);
+        if (!parsed.success) return;
+        const { name, status, error, threadId } = parsed.data;
+        if (status !== "failed" && status !== "ready") return;
+        const available = status === "ready";
+        if (!available) this.#log(`Codex could not start the tools "${name}": ${error ?? "no reason given"}`);
+        const starting = [...session.startingTools].filter((start) => start.name === name);
+        if (threadId) {
+          const thread = session.threads.get(threadId);
+          if (thread?.server?.name === name) thread.setToolsAvailable(available);
+          else for (const entry of starting) entry.scoped.set(threadId, available);
+          return;
         }
+        const matching = [...session.threads.values()].filter((thread) => thread.server?.name === name);
+        if (starting.length + matching.length !== 1) return;
+        if (starting[0]) starting[0].available = available;
+        else matching[0]?.setToolsAvailable(available);
         return;
       }
       default: {
@@ -928,7 +937,7 @@ export class CodexProvider implements AgentProvider {
   }
 
   async #onRequest(session: Session, method: string, params: unknown, id: string): Promise<unknown> {
-    session.active = this.#options.clock.now();
+    session.active = this.#options.clock.monotonicMs();
     const scoped = threadScoped.safeParse(params);
     const thread = scoped.success ? session.threads.get(scoped.data.threadId) : undefined;
     if (thread) return thread.handleRequest(method, params, id);
@@ -943,7 +952,7 @@ export class CodexProvider implements AgentProvider {
     session.closed = closed;
     if (closed.stderr.trim()) this.#log(`Codex ended with code ${closed.code}: ${closed.stderr.trim()}`);
     if (this.#session !== session) return;
-    const now = this.#options.clock.now();
+    const now = this.#options.clock.monotonicMs();
     this.#crashes = [...this.#crashes.filter((at) => now - at < CRASH_WINDOW_MS), now];
     this.#gaveUp = this.#crashes.length >= CRASH_LIMIT;
     this.#end(

@@ -32,6 +32,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - name: Model chat ownership and test the stale writer counterexample
+        run: pnpm verify chat recovery
       - name: Test everything but the arcue processes, which the tests on each system run
         run: pnpm test --project '!@arcue/cli processes'
       - run: shellcheck --shell=sh apps/desktop/packaging/arcue
@@ -98,7 +100,7 @@ jobs:
         env:
           APP: ${{ matrix.app }}
           ARGS: ${{ matrix.args }}
-        run: pnpm --filter "@arcue/$APP" test:e2e $ARGS
+        run: pnpm --filter "@arcue/$APP" test:e2e "$ARGS"
       - name: Save browser failure evidence and the logs of Arcue in the browser
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -129,6 +131,14 @@ jobs:
       - name: Let Electron's sandbox create the user namespaces it runs in
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: xvfb-run -a pnpm --filter @arcue/desktop test:e2e
+      - name: Save chat state, screenshots and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-chat-evidence
+          path: apps/desktop/test-results/chat-overlap/
+          retention-days: 7
+          if-no-files-found: error
       - name: Save the logs of the failed tests' data folders
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

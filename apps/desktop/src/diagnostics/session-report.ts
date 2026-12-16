@@ -26,6 +26,8 @@ export interface ReportInput {
 
 interface Turn {
   asset: string;
+  traceId: string;
+  ambiguous: boolean;
   sentAt: number;
   firstTextMs: number | null;
   ms: number | null;
@@ -90,11 +92,12 @@ export function seconds(ms: number): string {
   return `${minutes} min ${Math.round(total % 60)} s`;
 }
 
-export function sessionReport(input: ReportInput): string {
-  const logs = input.logs.filter((line) => line.at >= input.since).sort((a, b) => a.at - b.at);
+function collect(logs: readonly LogLine[], since: number) {
+  let first = Infinity;
+  let last = -Infinity;
   const flags: Flag[] = [];
   const turns: Turn[] = [];
-  const open = new Map<string, Turn>();
+  const open = new Map<string, Turn[]>();
   const threads = new Set<string>();
   const steps: { at: number; asset: string; ms: number; title: string; detail: string; state: string }[] = [];
   const inputs: { at: number; ms: number; what: string; detail: string }[] = [];
@@ -103,14 +106,22 @@ export function sessionReport(input: ReportInput): string {
 
   for (const line of logs) {
     const chat = record(line.message, "chat-trace ");
+    const traceId = text(chat?.traceId);
+    const key = traceId ? `turn:${text(chat?.chatId)}:${traceId}` : `legacy:${text(chat?.asset)}`;
+    if (line.at < since && !(traceId && open.has(key))) continue;
+    first = Math.min(first, line.at);
+    last = Math.max(last, line.at);
     if (chat) {
       const asset = text(chat.asset);
+      if (typeof chat.thread === "string") threads.add(chat.thread);
       switch (chat.event) {
         case "sent": {
-          if (typeof chat.thread === "string") threads.add(chat.thread);
           if (chat.mode !== "turn") break;
+          const pending = open.get(key) ?? [];
           const turn: Turn = {
             asset,
+            traceId,
+            ambiguous: pending.length > 0,
             sentAt: line.at,
             firstTextMs: null,
             ms: null,
@@ -120,7 +131,9 @@ export function sessionReport(input: ReportInput): string {
             stopped: 0,
           };
           turns.push(turn);
-          open.set(asset, turn);
+          if (pending[0]) pending[0].ambiguous = true;
+          pending.push(turn);
+          open.set(key, pending);
           break;
         }
         case "started": {
@@ -135,8 +148,8 @@ export function sessionReport(input: ReportInput): string {
           break;
         }
         case "first-text": {
-          const turn = open.get(asset);
-          if (turn) turn.firstTextMs = number(chat.afterMs);
+          const turn = open.get(key)?.[0];
+          if (turn && !turn.ambiguous) turn.firstTextMs = number(chat.afterMs);
           break;
         }
         case "step": {
@@ -157,9 +170,10 @@ export function sessionReport(input: ReportInput): string {
           if (chat.state === "pending") flag(line.at, 1, `${asset}: asked the person: ${text(chat.title)}`);
           break;
         case "turn": {
-          const turn = open.get(asset);
-          open.delete(asset);
-          if (!turn) break;
+          const pending = open.get(key);
+          const turn = pending?.pop();
+          if (pending?.length === 0) open.delete(key);
+          if (!turn || turn.ambiguous) break;
           turn.ms = number(chat.ms);
           turn.outcome = text(chat.outcome);
           turn.steps = number(chat.steps) ?? 0;
@@ -217,11 +231,54 @@ export function sessionReport(input: ReportInput): string {
     );
   }
 
+  return { first, last, turns, inputs, frames, steps, threads, flags, flag };
+}
+
+/** Counts and timings only. Never copy log strings, timestamps, identifiers or agent records into this output. */
+export function sessionSignals(logs: readonly LogLine[], since: number) {
+  const { turns, inputs, frames } = collect(logs, since);
+  const slow = (entries: { ms: number }[]) => ({
+    count: entries.length,
+    maxMs: entries.reduce((max, entry) => Math.max(max, entry.ms), 0),
+  });
+  const outcomes = new Set(["completed", "interrupted", "failed", "not sent", "unconfirmed"]);
+  return {
+    turns: turns.map((turn) => ({
+      outcome: turn.ambiguous
+        ? "unknown"
+        : turn.outcome === null
+          ? "unfinished"
+          : outcomes.has(turn.outcome)
+            ? turn.outcome
+            : "unknown",
+      firstTextMs: turn.firstTextMs,
+      ms: turn.ms,
+      steps: turn.steps,
+      failed: turn.failed,
+      stopped: turn.stopped,
+    })),
+    slowInputs: slow(inputs),
+    slowFrames: slow(frames),
+  };
+}
+
+export function sessionReport(input: ReportInput): string {
+  const {
+    first: start,
+    last: end,
+    turns,
+    inputs,
+    frames,
+    steps,
+    threads,
+    flags,
+    flag,
+  } = collect(input.logs, input.since);
   const agent = readAgentRecords(input, threads, turns.length === 0, flag);
 
   const out: string[] = [];
-  const first = logs[0]?.at ?? input.since;
-  const last = Math.max(logs[logs.length - 1]?.at ?? input.since, agent.last);
+  const first = Number.isFinite(start) ? start : input.since;
+  const last = Math.max(Number.isFinite(end) ? end : input.since, agent.last);
   out.push(`# Session report, ${input.time(first)} to ${input.time(last)}`);
   out.push("", "## Needs a look", "");
   const sorted = merged(flags).sort((a, b) => b.weight - a.weight || a.at - b.at);
@@ -231,6 +288,10 @@ export function sessionReport(input: ReportInput): string {
   if (turns.length === 0 && agent.turns.length === 0) out.push("No messages were sent.");
   if (turns.length === 0) out.push(...agent.turns);
   for (const turn of turns) {
+    if (turn.ambiguous) {
+      out.push(`- ${input.time(turn.sentAt)} ${turn.asset}: unknown outcome (overlapping turns without distinct IDs)`);
+      continue;
+    }
     const parts = [
       turn.firstTextMs === null ? "no text" : `first words after ${seconds(turn.firstTextMs)}`,
       turn.ms === null ? "did not end" : `${turn.outcome} in ${seconds(turn.ms)}`,
@@ -238,7 +299,8 @@ export function sessionReport(input: ReportInput): string {
       ...(turn.failed > 0 ? [`${turn.failed} failed`] : []),
       ...(turn.stopped > 0 ? [`${turn.stopped} unfinished`] : []),
     ];
-    out.push(`- ${input.time(turn.sentAt)} ${turn.asset}: ${parts.join(", ")}`);
+    const id = turn.traceId ? ` [${turn.traceId.slice(-8)}]` : "";
+    out.push(`- ${input.time(turn.sentAt)} ${turn.asset}: ${parts.join(", ")}${id}`);
   }
   const slowest = [...steps].sort((a, b) => b.ms - a.ms).slice(0, 8);
   if (slowest.length > 0) {

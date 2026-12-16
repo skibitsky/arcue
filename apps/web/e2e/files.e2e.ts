@@ -1,17 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
-import type { CoreClient } from "@arcue/protocol";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-
-interface ArcueGlobal {
-  client: CoreClient;
-  store: {
-    dropOnView(assetId: string, files: readonly File[], at: { x: number; y: number }): Promise<void>;
-  };
-  writeComposition(model: string, text: string): Promise<void>;
-}
+import { readyAsset } from "./ready-asset";
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
 const sample = (name: string) => fileURLToPath(new URL(`../../../samples/${name}`, import.meta.url));
@@ -54,23 +46,9 @@ function png(width: number, height: number): Buffer {
 
 const WOOD = { name: "wood-basecolor.png", mimeType: "image/png", buffer: png(32, 32) };
 
-async function readyAsset(page: Page, file: string): Promise<string> {
-  return page.evaluate(async (name) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
-    for (let tries = 0; tries < 300; tries++) {
-      const { assets } = await client.query("asset.list", {});
-      const asset = assets.find((entry) => entry.name === name);
-      if (asset?.status === "failed") throw new Error(asset.error ?? "import failed");
-      if (asset?.status === "ready" && asset.version) return asset.assetId;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error(`${name} did not load.`);
-  }, file);
-}
-
 function sceneFacts(page: Page, assetId: string) {
   return page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { scene } = await client.query("scene.get", { assetId: id });
     const { materials } = await client.query("scene.materials", { assetId: id });
     const { assets } = await client.query("asset.list", {});
@@ -111,9 +89,9 @@ const VIEW = ".ws:not([hidden]) .viewport-area";
 
 test("adds a model after replacing a pending drop with the same file", async ({ page }) => {
   await page.goto("/?sample=stone-striker");
-  const assetId = await readyAsset(page, "stone-striker.fbx");
+  const { assetId } = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(async (id) => {
-    const { store } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { store } = window.arcue;
     const bytes = await (await fetch("samples/crate.fbx")).arrayBuffer();
     for (let drop = 0; drop < 2; drop++) {
       await store.dropOnView(id, [new File([bytes], "RepeatedCrate.fbx")], { x: 100, y: 100 });
@@ -125,7 +103,7 @@ test("adds a model after replacing a pending drop with the same file", async ({ 
 
 test("adds an animation file from the open dialog, groups its clips, and removes it again", async ({ page }) => {
   await page.goto("/?sample=stone-striker");
-  const assetId = await readyAsset(page, "stone-striker.fbx");
+  const { assetId } = await readyAsset(page, "stone-striker.fbx");
   await page.getByRole("button", { name: "Asset info" }).click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Add file" }).click();
@@ -164,7 +142,7 @@ test("adds an animation file from the open dialog, groups its clips, and removes
 
 function fileState(page: Page, path: string) {
   return page.evaluate(async (target) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     return client.query("asset.inspect", { path: target }).then(
       () => "found",
       (error: { code?: string }) => error.code,
@@ -203,7 +181,7 @@ test("removes the copy of a picked model the core refuses, so a fixed file of th
   page,
 }) => {
   await page.goto("/?sample=beetle-turn");
-  const assetId = await readyAsset(page, "beetle-turn.fbx");
+  const { assetId } = await readyAsset(page, "beetle-turn.fbx");
   await pickFiles(page, [{ name: "prop.fbx", mimeType: "application/octet-stream", buffer: Buffer.from("not fbx") }]);
   await expect(page.locator('.toast[data-kind="alert"]')).toBeVisible();
   await expect.poll(() => fileState(page, "/samples/prop.fbx")).toBe("not-found");
@@ -214,7 +192,7 @@ test("removes the copy of a picked model the core refuses, so a fixed file of th
 
 test("drops models on a model's view: animations join at once, anything else asks", async ({ page }) => {
   await page.goto("/?sample=stone-striker");
-  const assetId = await readyAsset(page, "stone-striker.fbx");
+  const { assetId } = await readyAsset(page, "stone-striker.fbx");
 
   await drop(page, VIEW, [{ name: "beetle-turn.fbx", sample: "beetle-turn.fbx" }]);
   await expect(page.getByText("Added beetle-turn.fbx")).toBeVisible();
@@ -234,7 +212,7 @@ test("drops models on a model's view: animations join at once, anything else ask
 
   const besideModel = () =>
     page.evaluate(async () => {
-      const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+      const { client } = window.arcue;
       return client.query("asset.inspect", { path: "/samples/blob.fbx" }).then(
         () => "found",
         (error: { code?: string }) => error.code,
@@ -256,7 +234,7 @@ test("drops models on a model's view: animations join at once, anything else ask
 
 test("assigns a texture from the open dialog and restores the file's own", async ({ page }) => {
   await page.goto("/?sample=crate");
-  const assetId = await readyAsset(page, "crate.fbx");
+  const { assetId } = await readyAsset(page, "crate.fbx");
   await page.getByRole("button", { name: "Asset info" }).click();
   const wood = page.getByRole("region", { name: "Material Wood" });
   const chooser = page.waitForEvent("filechooser");
@@ -280,12 +258,9 @@ test("assigns a texture from the open dialog and restores the file's own", async
 test("shows a missing texture struck through and fills it with an image dropped on the view", async ({ page }) => {
   await page.goto("/");
   await drop(page, "section.empty", [{ name: "crate.fbx", sample: "crate.fbx" }]);
-  const assetId = await readyAsset(page, "crate.fbx");
+  const { assetId } = await readyAsset(page, "crate.fbx");
   const composition = JSON.stringify({ version: 1, materials: { Wood: { baseColor: "Textures/crate_wood.png" } } });
-  await page.evaluate(
-    (text) => (window as unknown as { arcue: ArcueGlobal }).arcue.writeComposition("/files/crate/crate.fbx", text),
-    composition,
-  );
+  await page.evaluate((text) => window.arcue.writeComposition("/files/crate/crate.fbx", text), composition);
   await expect(page.locator(".sb-warn")).toContainText("Texture not found: crate_wood.png");
   await page.getByRole("button", { name: "Asset info" }).click();
   const wood = page.getByRole("region", { name: "Material Wood" });

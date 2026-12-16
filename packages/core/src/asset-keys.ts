@@ -10,6 +10,7 @@ import { moveReview } from "./review-move";
 import type { ReviewChange, ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { loadReview, modelPathOf, reviewLocationIn } from "./review-store";
+import type { ReviewWriter } from "./review-writer";
 
 /** Where a model was seen: its absolute path, and the root of its repository, or null outside one. */
 interface Spot {
@@ -102,9 +103,10 @@ export class AssetKeys {
    * it moves, the row at its old place says so, so another core that finds that folder gone meanwhile never takes the
    * key for a copy of the review elsewhere.
    */
-  async moveReview(move: ReviewMove): Promise<void> {
+  async moveReview(writer: ReviewWriter, move: ReviewMove): Promise<void> {
+    writer.checkMove(move.from, move.to);
     this.#markMoving(spotOf(move.from));
-    await this.#moved(move.to, await moveReview(this.#platform, move));
+    await this.#moved(move.to, await moveReview(this.#platform, writer, move));
   }
 
   /**

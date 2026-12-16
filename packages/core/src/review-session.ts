@@ -10,14 +10,13 @@ import {
   checkReviewPath,
   checkSavable,
   isNewerFormat,
-  lockReviews,
   modelPathOf,
   parseReview,
-  prepareArcueFolder,
   reviewFilePath,
   savedReview,
   serializeReview,
 } from "./review-store";
+import { lockReviews, type ReviewFiles, type ReviewWriter } from "./review-writer";
 import { Serial } from "./serial";
 
 /** What one command does to the review. */
@@ -30,16 +29,16 @@ export interface ReviewChange<Result> {
   /** Ends the undo history, as copying a round does. */
   clearHistory?: boolean;
   /** Writes other files the change needs, after the review on disk was checked and before it is saved. */
-  prepare?: () => Promise<void>;
+  prepare?: (files: ReviewFiles) => Promise<void>;
   /** Removes what `prepare` wrote, when `prepare` or the save fails. */
-  rollback?: () => Promise<void>;
+  rollback?: (files: ReviewFiles) => Promise<void>;
   /** Runs once the change is saved and current. */
   apply?: () => void;
   /**
    * Runs once the change is saved, while the reviews lock is still held, for removals that are safe only while no other
    * core can write. It must not reject; it reports its own errors.
    */
-  afterSave?: () => Promise<void>;
+  afterSave?: (files: ReviewFiles) => Promise<void>;
 }
 
 export interface ReviewSessionOptions {
@@ -106,16 +105,11 @@ export class ReviewSession {
   run<Result>(compute: ComputeChange<Result>): Promise<Result> {
     return this.#edits.run(async () => {
       this.#checkUsable();
-      const unlock = await lockReviews(this.#platform, this.#location);
-      try {
-        return await this.#runLocked(compute);
-      } finally {
-        await unlock();
-      }
+      return lockReviews(this.#platform, this.#location, (writer) => this.#runLocked(compute, writer));
     });
   }
 
-  async #runLocked<Result>(compute: ComputeChange<Result>): Promise<Result> {
+  async #runLocked<Result>(compute: ComputeChange<Result>, writer: ReviewWriter): Promise<Result> {
     for (let attempt = 1; ; attempt++) {
       this.#checkUsable();
       await this.#sync();
@@ -123,37 +117,40 @@ export class ReviewSession {
       const current = this.#review;
       const change = await compute(current);
       this.#checkUsable();
-      if (change.next === null || (!change.prepare && !change.clearHistory && this.#unchanged(change.next, current))) {
-        change.apply?.();
-        if (change.edit) this.history.record(change.edit);
-        return change.result;
+      const next =
+        change.next && (change.prepare || change.clearHistory || !this.#unchanged(change.next, current))
+          ? savedReview(change.next, current.revision + 1)
+          : null;
+      if (next || change.prepare) {
+        const text = next ? serializeReview(next) : null;
+        if ((await this.#readDisk()).hash !== this.#diskHash) {
+          if (attempt < ATTEMPTS) continue;
+          throw new ArcueError("conflict", "review.json keeps changing on disk; try again.");
+        }
+        if (next) checkSavable(current, this.#location);
+        await writer.prepareArcueFolder();
+        try {
+          await change.prepare?.(writer.files);
+          if (text !== null) await writer.saveReview(text);
+        } catch (error) {
+          await checkReviewPath(this.#platform, this.#location, this.#location.folder)
+            .then(() => change.rollback?.(writer.files))
+            .catch(() => undefined);
+          throw error;
+        }
+        if (next && text !== null) {
+          this.#diskHash = textHash(text);
+          this.#seenOnDisk = true;
+          this.#review = next;
+          if (change.clearHistory) this.history.clear();
+        }
       }
-      const next = savedReview(change.next, current.revision + 1);
-      const text = serializeReview(next);
-      if ((await this.#readDisk()).hash !== this.#diskHash) {
-        if (attempt < ATTEMPTS) continue;
-        throw new ArcueError("conflict", "review.json keeps changing on disk; try again.");
-      }
-      checkSavable(current, this.#location);
-      await prepareArcueFolder(this.#platform, this.#location);
-      try {
-        await change.prepare?.();
-        await checkReviewPath(this.#platform, this.#location, this.#path);
-        await this.#platform.writeFileAtomic(this.#path, text);
-      } catch (error) {
-        await checkReviewPath(this.#platform, this.#location, this.#location.folder)
-          .then(() => change.rollback?.())
-          .catch(() => undefined);
-        throw error;
-      }
-      this.#diskHash = textHash(text);
-      this.#seenOnDisk = true;
-      this.#review = next;
-      if (change.clearHistory) this.history.clear();
       change.apply?.();
       if (change.edit) this.history.record(change.edit);
-      this.#changed(next);
-      await change.afterSave?.().catch(() => undefined);
+      if (next) {
+        this.#changed(next);
+        await change.afterSave?.(writer.files).catch(() => undefined);
+      }
       return change.result;
     }
   }
@@ -193,17 +190,16 @@ export class ReviewSession {
    * neither place while their reviews root is still there, another core moved it to another model, so the move is
    * refused and the session stays where it is rather than saving its copy at `location`.
    */
-  moveTo(location: ReviewLocation, move: () => Promise<void>): Promise<void> {
+  moveTo(location: ReviewLocation, move: (writer: ReviewWriter) => Promise<void>): Promise<void> {
     return this.#edits.run(async () => {
       this.#checkUsable();
       if (location.root !== this.#location.root) {
         throw new ArcueError("internal", "A review moves only inside its reviews root.");
       }
-      const unlock = await lockReviews(this.#platform, this.#location);
-      try {
+      return lockReviews(this.#platform, location, async (writer) => {
         this.#checkUsable();
         try {
-          await move();
+          await move(writer);
         } catch (error) {
           if (await this.#movedAway(reviewFilePath(location))) {
             this.#stranded = `The review moved to ${location.folder} but could not be finished, so this tab no longer saves it. Close it and open the model again.`;
@@ -220,9 +216,7 @@ export class ReviewSession {
         this.#path = reviewFilePath(location);
         this.history.clear();
         await this.#sync({ adopt: false });
-      } finally {
-        await unlock();
-      }
+      });
     });
   }
 

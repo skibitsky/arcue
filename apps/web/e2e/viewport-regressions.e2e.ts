@@ -1,42 +1,27 @@
-import type { Material, RegionAnchor, SceneDescription, SurfaceAnchor } from "@arcue/scene";
+import type { Material, RegionAnchor, SurfaceAnchor } from "@arcue/scene";
 import type { Viewport } from "@arcue/viewport";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
+import { readyAsset } from "./ready-asset";
 
-interface AssetSession {
-  assetId: string;
-  viewport: Viewport | null;
-  state: { get(): { viewportReady: boolean; scene: SceneDescription | null } };
-  time: { get(): { seconds: number; playing: boolean } };
-  currentFrame(): number;
-  setPlaying(playing: boolean): void;
-}
-
-interface ViewportWindow extends Window {
-  arcue: {
-    store: { activeSession(): AssetSession | null; session(id: string): AssetSession | null };
-    openSample(id: string): Promise<string>;
-  };
-  viewportDraws: WeakMap<object, number>;
-  viewportFixture: {
-    viewport: Viewport;
-    pin: SurfaceAnchor | null;
-    region: RegionAnchor | null;
-    hover: SurfaceAnchor | null;
-  };
+declare global {
+  interface Window {
+    viewportDraws: WeakMap<object, number>;
+    viewportFixture: {
+      viewport: Viewport;
+      pin: SurfaceAnchor | null;
+      region: RegionAnchor | null;
+      hover: SurfaceAnchor | null;
+    };
+  }
 }
 
 async function openFixture(page: Page, kind: "sides" | "cutout"): Promise<void> {
   await page.goto("/?sample=crate");
   await expect(page.locator(".arcue-vp-canvas")).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(() => (window as unknown as ViewportWindow).arcue.store.activeSession()?.state.get().viewportReady),
-    )
-    .toBe(true);
+  await readyAsset(page, "crate.fbx");
   await page.evaluate(async (kind) => {
-    const state = window as unknown as ViewportWindow;
-    const session = state.arcue.store.activeSession();
+    const session = window.arcue.store.activeSession();
     const viewport = session?.viewport;
     const source = session?.state.get().scene;
     const template = source?.meshes[0];
@@ -126,15 +111,15 @@ async function openFixture(page: Page, kind: "sides" | "cutout"): Promise<void> 
     await viewport.setScene(scene);
     viewport.setCamera({ position: [0, 0, 5], target: [0, 0, 0], up: [0, 1, 0], fov: 45 });
     viewport.setTool("comment");
-    state.viewportFixture = { viewport, pin: null, region: null, hover: null };
+    window.viewportFixture = { viewport, pin: null, region: null, hover: null };
     viewport.on("pinPlaced", ({ anchor }) => {
-      state.viewportFixture.pin = anchor;
+      window.viewportFixture.pin = anchor;
     });
     viewport.on("regionPainted", ({ anchor }) => {
-      state.viewportFixture.region = anchor;
+      window.viewportFixture.region = anchor;
     });
     viewport.on("hover", ({ anchor }) => {
-      state.viewportFixture.hover = anchor;
+      window.viewportFixture.hover = anchor;
     });
   }, kind);
 }
@@ -145,21 +130,17 @@ test("pinning and painting pass through an invisible single-sided foreground fac
   const rect = await canvas.boundingBox();
   if (!rect) throw new Error("No canvas bounds.");
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as ViewportWindow).viewportFixture.pin?.mesh))
-    .toBe("Behind");
+  await expect.poll(() => page.evaluate(() => window.viewportFixture.pin?.mesh)).toBe("Behind");
   await page.keyboard.press("Escape");
   await page.mouse.move(rect.x + rect.width / 2 - 10, rect.y + rect.height / 2);
   await page.mouse.down();
   await page.mouse.move(rect.x + rect.width / 2 + 10, rect.y + rect.height / 2, { steps: 5 });
   await page.mouse.up();
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as ViewportWindow).viewportFixture.region?.mesh))
-    .toBe("Behind");
+  await expect.poll(() => page.evaluate(() => window.viewportFixture.region?.mesh)).toBe("Behind");
   expect(
     await page.evaluate(
       () =>
-        (window as unknown as ViewportWindow).viewportFixture.viewport.screenPosition({
+        window.viewportFixture.viewport.screenPosition({
           kind: "surface",
           mesh: "Front",
           vertices: [0, 2, 1],
@@ -172,7 +153,7 @@ test("pinning and painting pass through an invisible single-sided foreground fac
 test("switching cutout display modes refreshes picking at the same camera and pose", async ({ page }) => {
   await openFixture(page, "cutout");
   const result = await page.evaluate(() => {
-    const viewport = (window as unknown as ViewportWindow).viewportFixture.viewport;
+    const viewport = window.viewportFixture.viewport;
     const anchor: SurfaceAnchor = { kind: "surface", mesh: "Behind", vertices: [0, 1, 2], weights: [0.25, 0.25, 0.5] };
     const lit = viewport.screenPosition(anchor)?.visible;
     viewport.setDisplayMode("clay");
@@ -185,42 +166,37 @@ test("switching cutout display modes refreshes picking at the same camera and po
 
 test("hidden animated tabs freeze without drawing and resume while allowing screenshots", async ({ page }) => {
   await page.addInitScript(() => {
-    const state = window as unknown as ViewportWindow;
-    state.viewportDraws = new WeakMap();
+    window.viewportDraws = new WeakMap();
     const prototype = WebGL2RenderingContext.prototype;
     const drawArrays = prototype.drawArrays;
     const drawElements = prototype.drawElements;
     prototype.drawArrays = function (...args) {
-      state.viewportDraws.set(this.canvas, (state.viewportDraws.get(this.canvas) ?? 0) + 1);
+      window.viewportDraws.set(this.canvas, (window.viewportDraws.get(this.canvas) ?? 0) + 1);
       return drawArrays.apply(this, args);
     };
     prototype.drawElements = function (...args) {
-      state.viewportDraws.set(this.canvas, (state.viewportDraws.get(this.canvas) ?? 0) + 1);
+      window.viewportDraws.set(this.canvas, (window.viewportDraws.get(this.canvas) ?? 0) + 1);
       return drawElements.apply(this, args);
     };
   });
   await page.goto("/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=5");
   await expect(page.getByRole("img", { name: /^Frame \d+ of 60$/ })).toBeVisible();
   const assetId = await page.evaluate(() => {
-    const session = (window as unknown as ViewportWindow).arcue.store.activeSession();
+    const session = window.arcue.store.activeSession();
     if (!session) throw new Error("No Stone Striker session.");
     session.setPlaying(true);
     return session.assetId;
   });
-  await expect
-    .poll(() =>
-      page.evaluate((id) => (window as unknown as ViewportWindow).arcue.store.session(id)?.currentFrame(), assetId),
-    )
-    .not.toBe(5);
-  await page.evaluate(() => (window as unknown as ViewportWindow).arcue.openSample("blob"));
+  await expect.poll(() => page.evaluate((id) => window.arcue.store.session(id)?.currentFrame(), assetId)).not.toBe(5);
+  const opened = await page.evaluate(() => window.arcue.openSample("blob"));
+  expect(opened).not.toBeNull();
   await expect(page.getByRole("tab", { name: "blob.fbx", exact: true })).toHaveAttribute("aria-selected", "true");
   const hidden = page.locator("[hidden] .arcue-vp-canvas");
   const sample = () =>
     page.evaluate((id) => {
-      const state = window as unknown as ViewportWindow;
       const canvas = document.querySelector("[hidden] .arcue-vp-canvas");
       if (!canvas) throw new Error("The first tab is not hidden.");
-      return { ...state.arcue.store.session(id)?.time.get(), draws: state.viewportDraws.get(canvas) ?? 0 };
+      return { ...window.arcue.store.session(id)?.time.get(), draws: window.viewportDraws.get(canvas) ?? 0 };
     }, assetId);
   await expect(hidden).toHaveCount(1);
   const before = await sample();
@@ -228,7 +204,7 @@ test("hidden animated tabs freeze without drawing and resume while allowing scre
   expect(await sample()).toEqual(before);
   expect(before.playing).toBe(true);
   const screenshot = await page.evaluate(async (id) => {
-    const viewport = (window as unknown as ViewportWindow).arcue.store.session(id)?.viewport;
+    const viewport = window.arcue.store.session(id)?.viewport;
     if (!viewport) throw new Error("No hidden viewport.");
     const png = await viewport.screenshot({ width: 320, height: 180 });
     const bitmap = await createImageBitmap(new Blob([Uint8Array.from(png)], { type: "image/png" }));
@@ -240,8 +216,6 @@ test("hidden animated tabs freeze without drawing and resume while allowing scre
   expect(await sample()).toEqual(afterScreenshot);
   await page.getByRole("tab", { name: "stone-striker.fbx", exact: true }).click();
   await expect
-    .poll(() =>
-      page.evaluate((id) => (window as unknown as ViewportWindow).arcue.store.session(id)?.time.get().seconds, assetId),
-    )
+    .poll(() => page.evaluate((id) => window.arcue.store.session(id)?.time.get().seconds, assetId))
     .not.toBe(before.seconds);
 });

@@ -48,6 +48,12 @@ describe("closestSurfacePoint", () => {
     expect(closestSurfacePoint(positions, new Uint32Array(0), [0, 0, 0])).toBeNull();
   });
 
+  it("keeps a pin on the surviving edge when a triangle's first two corners coincide", () => {
+    const collapsed = Float32Array.of(0, 0, 0, 0, 0, 0, 1, 0, 0);
+    const hit = closestSurfacePoint(collapsed, Uint32Array.of(0, 1, 2), [0.4, 0.01, 0]);
+    expect(hit).toEqual({ triangle: 0, weights: [0.6, 0, 0.4], point: [0.4, 0, 0], distance: 0.01 });
+  });
+
   it("rejects indices outside the positions", () => {
     expect(() => closestSurfacePoint(positions, Uint32Array.of(0, 1, 9), [0, 0, 0])).toThrow(RangeError);
   });

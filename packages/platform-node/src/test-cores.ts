@@ -22,10 +22,10 @@ import { bridgeAddress } from "./bridge-server";
 import { readBridgeFile } from "./core-connection";
 import { lockNamespace } from "./file-lock";
 import { socketStream } from "./node-socket";
+import { outsideSessions } from "./session-env";
 import { startLockPath } from "./start-claim";
 
-/** The variables that tie a process to an agent session or its view, which no child of a test may inherit. */
-const SESSION_VARIABLES = ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "ARCUE_VIEW"];
+export { outsideSessions } from "./session-env";
 
 export interface FakeCoreOptions {
   file: "bridge.json" | "serve.json";
@@ -140,13 +140,6 @@ export function writeLastCoreFile(userData: string, kind: CoreKind, serveUrl?: s
   const record: LastCore = { version: 1, kind, ...(serveUrl !== undefined ? { serveUrl } : {}) };
   mkdirSync(userData, { recursive: true });
   writeFileSync(join(userData, LAST_CORE_FILE), JSON.stringify(record));
-}
-
-/** This process's environment without the variables that tie it to an agent session. */
-export function outsideSessions(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const copy: NodeJS.ProcessEnv = { ...env };
-  for (const name of SESSION_VARIABLES) delete copy[name];
-  return copy;
 }
 
 /** A child process this test owns that runs until it is killed, for a pid that stays alive. */

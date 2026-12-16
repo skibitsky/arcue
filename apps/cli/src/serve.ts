@@ -25,6 +25,7 @@ import {
 } from "@arcue/platform-node";
 import type { ByteStream, ListenerErrorHandler, SetTimer } from "@arcue/protocol";
 import {
+  ARCUE_CHAT_HIDDEN_TOOLS,
   ARCUE_TOOL_TITLES,
   ArcueError,
   binaryFrameCodec,
@@ -626,7 +627,7 @@ export function serveTools(
     command: program.execPath,
     args: [script, "mcp", "--core", "serve"],
     env: { ...(program.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}), ARCUE_USER_DATA: userData },
-    hidden: ["send_round"],
+    hidden: [...ARCUE_CHAT_HIDDEN_TOOLS],
     titles: ARCUE_TOOL_TITLES,
   };
 }

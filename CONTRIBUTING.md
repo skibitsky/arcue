@@ -28,7 +28,23 @@ The process tests, `apps/cli/src/*.process.test.ts`, build the command line and 
 ELECTRON_RUN_AS_NODE=1 "$(cd apps/desktop && node -e 'console.log(require("electron"))')" node_modules/vitest/vitest.mjs run --project "@arcue/cli processes"
 ```
 
-Each test uses its own temporary data folder and leaves out the variables that name an agent session, so the tests never reach an Arcue you run.
+## Verify a change
+
+Run `pnpm install --frozen-lockfile` on Node 24, then `pnpm verify` for the local entry points.
+
+| What changed | Start here | Evidence |
+|---|---|---|
+| Desktop agent chat | `pnpm verify desktop chat-overlap` | [Electron scenario](apps/desktop/e2e/chat-overlap.e2e.ts), pin and prompt, MCP render, restored messages, timings and outcomes |
+| File opening, windows, restart | `pnpm verify desktop smoke` | [Nine independently selectable cases](apps/desktop/e2e/smoke.e2e.ts) with fresh data and copied samples |
+| Shared controls and timeline | `pnpm dev`, then [Walk at frame 12](http://localhost:5173/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12) | Browser screenshot or trace at the affected pose. The same query opens the PR preview. |
+| Picking, cameras and rendering | `pnpm verify viewport` | Screenshots and checks under `packages/viewport/dev/out/` |
+| Chat ownership and recovery | `pnpm verify chat recovery` | [Bounded model](tools/verification/ChatRecovery.tla) and [implementation replay](packages/core/src/chat-recovery.test.ts) |
+
+The desktop chat scenario builds both programs, launches a temporary profile with [fake Codex](packages/platform-node/dev/fake-codex-server.ts) and disables updates and Blender discovery. It needs no account. One chat waits for an answer while another finishes. A separate client checks the actual server configuration received by the fixture, retrieves the pin image and renders the requested frame. The replies and agent actions are scripted. The app, file import, MCP, SQLite history and relaunch are real.
+
+Open `apps/desktop/test-results/chat-overlap/` after the run. Compare `before.png`, `question.png`, `overlap.png` and `restored.png` with `round.json`, its PNG and `frame-12.png`. Read `result.json` for click-to-visible time as observed by the driver, `report.md` for turn timing and `trace.json` for individual events. The first turn includes the wait for the test to answer. Compare timing samples on the same renderer and machine. CI retains `desktop-chat-evidence` for seven days.
+
+For browser suites, install Chromium once with `pnpm --filter @arcue/web exec playwright install chromium`. The desktop verification commands use Xvfb on Linux without a display. For updates, run the full desktop suite.
 
 The browser and desktop tests render with SwiftShader software rendering everywhere but macOS, and CI runs the browser tests that way on Linux. To use the same renderer on macOS:
 
@@ -37,9 +53,34 @@ ARCUE_E2E_SOFTWARE=1 pnpm --filter @arcue/web test:e2e --workers=1
 ARCUE_E2E_SOFTWARE=1 pnpm --filter @arcue/desktop test:e2e
 ```
 
-Software rendering has a longer test budget because shader compilation and screenshots can block for several seconds. The same assertions run with either renderer; failures retain traces and screenshots, which CI uploads as artifacts.
+Software rendering needs a working SwiftShader backend and has a longer test budget because shader compilation and screenshots can block for several seconds. Browser failures retain traces and screenshots. Desktop failures retain logs or scenario evidence.
 
 On Linux without a display, run the desktop app under `xvfb-run -a` as well. Without a GPU, start it with `--use-angle=swiftshader --enable-unsafe-swiftshader` so the 3D view renders.
+
+### Chat recovery
+
+The model check needs Java and curl. Set `JAVA_HOME` if Java is outside PATH. The first run verifies the pinned TLC download and caches it in `.toolchains/`. For offline use, set `TLA2TOOLS_JAR` to the same verified release. The old rule must reproduce a stale write, and the current rule must preserve ownership and every accepted message. Recovery assumes the surviving core eventually runs and writes succeed. The model covers two cores and two model-specific messages. Vitest checks the SQL transactions, acknowledgements and retries.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft
+    Draft --> Sending: Send
+    Sending --> Working: Agent accepts
+    Sending --> Paused: Refused or unconfirmed
+    Working --> Waiting: Question
+    Waiting --> Working: Answer
+    Working --> Done: Turn saved
+    Working --> Interrupted: Stop or lost owner
+    Interrupted --> Paused: Unaccepted follow-up
+    Paused --> Sending: Explicit retry
+    Paused --> Working: Original start confirmed late
+```
+
+### From a report to a regression test
+
+Start with the [desktop report](.github/ISSUE_TEMPLATE/desktop.yml) and reproduce on a disposable sample. Keep the failing assertion or seed, then compare the same run after the fix. For recurring failures, change the originating API, check or fixture. Include the evidence in the PR and repeat the scenario with the release candidate.
+
+For a report after release, run `pnpm --filter @arcue/desktop session-report --share --since 30m` locally. It prints only timing, count and outcome data from Arcue's logs and sends nothing. Compare incomplete turns, stopped steps and slow inputs with the original reproduction. Record the version and whether the problem returned. Keep full logs, agent records, model paths and screenshots private unless reviewed for sharing.
 
 ## Build the desktop app
 

@@ -17,10 +17,10 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { CoreConnection } from "@arcue/platform-node";
-import { connectToCore, fromNativePath, NodePlatform, runningCore } from "@arcue/platform-node";
+import { connectToCore, fromNativePath, NodePlatform, runningCore, toNativePath } from "@arcue/platform-node";
 import type { FakeCore } from "@arcue/platform-node/test";
-import { outsideSessions, startFakeCore } from "@arcue/platform-node/test";
-import type { AssetSummary, CommandInput, CoreClient, ReviewFile, Settings } from "@arcue/protocol";
+import { startFakeCore } from "@arcue/platform-node/test";
+import type { AssetSummary, CommandInput, CoreClient, ReviewFile } from "@arcue/protocol";
 import {
   BRIDGE_INFO_FILE,
   LOCKS_FOLDER,
@@ -32,17 +32,8 @@ import {
 import type { ElectronApplication, Page } from "playwright";
 import { _electron } from "playwright";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktopEnv } from "./environment.ts";
 import { rendererSwitches } from "./rendering.ts";
-
-interface WindowProbe {
-  arcueWindow?: {
-    client: CoreClient;
-    store: {
-      state: { get(): { settings: Settings | null; tabs: readonly { kind: string; id: string }[] } };
-      session(id: string): { state: { get(): { review: ReviewFile | null; summary: { path: string } } } } | null;
-    };
-  };
-}
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 /** The app's folder as the app records it in launch.json, without the trailing separator `appDir` has. */
@@ -50,8 +41,6 @@ const appPath = resolve(appDir);
 const repo = resolve(appDir, "../..");
 const arcueJs = join(repo, "apps", "cli", "dist-local", "arcue.js");
 const electronPath = createRequire(import.meta.url)("electron") as string;
-/** Containers often run as root, where Electron starts only without its sandbox. */
-const sandbox: Record<string, string> = process.getuid?.() === 0 ? { ELECTRON_DISABLE_SANDBOX: "1" } : {};
 const posix = process.platform !== "win32";
 const PORT = 4541;
 const ADDRESS = `http://localhost:${PORT}`;
@@ -74,18 +63,12 @@ let app: ElectronApplication | null;
 let connections: CoreConnection[];
 let fakes: FakeCore[];
 
-/** The environment of the app and the command line: the test's data folder, and no agent session's variables. */
-function env(more: Record<string, string> = {}): Record<string, string> {
-  const given = { ...outsideSessions(process.env), ARCUE_USER_DATA: userData, ...more };
-  return Object.fromEntries(Object.entries(given).filter((entry): entry is [string, string] => entry[1] !== undefined));
-}
-
 function launch(preload?: string): Promise<ElectronApplication> {
   return _electron
     .launch({
       executablePath: electronPath,
       args: [...rendererSwitches, ...(preload ? ["--require", preload] : []), appDir],
-      env: env(sandbox),
+      env: desktopEnv(userData),
     })
     .then((electron) => {
       app = electron;
@@ -96,10 +79,15 @@ function launch(preload?: string): Promise<ElectronApplication> {
 /** Runs the built arcue, collecting its output until it exits. */
 function arcue(args: string[], more: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolvePromise) => {
-    execFile(process.execPath, [arcueJs, ...args], { env: env(more), timeout: 60_000 }, (error, stdout, stderr) => {
-      const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
-      resolvePromise({ code, out: stdout, err: stderr });
-    });
+    execFile(
+      process.execPath,
+      [arcueJs, ...args],
+      { env: desktopEnv(userData, more), timeout: 60_000 },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+        resolvePromise({ code, out: stdout, err: stderr });
+      },
+    );
   });
 }
 
@@ -159,11 +147,9 @@ function runningMains(): number[] {
 
 async function connectedWindow(electron: ElectronApplication): Promise<Page> {
   const page = await electron.firstWindow();
-  await page.waitForFunction(
-    () => (globalThis as WindowProbe).arcueWindow?.client.connectionState === "connected",
-    undefined,
-    { timeout: 20_000 },
-  );
+  await page.waitForFunction(() => window.arcueWindow?.client.connectionState === "connected", undefined, {
+    timeout: 20_000,
+  });
   return page;
 }
 
@@ -204,15 +190,15 @@ async function readyIn(list: () => Promise<AssetSummary[]>, path: string): Promi
 
 function windowAssets(page: Page): Promise<AssetSummary[]> {
   return page.evaluate(async () => {
-    const window = (globalThis as WindowProbe).arcueWindow;
-    return window ? (await window.client.query("asset.list", {})).assets : [];
+    const host = window.arcueWindow;
+    return host ? (await host.client.query("asset.list", {})).assets : [];
   });
 }
 
 /** The paths of the window's asset tabs, in order. */
 function tabPaths(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const store = (globalThis as WindowProbe).arcueWindow?.store;
+    const store = window.arcueWindow?.store;
     if (!store) return [];
     return store.state
       .get()
@@ -232,7 +218,7 @@ interface Side {
 /** Opens the model in the app's window, as a person does, and waits until it loaded. */
 async function openInWindow(page: Page, path: string): Promise<Side> {
   await page.evaluate(async (file) => {
-    await (globalThis as WindowProbe).arcueWindow?.client.execute("asset.open", { path: file });
+    await window.arcueWindow?.client.execute("asset.open", { path: file });
   }, path);
   const { assetId, version } = await readyIn(() => windowAssets(page), path);
   if (version === null) throw new Error(`${path} has no version.`);
@@ -242,18 +228,18 @@ async function openInWindow(page: Page, path: string): Promise<Side> {
     create: (texts) =>
       page.evaluate(
         async (inputs) => {
-          const window = (globalThis as WindowProbe).arcueWindow;
-          if (!window) throw new Error("The window has no arcueWindow.");
-          const created = await Promise.all(inputs.map((input) => window.client.execute("comment.create", input)));
+          const host = window.arcueWindow;
+          if (!host) throw new Error("The window has no arcueWindow.");
+          const created = await Promise.all(inputs.map((input) => host.client.execute("comment.create", input)));
           return created.map((comment) => comment.commentId);
         },
         texts.map((text) => looseComment(assetId, version, text)),
       ),
     review: () =>
       page.evaluate(async (id) => {
-        const window = (globalThis as WindowProbe).arcueWindow;
-        if (!window) throw new Error("The window has no arcueWindow.");
-        return window.client.query("review.get", { assetId: id });
+        const host = window.arcueWindow;
+        if (!host) throw new Error("The window has no arcueWindow.");
+        return host.client.query("review.get", { assetId: id });
       }, assetId),
   };
 }
@@ -344,10 +330,13 @@ beforeEach(() => {
   userData = join(temp, "data");
   project = join(temp, "game");
   mkdirSync(join(project, ".git"), { recursive: true });
-  crate = join(project, "crate.fbx");
-  beetle = join(project, "beetle.fbx");
-  copyFileSync(join(repo, "samples", "crate.fbx"), crate);
-  copyFileSync(join(repo, "samples", "beetle.fbx"), beetle);
+  const sample = (name: string) => {
+    const path = join(project, name);
+    copyFileSync(join(repo, "samples", name), path);
+    return fromNativePath(path);
+  };
+  crate = sample("crate.fbx");
+  beetle = sample("beetle.fbx");
   app = null;
   connections = [];
   fakes = [];
@@ -400,11 +389,16 @@ describe("the desktop app beside Arcue in the browser", () => {
     const page = await connectedWindow(electron);
     const servePid = await detach();
 
-    expect(await arcue(["open", crate], { ARCUE_VIEW: VIEW })).toMatchObject({
+    const crateFile = toNativePath(crate);
+    const beetleFile = toNativePath(beetle);
+    expect(await arcue(["open", crateFile], { ARCUE_VIEW: VIEW })).toMatchObject({
       code: 0,
-      out: expect.stringContaining(`Arcue holds ${crate} as`),
+      out: expect.stringContaining(`Arcue holds ${crateFile} as`),
     });
-    expect(await arcue(["open", beetle])).toMatchObject({ code: 0, out: expect.stringContaining(`Opened ${beetle}`) });
+    expect(await arcue(["open", beetleFile])).toMatchObject({
+      code: 0,
+      out: expect.stringContaining(`Opened ${beetleFile}`),
+    });
 
     await readyIn(() => windowAssets(page), beetle);
     expect((await windowAssets(page)).map((asset) => asset.path)).toEqual([beetle]);
@@ -450,7 +444,7 @@ describe("the desktop app beside Arcue in the browser", () => {
         () =>
           page.evaluate(
             ([id, comment]) =>
-              (globalThis as WindowProbe).arcueWindow?.store
+              window.arcueWindow?.store
                 .session(id)
                 ?.state.get()
                 .review?.comments.some((saved) => saved.id === comment) ?? false,
@@ -475,7 +469,7 @@ describe("the desktop app beside Arcue in the browser", () => {
     await (await serveClient()).execute("settings.set", { coordinates: "z-up-blender" });
 
     await expect
-      .poll(() => page.evaluate(() => (globalThis as WindowProbe).arcueWindow?.store.state.get().settings?.coordinates))
+      .poll(() => page.evaluate(() => window.arcueWindow?.store.state.get().settings?.coordinates))
       .toBe("z-up-blender");
   });
 
@@ -591,7 +585,11 @@ dialog.showMessageBox = (options) => {
     await detach();
     await arcue(["stop"]);
 
-    expect(await arcue(["open", crate], { ARCUE_VIEW: VIEW })).toEqual({ code: 1, out: "", err: BROWSER_STOPPED });
+    expect(await arcue(["open", toNativePath(crate)], { ARCUE_VIEW: VIEW })).toEqual({
+      code: 1,
+      out: "",
+      err: BROWSER_STOPPED,
+    });
 
     await sleep(5000);
     expect(existsSync(join(userData, BRIDGE_INFO_FILE))).toBe(false);
@@ -608,7 +606,7 @@ dialog.showMessageBox = (options) => {
       await detach();
       await arcue(["stop"]);
 
-      const opened = await arcue(["open", crate], sandbox);
+      const opened = await arcue(["open", crate]);
       expect(opened.code).toBe(0);
       expect(opened.out).toContain(`Opened ${crate}`);
 

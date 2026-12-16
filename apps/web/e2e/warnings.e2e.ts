@@ -1,14 +1,8 @@
 import { fileURLToPath } from "node:url";
-import type { CoreClient, WarningSubject } from "@arcue/protocol";
+import { UNLINKED_TEXTURE_FBX } from "@arcue/import-fbx/test/ascii-fbx";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { UNLINKED_TEXTURE_FBX } from "../../../packages/import-fbx/test/ascii-fbx.ts";
-
-interface ArcueGlobal {
-  client: CoreClient;
-  store: { session(assetId: string): { state: { get(): { highlight: WarningSubject | null } } } | null };
-  writeComposition(model: string, text: string): Promise<void>;
-}
+import { readyAsset } from "./ready-asset";
 
 const SHOTS = fileURLToPath(new URL("../screenshots/", import.meta.url));
 
@@ -47,34 +41,17 @@ async function drop(page: Page, files: { name: string; sample?: string; text?: s
 /** Drops the Stone Striker on the empty tab and gives it a composition that names missing files. */
 async function openStrikerWithProblems(page: Page): Promise<string> {
   await drop(page, [{ name: "stone-striker.fbx", sample: "stone-striker.fbx" }]);
-  const assetId = await readyAsset(page, "stone-striker.fbx");
+  const { assetId } = await readyAsset(page, "stone-striker.fbx");
   await page.evaluate(
-    (text) =>
-      (window as unknown as { arcue: ArcueGlobal }).arcue.writeComposition(
-        "/files/stone-striker/stone-striker.fbx",
-        text,
-      ),
+    (text) => window.arcue.writeComposition("/files/stone-striker/stone-striker.fbx", text),
     STRIKER_COMPOSITION,
   );
   return assetId;
 }
 
-async function readyAsset(page: Page, file: string): Promise<string> {
-  return page.evaluate(async (name) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
-    for (let tries = 0; tries < 200; tries++) {
-      const { assets } = await client.query("asset.list", {});
-      const asset = assets.find((entry) => entry.name === name);
-      if (asset?.status === "ready" && asset.version) return asset.assetId;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error(`${name} did not load.`);
-  }, file);
-}
-
 function highlight(page: Page, assetId: string) {
   return page.evaluate((id) => {
-    const { store } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { store } = window.arcue;
     return store.session(id)?.state.get().highlight ?? null;
   }, assetId);
 }
@@ -135,7 +112,7 @@ test("lists import warnings above the status bar, tints a row's subject, and tur
   expect(await highlight(page, assetId)).toBeNull();
 
   const undone = await page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     await client.execute("review.undo", { assetId: id });
     await client.execute("review.undo", { assetId: id });
     return (await client.query("warning.list", { assetId: id })).warnings.filter((warning) => !warning.dismissed);
@@ -156,7 +133,7 @@ test("offers an unused texture as the base color, after which the warning is gon
     { name: "body.fbx", text: UNLINKED_TEXTURE_FBX },
     { name: "Body_BaseColor.png", png: true },
   ]);
-  const assetId = await readyAsset(page, "body.fbx");
+  const { assetId } = await readyAsset(page, "body.fbx");
   const status = page.locator(".sb-warn");
   await expect(status).toHaveText("Texture not used: Body_BaseColor.png");
   await status.click();
@@ -165,7 +142,7 @@ test("offers an unused texture as the base color, after which the warning is gon
   await page.getByRole("button", { name: "Use as base color" }).click();
   await expect(status).toBeHidden();
   const material = await page.evaluate(async (id) => {
-    const { client } = (window as unknown as { arcue: ArcueGlobal }).arcue;
+    const { client } = window.arcue;
     const { scene } = await client.query("scene.get", { assetId: id });
     return scene.materials.find((entry) => entry.name === "Body")?.baseColorTexture ?? null;
   }, assetId);

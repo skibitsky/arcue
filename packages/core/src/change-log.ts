@@ -1,7 +1,8 @@
 import { CHANGES_FORMAT, type Change, changeRecordSchema } from "@arcue/protocol";
 import { joinPath } from "./paths";
 import type { Platform } from "./platform";
-import type { ReviewLocation } from "./review-store";
+import { checkReviewPath, type ReviewLocation } from "./review-store";
+import type { ReviewWriter } from "./review-writer";
 
 /** The folder in a review folder that keeps the model's change log. */
 export const CHANGES_FOLDER = "changes";
@@ -105,15 +106,16 @@ export async function firstChange(platform: Platform, folder: string): Promise<C
 /**
  * Writes a change into the log: "append" adds it, in a new file once the newest is full; "replace" puts it in place of
  * the newest line, which must record the same change in a format this build reads; "drop" removes the newest line,
- * which must record it. Only the newest file is ever written. The caller holds the reviews lock and checked the folder
- * for links. Returns what undoes the write.
+ * which must record it. Only the newest file is ever written. Returns what undoes the write inside the same lock.
  */
 export async function writeChange(
   platform: Platform,
-  folder: string,
+  writer: ReviewWriter,
   change: Change,
   mode: "append" | "replace" | "drop",
 ): Promise<() => Promise<void>> {
+  const folder = changesFolder(writer.location);
+  await checkReviewPath(platform, writer.location, folder);
   const starts = await logFiles(platform, folder);
   const last = starts.at(-1);
   const newest = last === undefined ? null : await readLogFile(platform, folder, last);
@@ -138,12 +140,10 @@ export async function writeChange(
   }
   const path = joinPath(folder, fileName(file.start));
   const before = newest !== null && newest.start === file.start ? newest : null;
-  if (file.lines.length === 0) await platform.remove(path);
-  else await platform.writeFileAtomic(path, `${file.lines.join("\n")}\n`);
-  return async () => {
-    if (before === null || before.lines.length === 0) await platform.remove(path);
-    else await platform.writeFileAtomic(path, `${before.lines.join("\n")}\n`);
-  };
+  const save = (value: LogFile | null) =>
+    value?.lines.length ? writer.files.write(path, `${value.lines.join("\n")}\n`) : writer.files.remove(path);
+  await save(file);
+  return () => save(before);
 }
 
 /**

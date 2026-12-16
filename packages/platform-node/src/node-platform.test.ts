@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FileChange, ImportWorker } from "@arcue/core";
-import { ArcueCore, MemoryPlatform } from "@arcue/core";
+import { ArcueCore, locateComposition, MemoryPlatform } from "@arcue/core";
 import { fbxImporter } from "@arcue/import-fbx";
 import { createMemoryChannel, createPeer, createRemoteClient } from "@arcue/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -578,6 +578,18 @@ describe("NodePlatform locks", () => {
 });
 
 describe("Windows paths", () => {
+  it.each([
+    ["d:\\My Models\\Crate.fbx", "D/My Models/Crate.fbx"],
+    ["\\\\studio\\share\\My Models\\Crate.fbx", "studio/share/My Models/Crate.fbx"],
+  ])("keeps the composition for %s inside the app data folder outside a repository", async (file, relative) => {
+    const appDataDir = fromNativePath("C:\\User Data", "win32");
+    const path = await locateComposition(new MemoryPlatform({ appDataDir }), fromNativePath(file, "win32"));
+    expect(path).toBe(`C:/User Data/reviews/${relative}/composition.json`);
+    expect(toNativePath(path, "win32")).toBe(
+      `C:\\User Data\\reviews\\${relative.replaceAll("/", "\\")}\\composition.json`,
+    );
+  });
+
   it("converts drive and network paths both ways", () => {
     expect(toNativePath("C:/work/Hero.fbx", "win32")).toBe("C:\\work\\Hero.fbx");
     expect(toNativePath("c:/", "win32")).toBe("C:\\");

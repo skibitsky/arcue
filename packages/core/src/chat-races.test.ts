@@ -62,6 +62,26 @@ describe("chat races", () => {
     expect(userTexts((await test.state()).items)).toEqual(["Start", "Also the tail"]);
   });
 
+  it("measures chat naming across a clock change while keeping the original timestamp", async () => {
+    const logs: string[] = [];
+    const test = await setupChat({
+      log: (line) => logs.push(line),
+      prepare: (fake) => {
+        fake.onEphemeralTurn = (turn) => {
+          test.clock.jump(-3_600_000);
+          test.clock.advance(500);
+          turn.item({ type: "agentMessage", id: "name", text: "Faster walk" });
+          turn.complete();
+        };
+      },
+    });
+    const sentAt = test.clock.now();
+    await test.send("Make the walk faster");
+    await test.settle();
+    expect(logs).toContain(`Named the chat ${test.chatId} in 500 ms.`);
+    expect(storedChat(test.sql(), test.chatId)?.row).toMatchObject({ created_at: sentAt, title: "Faster walk" });
+  });
+
   it("names each chat when their names come late and out of order", async () => {
     const namings: (() => void)[] = [];
     const test = await setupChat({

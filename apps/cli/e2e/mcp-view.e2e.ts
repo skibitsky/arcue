@@ -3,6 +3,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { arcueTestEnv } from "@arcue/platform-node/session-env";
 import { MCP_VIEW_META_KEY, MCP_VIEW_URI, roundDataSchema } from "@arcue/protocol";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -11,12 +12,6 @@ import type { Frame, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
 import type { HostEvent } from "./mcp-host";
-
-interface ViewProbe {
-  arcueWindow?: {
-    store: { activeSession(): { state: { get(): { viewportReady: boolean; summary: { path: string } } } } | null };
-  };
-}
 
 const BUILT = fileURLToPath(new URL("../dist-local", import.meta.url));
 const SAMPLE = fileURLToPath(new URL("../../../samples/stone-striker.fbx", import.meta.url));
@@ -116,7 +111,7 @@ function ready(frame: Frame): Promise<void> {
   const shows = () =>
     frame
       .evaluate(() => {
-        const state = (window as unknown as ViewProbe).arcueWindow?.store.activeSession()?.state.get();
+        const state = window.arcueWindow?.store.activeSession()?.state.get();
         return state?.viewportReady === true;
       })
       .catch(() => false);
@@ -133,14 +128,7 @@ test.beforeAll(async () => {
   mkdirSync(join(project, ".git"), { recursive: true });
   copyFileSync(SAMPLE, join(project, "stone-striker.fbx"));
   data = join(temp, "data");
-  const sessions = ["ARCUE_VIEW", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
-  env = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => {
-      const [name, value] = entry;
-      return value !== undefined && !sessions.includes(name);
-    }),
-  );
-  env.ARCUE_USER_DATA = data;
+  env = arcueTestEnv(data);
 
   const built = await build({
     configFile: false,

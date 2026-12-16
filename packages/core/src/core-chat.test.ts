@@ -501,6 +501,35 @@ describe("chat", () => {
     }
   });
 
+  it("removes unavailable tools from new and resumed instructions, including the first message after restart", async () => {
+    const test = await setup({
+      tools: { name: "arcue", command: "arcue", args: ["mcp"], env: {}, hidden: ["send_round"], guide: "arcue-app" },
+      prepare: (fake) => {
+        fake.beforeAnswer = (method, params) => {
+          if ((method === "thread/start" || method === "thread/resume") && params.config)
+            throw new FakeRpcError(-32600, "Invalid mcp_servers.arcue settings");
+          return undefined;
+        };
+      },
+    });
+    for (const method of ["thread/start", "thread/resume"]) {
+      const current = method === "thread/start" ? test : await restartChat(test);
+      await current.send("Look again");
+      const state = await current.untilIdle();
+      const calls = test
+        .fake()
+        .keptCalls(method)
+        .map((call) => JSON.stringify(call.params));
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toContain("call open_model");
+      expect(calls[1]).not.toMatch(/mcp_servers|open_model|remember_blender|arcue-app/);
+      expect(JSON.stringify(test.fake().keptCalls("turn/start"))).not.toMatch(/open_model|remember_blender|arcue-app/);
+      expect(state.items).toContainEqual(
+        expect.objectContaining({ kind: "notice", tone: "warning", text: expect.stringContaining("3D view") }),
+      );
+    }
+  });
+
   it("logs each turn with its timings: the message, the first text, every step and how the turn ended", async () => {
     const lines: string[] = [];
     const test = await setup({
@@ -523,6 +552,10 @@ describe("chat", () => {
       .filter((line) => line.startsWith("chat-trace "))
       .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>);
     expect(records.map((record) => record.event)).toEqual(["sent", "started", "first-text", "step", "turn"]);
+    expect(new Set(records.map((record) => record.chatId))).toEqual(new Set([test.chatId]));
+    expect(new Set(records.map((record) => record.traceId)).size).toBe(1);
+    expect(records[0]?.traceId).toMatch(/^trace_[0-9a-hjkmnp-tv-z]{26}$/);
+    expect(records[1]?.thread).toEqual(expect.any(String));
     expect(records[0]).toMatchObject({ asset: "Hero.fbx", mode: "turn", chars: 12 });
     expect(records[2]).toMatchObject({ afterMs: 1500 });
     expect(records[3]).toMatchObject({
@@ -1052,7 +1085,9 @@ describe("chat", () => {
 
   it("sends a new message while one that failed waits, and leaves that one for the person to send again", async () => {
     let refuse = true;
+    const logs: string[] = [];
     const test = await setup({
+      log: (line) => logs.push(line),
       prepare: (fake) => {
         fake.refuseTurn = () => (refuse ? new FakeRpcError(-32600, "refused") : null);
       },
@@ -1079,6 +1114,12 @@ describe("chat", () => {
     await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:taller" });
     await test.untilIdle();
     expect(texts()).toEqual(["Taller", "Wider", "Taller"]);
+    const turns = logs
+      .filter((line) => line.startsWith("chat-trace "))
+      .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>)
+      .filter((entry) => entry.event === "turn");
+    expect(turns.map((entry) => entry.outcome)).toEqual(["not sent", "completed", "completed"]);
+    expect(new Set(turns.map((entry) => entry.traceId)).size).toBe(3);
     const shown = (await test.state()).items.filter((item) => item.kind === "user" || item.kind === "model");
     expect(shown.map((item) => item.id)).toEqual(["arcue:user:wider:model", "arcue:user:wider", "arcue:user:taller"]);
   });

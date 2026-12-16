@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { grownBlocks, Markdown, parseBlocks } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -77,8 +77,12 @@ describe("parseBlocks", () => {
   });
 
   it("reads a table, with a header once its separator row comes", () => {
+    const header = [
+      { offset: 1, text: "Clip" },
+      { offset: 8, text: "Frames" },
+    ];
     expect(parseBlocks("| Clip | Frames |")).toEqual([
-      { kind: "table", line: 0, end: 0, header: null, align: [], rows: [{ line: 0, cells: ["Clip", "Frames"] }] },
+      { kind: "table", line: 0, end: 0, header: null, align: [], rows: [{ line: 0, cells: header }] },
     ]);
     expect(parseBlocks("Clips:\n| Clip | Frames |\n|:--|--:|\n| Idle | **121** |\n\n| other |")).toEqual([
       { kind: "paragraph", line: 0, text: "Clips:" },
@@ -86,11 +90,26 @@ describe("parseBlocks", () => {
         kind: "table",
         line: 1,
         end: 3,
-        header: ["Clip", "Frames"],
+        header,
         align: ["left", "right"],
-        rows: [{ line: 3, cells: ["Idle", "**121**"] }],
+        rows: [
+          {
+            line: 3,
+            cells: [
+              { offset: 1, text: "Idle" },
+              { offset: 8, text: "**121**" },
+            ],
+          },
+        ],
       },
-      { kind: "table", line: 5, end: 5, header: null, align: [], rows: [{ line: 5, cells: ["other"] }] },
+      {
+        kind: "table",
+        line: 5,
+        end: 5,
+        header: null,
+        align: [],
+        rows: [{ line: 5, cells: [{ offset: 1, text: "other" }] }],
+      },
     ]);
     const { container } = render(<Markdown text={"| Clip | Frames |\n| --- | --- |\n| Idle | **121** |"} />);
     expect([...container.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["Clip", "Frames"]);
@@ -111,6 +130,41 @@ describe("parseBlocks", () => {
 });
 
 describe("Markdown", () => {
+  it("keeps repeated lines, code pieces and table cells mounted as their source grows", () => {
+    const errors = vi.spyOn(console, "error");
+    try {
+      const { container, rerender } = render(<Markdown text={"**same**\n**same**\n**sa"} />);
+      const lines = container.querySelectorAll("strong");
+      rerender(<Markdown text={"**same**\n**same**\n**same**"} />);
+      const grown = container.querySelectorAll("strong");
+      expect(grown).toHaveLength(3);
+      expect(grown[0]).toBe(lines[0]);
+      expect(grown[1]).toBe(lines[1]);
+
+      const table = "| same | same |\n| --- | ---: |\n| same | sa";
+      rerender(<Markdown text={table} />);
+      const cells = container.querySelectorAll("th, td");
+      expect(cells).toHaveLength(4);
+      rerender(<Markdown text={`${table}me |\n| same | same |`} />);
+      const next = container.querySelectorAll("th, td");
+      expect(next).toHaveLength(6);
+      for (const [index, cell] of cells.entries()) expect(next[index]).toBe(cell);
+      expect(next[3]?.textContent).toBe("same");
+
+      const fence = `~~~\n${"same\n".repeat(80)}sa`;
+      rerender(<Markdown text={fence} />);
+      const pieces = Array.from(container.querySelector("pre code")?.childNodes ?? []);
+      expect(pieces).toHaveLength(3);
+      rerender(<Markdown text={`${fence}me\n~~~`} />);
+      const code = container.querySelector("pre code");
+      expect(code?.textContent).toBe(`${"same\n".repeat(80)}same`);
+      for (const [index, piece] of pieces.entries()) expect(code?.childNodes[index]).toBe(piece);
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("draws inline code, emphasis and links as text, never as HTML", () => {
     const { container } = render(
       <Markdown

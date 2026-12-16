@@ -2,6 +2,7 @@ import { CHANGES_FORMAT, type Change } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import {
   CHANGES_PER_FILE,
+  changesFolder,
   changesNewestFirst,
   changesPage,
   firstChange,
@@ -12,8 +13,15 @@ import {
   writeChange,
 } from "./change-log";
 import { MemoryPlatform } from "./memory-platform";
+import { lockReviews } from "./review-writer";
 
-const FOLDER = "/work/game/.arcue/reviews/Assets/Hero.fbx/changes";
+const hero = {
+  workspaceRoot: "/work/game",
+  root: "/work/game/.arcue/reviews",
+  folder: "/work/game/.arcue/reviews/Assets/Hero.fbx",
+  assetPath: "Assets/Hero.fbx",
+};
+const FOLDER = changesFolder(hero);
 const SHA = "a".repeat(64);
 
 function change(number: number, cause: Change["cause"] = { kind: "outside" }): Change {
@@ -28,7 +36,9 @@ function change(number: number, cause: Change["cause"] = { kind: "outside" }): C
 }
 
 async function appendAll(platform: MemoryPlatform, count: number): Promise<void> {
-  for (let number = 0; number < count; number++) await writeChange(platform, FOLDER, change(number), "append");
+  await lockReviews(platform, hero, async (writer) => {
+    for (let number = 0; number < count; number++) await writeChange(platform, writer, change(number), "append");
+  });
 }
 
 describe("the change log", () => {
@@ -46,27 +56,39 @@ describe("the change log", () => {
     const platform = new MemoryPlatform();
     await appendAll(platform, 2);
     const moved = { ...change(1), to: "v9" };
-    const undo = await writeChange(platform, FOLDER, moved, "replace");
-    expect((await latestChange(platform, FOLDER)).change?.to).toBe("v9");
-    await undo();
-    expect((await latestChange(platform, FOLDER)).change?.to).toBe("v1");
-    await expect(writeChange(platform, FOLDER, change(0), "drop")).rejects.toThrow("is not");
-    const undoDrop = await writeChange(platform, FOLDER, change(1), "drop");
-    expect((await latestChange(platform, FOLDER)).change?.to).toBe("v0");
-    await undoDrop();
-    expect((await latestChange(platform, FOLDER)).change?.to).toBe("v1");
+    await lockReviews(platform, hero, async (writer) => {
+      const undo = await writeChange(platform, writer, moved, "replace");
+      expect((await latestChange(platform, FOLDER)).change?.to).toBe("v9");
+      await undo();
+      expect((await latestChange(platform, FOLDER)).change?.to).toBe("v1");
+      await expect(writeChange(platform, writer, change(0), "drop")).rejects.toThrow("is not");
+      const undoDrop = await writeChange(platform, writer, change(1), "drop");
+      expect((await latestChange(platform, FOLDER)).change?.to).toBe("v0");
+      await undoDrop();
+      expect((await latestChange(platform, FOLDER)).change?.to).toBe("v1");
+    });
+  });
+
+  it("does not undo a change after the writer's lock was released and another change appended", async () => {
+    const platform = new MemoryPlatform();
+    const staleUndo = await lockReviews(platform, hero, (writer) => writeChange(platform, writer, change(0), "append"));
+    await lockReviews(platform, hero, (writer) => writeChange(platform, writer, change(1), "append"));
+    await expect(staleUndo()).rejects.toMatchObject({ code: "internal" });
+    expect((await readLogFile(platform, FOLDER, 0)).lines).toHaveLength(2);
   });
 
   it("removes a new file when its append is undone, and a file its drop emptied", async () => {
     const platform = new MemoryPlatform();
     await appendAll(platform, CHANGES_PER_FILE);
-    const undo = await writeChange(platform, FOLDER, change(CHANGES_PER_FILE), "append");
-    expect(await logFiles(platform, FOLDER)).toEqual([0, CHANGES_PER_FILE]);
-    await undo();
-    expect(await logFiles(platform, FOLDER)).toEqual([0]);
-    await writeChange(platform, FOLDER, change(CHANGES_PER_FILE), "append");
-    await writeChange(platform, FOLDER, change(CHANGES_PER_FILE), "drop");
-    expect(await logFiles(platform, FOLDER)).toEqual([0]);
+    await lockReviews(platform, hero, async (writer) => {
+      const undo = await writeChange(platform, writer, change(CHANGES_PER_FILE), "append");
+      expect(await logFiles(platform, FOLDER)).toEqual([0, CHANGES_PER_FILE]);
+      await undo();
+      expect(await logFiles(platform, FOLDER)).toEqual([0]);
+      await writeChange(platform, writer, change(CHANGES_PER_FILE), "append");
+      await writeChange(platform, writer, change(CHANGES_PER_FILE), "drop");
+      expect(await logFiles(platform, FOLDER)).toEqual([0]);
+    });
   });
 
   it("pages newest first a file at a time, bringing the file before a nearly empty newest one", async () => {
@@ -96,7 +118,7 @@ describe("the change log", () => {
       `${(await platform.readText(`${FOLDER}/000000.jsonl`)).trimEnd()}\r\n${unknown}\r\n`,
     );
     expect((await latestChange(platform, FOLDER)).change?.to).toBe("v1");
-    await writeChange(platform, FOLDER, change(3), "append");
+    await lockReviews(platform, hero, (writer) => writeChange(platform, writer, change(3), "append"));
     const lines = (await readLogFile(platform, FOLDER, 0)).lines;
     expect(lines).toHaveLength(4);
     expect(lines[2]).toBe(unknown);
@@ -123,8 +145,10 @@ describe("the change log", () => {
     await platform.writeFile(`${FOLDER}/000000.jsonl`, `${line}\n${newer}\n`);
     expect(parseChange(newer)).toBeNull();
     expect((await latestChange(platform, FOLDER)).change?.to).toBe("v0");
-    await expect(writeChange(platform, FOLDER, { ...change(1), to: "v9" }, "replace")).rejects.toThrow("is not");
-    await expect(writeChange(platform, FOLDER, change(1), "drop")).rejects.toThrow("is not");
+    await lockReviews(platform, hero, async (writer) => {
+      await expect(writeChange(platform, writer, { ...change(1), to: "v9" }, "replace")).rejects.toThrow("is not");
+      await expect(writeChange(platform, writer, change(1), "drop")).rejects.toThrow("is not");
+    });
     expect((await readLogFile(platform, FOLDER, 0)).lines).toEqual([line, newer]);
   });
 });

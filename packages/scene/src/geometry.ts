@@ -75,8 +75,8 @@ export function closestSurfacePoint(positions: Float32Array, indices: Uint32Arra
   return { triangle: bestTriangle, weights: best, point: [mix(0), mix(1), mix(2)], distance: Math.sqrt(bestSquared) };
 }
 
-/** The vertex nearest to `point`. Null when there are no vertices. */
-export function nearestVertex(positions: Float32Array, point: Vec3): NearestVertex | null {
+/** The vertex nearest to `point`, skipping any zeroes in the optional mask. Null when no vertices qualify. */
+export function nearestVertex(positions: Float32Array, point: Vec3, mask?: Uint8Array): NearestVertex | null {
   const [px, py, pz] = point;
   let bestVertex = -1;
   let bestSquared = Infinity;
@@ -85,7 +85,7 @@ export function nearestVertex(positions: Float32Array, point: Vec3): NearestVert
     const dy = (positions[vertex * 3 + 1] ?? 0) - py;
     const dz = (positions[vertex * 3 + 2] ?? 0) - pz;
     const squared = dx * dx + dy * dy + dz * dz;
-    if (squared < bestSquared) {
+    if (squared < bestSquared && (!mask || mask[vertex])) {
       bestSquared = squared;
       bestVertex = vertex;
     }
@@ -133,7 +133,7 @@ function closestWeights(
   if (d3 >= 0 && d4 <= d3) return assign(out, 0, 1, 0);
 
   const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+  if (vc <= 0 && d1 >= 0 && d3 <= 0 && d1 !== d3) {
     const v = d1 / (d1 - d3);
     return assign(out, 1 - v, v, 0);
   }

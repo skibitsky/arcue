@@ -34,6 +34,8 @@ import { REVIEWS_LOCK, SETTINGS_LOCK } from "./review-store";
 import { BROKEN_SETTINGS_FILE } from "./settings";
 import { openTestDatabase, testDatabaseFile } from "./test-database";
 
+export { ChatTrace } from "./chat-trace";
+
 /** A square grid of `grid` × `grid` vertices on the XY plane, `size` meters wide, from `offset`. */
 export interface FakeMesh {
   name: string;

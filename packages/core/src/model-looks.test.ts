@@ -115,12 +115,8 @@ function setup(options: { models?: unknown[] } = {}) {
       return Uint8Array.of(0x89, 0x50, 0x4e, 0x47, shots.length);
     },
   });
-  const settle = async () => {
-    for (let round = 0; round < 10; round++) {
-      for (let index = 0; index < 50; index++) await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  };
+  /** Drain the promise reactions of MemoryPlatform and FakeCodex without advancing the manual clock. */
+  const settle = () => new Promise<void>((done) => process.nextTick(done));
   const row = () => {
     const found = first.database.get("SELECT look, look_version FROM asset WHERE id = ?", [KEY]);
     return found ? { look: found.look, version: found.look_version } : null;
@@ -219,10 +215,13 @@ describe("a model's look", () => {
     for (let index = 0; index < 5; index++) test.first.looks.want(test.target(fakeScene(heroSpec), hold.promise));
     await test.settle();
     expect(test.shots).toHaveLength(1);
+    test.clock.advance(250);
+    test.clock.jump(-3_600_000);
     hold.resolve();
     await test.settle();
     expect(test.shots).toHaveLength(3);
     expect(test.asked).toHaveLength(1);
+    expect(test.first.logs.at(-1)).toBe("Wrote the look of Hero.fbx in 250 ms.");
   });
 
   it("is kept across restarts, and read by a core that never asked for it", async () => {
@@ -432,6 +431,7 @@ describe("a model's look", () => {
     expect(test.first.logs.at(-1)).toBe("Couldn't write the look of Hero.fbx: Something broke.");
     expect(test.row()).toEqual({ look: null, version: null });
 
+    test.clock.jump(-3_600_000);
     test.first.looks.want(test.target());
     test.clock.advance(RETRY_MS - 1);
     test.first.looks.want(test.target());
@@ -442,6 +442,7 @@ describe("a model's look", () => {
     await test.settle();
     expect(test.asked).toHaveLength(2);
 
+    test.clock.jump(7_200_000);
     test.clock.advance(RETRY_MS);
     test.first.looks.want(test.target());
     await test.settle();

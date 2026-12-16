@@ -11,7 +11,6 @@
     "src/diagnostics",
     "packaging",
     "scripts",
-    "e2e",
     "*.ts",
     "../../types/runtime.d.ts"
   ]

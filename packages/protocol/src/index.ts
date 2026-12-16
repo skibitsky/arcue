@@ -18,6 +18,7 @@ export type {
   ChatSummary,
 } from "./agents";
 export {
+  ARCUE_CHAT_HIDDEN_TOOLS,
   ARCUE_TOOL_TITLES,
   agentChoice,
   agentEffortSchema,

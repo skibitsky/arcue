@@ -9,8 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { connectToCore } from "@arcue/platform-node";
-import { outsideSessions } from "@arcue/platform-node/test";
+import { connectToCore, fromNativePath } from "@arcue/platform-node";
 import type { AssetSummary, CoreClient, ViewState } from "@arcue/protocol";
 import type { Browser, ElectronApplication, Page } from "playwright";
 import { _electron, chromium } from "playwright";
@@ -18,28 +17,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parseArch, parsePlatform } from "../packaging/layout.ts";
 import type { UpdateManifest } from "../packaging/updates.ts";
 import { newUpdateKey, signManifest } from "../packaging/updates.ts";
+import { desktopEnv } from "./environment.ts";
 import { rendererSwitches } from "./rendering.ts";
-
-interface WindowProbe {
-  arcueWindow?: {
-    client: CoreClient;
-    store: {
-      openPath(path: string): Promise<void>;
-      state: { get(): { tabs: readonly { kind: string; id: string }[] } };
-      session(id: string): {
-        state: { get(): { viewportReady: boolean } };
-        setClip(clip: string | null, frame?: number): void;
-      } | null;
-    };
-    update: { get(): { state: { status: string } } };
-  };
-}
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 const repo = resolve(appDir, "../..");
 const electronPath = createRequire(import.meta.url)("electron") as string;
 const run = promisify(execFile);
-const sandbox: Record<string, string> = process.getuid?.() === 0 ? { ELECTRON_DISABLE_SANDBOX: "1" } : {};
 const NOTE = "The idle breathing reads too fast";
 const key = newUpdateKey();
 const installer = Buffer.from("A newer Arcue that the restart does not install");
@@ -54,14 +38,10 @@ let relaunched: number | null = null;
 let failed = false;
 
 function env(): Record<string, string> {
-  const given = {
-    ...outsideSessions(process.env),
-    ...sandbox,
-    ARCUE_USER_DATA: userData,
+  return desktopEnv(userData, {
     ARCUE_UPDATE_URL: feed,
     ARCUE_UPDATE_KEY: key.publicKey,
-  };
-  return Object.fromEntries(Object.entries(given).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  });
 }
 
 /** The chat's box for a message, or for a note to copy with the prompt while no agent is set up. */
@@ -70,11 +50,9 @@ function chatField(page: Page) {
 }
 
 async function connected(page: Page): Promise<Page> {
-  await page.waitForFunction(
-    () => (globalThis as WindowProbe).arcueWindow?.client.connectionState === "connected",
-    undefined,
-    { timeout: 20_000 },
-  );
+  await page.waitForFunction(() => window.arcueWindow?.client.connectionState === "connected", undefined, {
+    timeout: 20_000,
+  });
   return page;
 }
 
@@ -87,8 +65,9 @@ async function core(): Promise<{ client: CoreClient; pid: number; close(): void 
 beforeAll(async () => {
   workDir = realpathSync(mkdtempSync(join(tmpdir(), "arcue-update-e2e-")));
   userData = join(workDir, "user-data");
-  beetle = join(workDir, "beetle.fbx");
-  cpSync(join(repo, "samples", "beetle.fbx"), beetle);
+  const file = join(workDir, "beetle.fbx");
+  cpSync(join(repo, "samples", "beetle.fbx"), file);
+  beetle = fromNativePath(file);
   server = createServer((request, response) => {
     if (request.url === "/update.json") response.end(signManifest(manifest(), key.privateKey));
     else if (request.url === "/installer") response.end(installer);
@@ -171,23 +150,16 @@ describe.skipIf(process.platform === "win32")("updating the desktop app", () => 
     const electron = app;
     const page = await connected(await electron.firstWindow());
     const assetId = await page.evaluate(async (path) => {
-      const window = (globalThis as WindowProbe).arcueWindow;
-      if (!window) throw new Error("The window has no arcueWindow.");
-      await window.store.openPath(path);
-      const [tab] = window.store.state.get().tabs;
+      const host = window.arcueWindow;
+      if (!host) throw new Error("The window has no arcueWindow.");
+      await host.store.openPath(path);
+      const [tab] = host.store.state.get().tabs;
       return tab?.id ?? "";
     }, beetle);
-    await page.waitForFunction(
-      (id) => (globalThis as WindowProbe).arcueWindow?.store.session(id)?.state.get().viewportReady,
-      assetId,
-      {
-        timeout: 30_000,
-      },
-    );
-    await page.evaluate(
-      (id) => (globalThis as WindowProbe).arcueWindow?.store.session(id)?.setClip("Armature|Walk", 14),
-      assetId,
-    );
+    await page.waitForFunction((id) => window.arcueWindow?.store.session(id)?.state.get().viewportReady, assetId, {
+      timeout: 30_000,
+    });
+    await page.evaluate((id) => window.arcueWindow?.store.session(id)?.setClip("Armature|Walk", 14), assetId);
     await chatField(page).fill(NOTE);
 
     const restart = page.getByRole("button", { name: "Restart to update" });

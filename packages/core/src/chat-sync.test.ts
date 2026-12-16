@@ -3,6 +3,7 @@ import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { restartChat, setupChat } from "./chat-test-support";
+import { TRACE_PREFIX } from "./chat-trace";
 import { pinComment } from "./test-support";
 
 function sentTexts(fake: FakeCodex): string[] {
@@ -11,12 +12,171 @@ function sentTexts(fake: FakeCodex): string[] {
     .map((call) => (call.params as { input: { text?: string }[] }).input[0]?.text ?? "");
 }
 
+function traces() {
+  const records: Record<string, unknown>[] = [];
+  const log = (line: string) => {
+    if (line.startsWith(TRACE_PREFIX)) records.push(JSON.parse(line.slice(TRACE_PREFIX.length)));
+  };
+  return { records, log };
+}
+
 const shown = (items: readonly ChatItem[]) =>
   items.map((item) =>
     item.kind === "notice" ? `notice:${item.text}` : item.kind === "user" ? `user:${item.text}` : item.kind,
   );
 
 describe("chat and agent stay in sync", () => {
+  it.each(["echoed", "finished before refusal", "refused before start"])(
+    "keeps a second message for retry when an earlier start is confirmed late (%s)",
+    async (order) => {
+      const { records, log } = traces();
+      const second = Promise.withResolvers<void>();
+      let firstTag: unknown;
+      let threadId: unknown;
+      const test = await setupChat({
+        log,
+        prepare: (fake) => {
+          fake.beforeAnswer = (method, params) => {
+            if (method !== "turn/start") return;
+            if (firstTag !== undefined) return second.promise;
+            firstTag = params.clientUserMessageId;
+            threadId = params.threadId;
+            return new Promise(() => undefined);
+          };
+        },
+      });
+      await test.send("First", { itemId: "arcue:user:first" });
+      await test.settle();
+      test.clock.advance(60_000);
+      await test.settle();
+      await test.send("Second", { itemId: "arcue:user:second" });
+      await test.settle();
+      const fake = test.fake();
+      expect(sentTexts(fake)).toEqual(["First", "Second"]);
+      const turnId = "late-first";
+      const complete = () =>
+        fake.notify("turn/completed", { threadId, turn: { id: turnId, status: "completed", items: [] } });
+      const refuse = async () => {
+        second.reject(new FakeRpcError(-32600, "a turn is already running"));
+        await test.settle();
+      };
+      if (order === "refused before start") await refuse();
+      fake.notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
+      if (order === "echoed")
+        fake.notify("item/completed", {
+          threadId,
+          turnId,
+          item: { type: "userMessage", id: "first", clientId: firstTag, content: [] },
+        });
+      if (order === "finished before refusal") complete();
+      await test.settle();
+      if (order !== "refused before start") await refuse();
+      if (order !== "finished before refusal") {
+        expect((await test.state()).status).toBe("working");
+        complete();
+      }
+      const done = await test.untilIdle();
+      expect(sentTexts(fake)).toEqual(["First", "Second"]);
+      const restored = await (await restartChat(test)).state();
+      for (const state of [done, restored]) {
+        const users = state.items.filter((item) => item.kind === "user");
+        expect(users).toHaveLength(2);
+        expect(users[0]).toMatchObject({ text: "First", turn: turnId });
+        expect(users[0]?.failed).toBeUndefined();
+        expect(users[1]).toMatchObject({ text: "Second", failed: expect.any(String) });
+        expect(users[1]?.turn).toBeUndefined();
+      }
+      const sent = records.filter((entry) => entry.event === "sent");
+      const completed = records.filter((entry) => entry.event === "turn" && entry.outcome === "completed");
+      expect(completed.map((entry) => entry.traceId)).toEqual([sent[0]?.traceId]);
+    },
+  );
+
+  it("accepts the second start by its own tag after the first timed out, even with no RPC reply", async () => {
+    const { records, log } = traces();
+    const test = await setupChat({
+      log,
+      prepare: (fake) => {
+        fake.beforeAnswer = (method, { threadId, clientUserMessageId }) => {
+          if (method !== "turn/start") return;
+          if (fake.keptCalls(method).length === 2) {
+            const turnId = "second";
+            fake.notify("turn/started", { threadId, turn: { id: turnId } });
+            fake.notify("item/started", {
+              threadId,
+              turnId,
+              item: { type: "userMessage", id: "second-user", clientId: clientUserMessageId, content: [] },
+            });
+            fake.notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+          }
+          return new Promise(() => undefined);
+        };
+      },
+    });
+    await test.send("First");
+    await test.settle();
+    test.clock.advance(60_000);
+    await test.settle();
+    await test.send("Second");
+    const users = (await test.untilIdle()).items.filter((item) => item.kind === "user");
+    expect(users).toMatchObject([
+      { text: "First", failed: expect.any(String) },
+      { text: "Second", turn: "second" },
+    ]);
+    expect(users[1]?.failed).toBeUndefined();
+    expect(records.filter((entry) => entry.event === "turn").map((entry) => entry.outcome)).toEqual([
+      "unconfirmed",
+      "completed",
+    ]);
+  });
+
+  it.each([true, false])("does not resend a follow-up when the reply is lost, echo %s", async (echo) => {
+    const asked = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = async (turn) => {
+          await finished.promise;
+          turn.complete();
+        };
+        fake.handle("turn/steer", ({ threadId, expectedTurnId, clientUserMessageId, input }) => {
+          asked.resolve();
+          if (echo) {
+            fake.notify("item/completed", {
+              threadId,
+              turnId: expectedTurnId,
+              item: { type: "userMessage", id: "follow", clientId: clientUserMessageId, content: input },
+            });
+          }
+          return new Promise(() => undefined);
+        });
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    const itemId = "arcue:user:follow";
+    const follow = test.send("Follow", { itemId });
+    await asked.promise;
+    await test.settle();
+    if (echo) expect((await test.state()).items.some((item) => item.id === itemId)).toBe(true);
+    test.clock.advance(30_001);
+    await test.settle();
+    expect(await follow).toEqual({ delivered: echo ? "steer" : "queue" });
+    expect((await test.state()).status).toBe("working");
+    finished.resolve();
+    const done = await test.untilIdle();
+    expect(sentTexts(test.fake())).toEqual(["Start"]);
+    expect(test.fake().keptCalls("turn/steer")).toHaveLength(1);
+    const stored = await (await restartChat(test)).state();
+    for (const state of [done, stored]) {
+      const users = state.items.filter((item) => item.kind === "user").filter((item) => item.id === itemId);
+      expect(users).toMatchObject([{ text: "Follow", comments: [commentId], round: 1 }]);
+      if (echo) expect(users[0]?.failed).toBeUndefined();
+      else expect(users[0]?.failed).toBeTruthy();
+    }
+  });
+
   it("gives the agent a steer that raced the end of its turn only once", async () => {
     const turns: { running: TurnScript | null } = { running: null };
     const test = await setupChat({
@@ -217,7 +377,9 @@ describe("chat and agent stay in sync", () => {
   });
 
   it("does not send again a message whose turn Codex started after Arcue stopped waiting", async () => {
+    const { records, log } = traces();
     const test = await setupChat({
+      log,
       prepare: (fake) => {
         let calls = 0;
         fake.handle("turn/start", (params) => {
@@ -242,6 +404,8 @@ describe("chat and agent stay in sync", () => {
     await test.settle();
     test.clock.advance(60_000);
     await test.settle();
+    expect(records.map((record) => record.event)).toEqual(["sent", "notice"]);
+    expect(records[1]?.text).toContain("didn't answer in time");
     const fake = test.fake();
     const threadId = String((fake.keptCalls("turn/start")[0]?.params as { threadId?: string } | undefined)?.threadId);
     fake.notify("turn/started", { threadId, turn: { id: "turn-late", status: "inProgress", items: [] } });
@@ -261,5 +425,75 @@ describe("chat and agent stay in sync", () => {
     if (failed) await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: failed.id });
     await test.untilIdle();
     expect(sentTexts(fake)).toEqual(["Fix the thumb"]);
+    expect(records.map((record) => record.event)).toEqual(["sent", "notice", "started", "first-text", "turn"]);
+    expect(new Set(records.map((record) => record.traceId)).size).toBe(1);
+    expect(records[2]).toMatchObject({ thread: threadId, afterMs: 60_000 });
+    expect(records[3]?.afterMs).toBe(60_000);
+    expect(records[4]).toMatchObject({ outcome: "completed", ms: 60_000 });
+  });
+
+  it("takes the next message without waiting for the start reply of a turn that already finished", async () => {
+    const { records, log } = traces();
+    const test = await setupChat({
+      log,
+      prepare: (fake) => {
+        let first = true;
+        fake.beforeAnswer = (method, { threadId }) => {
+          if (method !== "turn/start" || !first) return;
+          first = false;
+          const turn = { id: "turn-early", items: [] };
+          fake.notify("turn/started", { threadId, turn: { ...turn, status: "inProgress" } });
+          fake.notify("turn/completed", {
+            threadId,
+            turn: { ...turn, status: "completed", error: null, durationMs: 1 },
+          });
+          return new Promise(() => undefined);
+        };
+      },
+    });
+    await test.send("Fix this");
+    await test.settle();
+    expect(records.map((record) => record.event)).toEqual(["sent", "started", "turn"]);
+    const next = test.send("Go on");
+    await test.settle();
+    expect(sentTexts(test.fake())).toEqual(["Fix this", "Go on"]);
+    test.clock.advance(60_000);
+    await next;
+    const state = await test.untilIdle();
+    expect(state).toMatchObject({ status: "idle", paused: false, queue: [] });
+    expect(state.items.find((item) => item.kind === "user")).not.toHaveProperty("failed");
+    expect(records.filter((record) => record.event === "turn").map((record) => record.outcome)).toEqual([
+      "completed",
+      "completed",
+    ]);
+  });
+
+  it.each(["retry", "close"])("ends an unconfirmed start at its timeout on %s", async (action) => {
+    const { records, log } = traces();
+    const test = await setupChat({
+      log,
+      prepare: (fake) => {
+        fake.beforeAnswer = (method) => {
+          if (method === "turn/start" && fake.keptCalls(method).length === 1) return new Promise(() => undefined);
+        };
+      },
+    });
+    const itemId = "arcue:user:thumb";
+    await test.send("Fix the thumb", { itemId });
+    await test.settle();
+    test.clock.advance(60_000);
+    await test.settle();
+    test.clock.advance(12_000);
+    if (action === "retry") {
+      await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId });
+      await test.untilIdle();
+    } else await test.core.shutdown();
+    const ends = records.filter((record) => record.event === "turn");
+    expect(ends[0]).toMatchObject({ traceId: records[0]?.traceId, ms: 60_000, outcome: "unconfirmed" });
+    expect(ends).toHaveLength(action === "retry" ? 2 : 1);
+    if (action === "retry") {
+      expect(ends[1]?.traceId).not.toBe(ends[0]?.traceId);
+      expect(ends[1]?.outcome).toBe("completed");
+    }
   });
 });

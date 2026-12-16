@@ -6,6 +6,7 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./test/ascii-fbx": "./test/ascii-fbx.ts",
     "./arcue-ufbx.wasm": "./wasm/arcue-ufbx.wasm"
   },
   "scripts": {
