@@ -113,6 +113,14 @@ describe("a model's look in chats", () => {
     expect(test.sql().get("SELECT look_version FROM asset WHERE id = ?", [key])?.look_version).toBe(
       meshFingerprint(fakeScene(reshaped)),
     );
+
+    const moved = { ...reshaped, meshes: [{ name: "Body", grid: 4, offset: [0, 5, 0] as [number, number, number] }] };
+    await test.platform.writeFile(HERO, fakeAsset(moved));
+    await test.window.client.execute("asset.reload", { assetId: test.assetId });
+    await test.send("Now it floats five meters up");
+    await test.untilIdle();
+    await test.settle();
+    expect(agent.asked).toHaveLength(3);
   });
 
   it("is told to the agent as news, not as a change of the model, when it was written after the agent heard of it", async () => {

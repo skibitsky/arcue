@@ -1,5 +1,12 @@
 import { type AgentProvider, askOnce, quickChoice } from "@arcue/agents";
-import { type CameraAnchor, type SceneDescription, shownByDefault, visibleMeshes } from "@arcue/scene";
+import {
+  boundsOfPoints,
+  type CameraAnchor,
+  type Material,
+  type SceneDescription,
+  shownByDefault,
+  visibleMeshes,
+} from "@arcue/scene";
 import { oneLine, quotedName } from "./chat-context";
 import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
@@ -265,26 +272,84 @@ export class ModelLooks {
 const fingerprints = new WeakMap<SceneDescription, string | null>();
 
 /**
- * A fingerprint of the meshes a default view draws: each one's node path and topology. A change of clips, materials,
- * textures or a composition's animation files leaves it as it is. Null when the view draws no mesh.
+ * A fingerprint of what a default view of the rest pose draws: each mesh's node path, topology, bounds and center, the
+ * rest transforms of the nodes that place the meshes and their bones, the names and base colors of the meshes'
+ * materials, and the names and sizes of the scene's textures. Places count to a hundredth of the model's size, centers
+ * to a thousandth, turns and scales to about a hundredth, so an export that moves nothing keeps it. A change of clips
+ * or of a composition's animation files leaves it as it is. Null when the view draws no mesh.
  */
 export function meshFingerprint(scene: SceneDescription): string | null {
   const known = fingerprints.get(scene);
   if (known !== undefined) return known;
-  const paths = new Map<number, string>();
-  for (const node of scene.nodes) if (node.mesh !== null) paths.set(node.mesh, node.path);
+  const { min, max } = scene.bounds;
+  const size = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+  const unit = Number.isFinite(size) && size > 0 ? size / 100 : 0.01;
+  const coarse = (value: number) => Math.round(value / unit);
+  const fine = (value: number) => Math.round((value * 10) / unit);
+  const hundredths = (value: number) => Math.round(value * 100);
+  const nodeOf = new Map<number, number>();
+  scene.nodes.forEach((node, index) => {
+    if (node.mesh !== null) nodeOf.set(node.mesh, index);
+  });
+  const placing = new Set<number>();
+  const addPlacing = (node: number | undefined) => {
+    for (let index = node ?? -1; index >= 0 && !placing.has(index); index = scene.nodes[index]?.parent ?? -1) {
+      placing.add(index);
+    }
+  };
+  const materials = new Set<number>();
   const meshes = [...visibleMeshes(scene.parts)].flatMap((index) => {
     const mesh = scene.meshes[index];
     if (!mesh) return [];
+    addPlacing(nodeOf.get(index));
+    for (const joint of mesh.skeleton === null ? [] : (scene.skeletons[mesh.skeleton]?.joints ?? [])) addPlacing(joint);
+    for (const group of mesh.groups) materials.add(group.material);
     const { sourceVertexCount, triangleCount, hash } = mesh.topology;
-    return [`${paths.get(index) ?? mesh.name}\t${sourceVertexCount}\t${triangleCount}\t${hash}`];
+    const bounds = boundsOfPoints([mesh.restPositions]);
+    const shape = [...bounds.min, ...bounds.max].map(coarse);
+    const center = centerOf(mesh.restPositions).map(fine);
+    const path = scene.nodes[nodeOf.get(index) ?? -1]?.path ?? mesh.name;
+    return [[path, sourceVertexCount, triangleCount, hash, ...shape, ...center].join("\t")];
   });
-  const fingerprint =
-    meshes.length === 0
-      ? null
-      : contentHash(new TextEncoder().encode([`look ${LOOK_FORMAT}`, ...meshes.sort()].join("\n")));
+  let fingerprint: string | null = null;
+  if (meshes.length > 0) {
+    const nodes = [...placing].flatMap((index) => {
+      const node = scene.nodes[index];
+      if (!node) return [];
+      const { path, translation, rotation, scale } = node;
+      const sign = rotation[3] < 0 ? -1 : 1;
+      const turn = rotation.map((value) => hundredths(value * sign));
+      return [["node", path, ...translation.map(coarse), ...turn, ...scale.map(hundredths)].join("\t")];
+    });
+    const looks = [...materials].flatMap((index) => {
+      const material = scene.materials[index];
+      return material ? [materialLine(material)] : [];
+    });
+    const textures = scene.textures.map((texture) => `texture\t${texture.name}\t${texture.bytes.length}`);
+    const lines = [...meshes, ...nodes, ...looks, ...textures].sort();
+    fingerprint = contentHash(new TextEncoder().encode([`look ${LOOK_FORMAT}`, ...lines].join("\n")));
+  }
   fingerprints.set(scene, fingerprint);
   return fingerprint;
+}
+
+function materialLine(material: Material): string {
+  return ["material", material.name, ...material.baseColor.map((value) => Math.round(value * 20))].join("\t");
+}
+
+/** The mean of xyz triples, the origin for none. */
+function centerOf(points: Float32Array): [number, number, number] {
+  const count = Math.floor(points.length / 3);
+  if (count === 0) return [0, 0, 0];
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  for (let index = 0; index < count * 3; index += 3) {
+    x += points[index] ?? 0;
+    y += points[index + 1] ?? 0;
+    z += points[index + 2] ?? 0;
+  }
+  return [x / count, y / count, z / count];
 }
 
 /** Cameras that frame the scene's rest pose from the front, from three quarters and from the side, each as close as fits. */

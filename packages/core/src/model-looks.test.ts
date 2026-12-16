@@ -144,17 +144,15 @@ function setup(options: { textOnly?: boolean } = {}) {
   };
 }
 
-/** A scene with the hero's meshes and other clips, materials and textures. */
-function heroWithOtherClips(): SceneDescription {
-  const scene = fakeScene({ ...heroSpec, clips: [{ name: "Armature|Wave", frames: 12 }], materials: ["Stone"] });
-  scene.textures.push({
+/** The texture "stone.png", with `bytes` bytes. */
+function stoneTexture(bytes = 1): SceneDescription["textures"][number] {
+  return {
     name: "stone.png",
     mimeType: "image/png",
-    bytes: Uint8Array.of(1),
+    bytes: new Uint8Array(bytes),
     storedPath: "stone.png",
     foundPath: "/work/stone.png",
-  });
-  return scene;
+  };
 }
 
 describe("a model's look", () => {
@@ -228,11 +226,11 @@ describe("a model's look", () => {
     expect(test.asked).toHaveLength(1);
   });
 
-  it("is written again when the meshes change, but not when clips, materials, textures or animation files do", async () => {
+  it("is written again when the meshes change, but not when clips or animation files do", async () => {
     const test = setup();
     test.first.looks.want(test.target());
     await test.settle();
-    const other = heroWithOtherClips();
+    const other = fakeScene({ ...heroSpec, clips: [{ name: "Armature|Wave", frames: 12 }] });
     expect(meshFingerprint(other)).toBe(meshFingerprint(fakeScene(heroSpec)));
     expect(test.first.looks.look(KEY, other)).toBe(LOOK);
     test.first.looks.want(test.target(other));
@@ -463,37 +461,29 @@ describe("meshFingerprint", () => {
     ],
   };
 
-  it("follows the meshes a default view draws, by path and topology, in any order", () => {
+  it("follows the meshes a default view draws, by path, topology and place, in any order", () => {
     const base = meshFingerprint(fakeScene(spec));
     expect(base).toMatch(/^[0-9a-f]{16}$/);
     expect(meshFingerprint(fakeScene({ meshes: [...spec.meshes].reverse() }))).toBe(base);
     expect(meshFingerprint(fakeScene({ ...spec, clips: [{ name: "Idle", frames: 3 }] }))).toBe(base);
-    expect(
+    const horns = (horn: Partial<FakeAssetSpec["meshes"][number]>) =>
       meshFingerprint(
         fakeScene({
           meshes: [
             { name: "Body", grid: 3 },
-            { name: "Horns", grid: 2, offset: [0, 2, 0] },
+            { name: "Horns", grid: 2, ...horn },
           ],
         }),
-      ),
-    ).toBe(base);
+      );
+    expect(horns({ offset: [0, 1 + 1e-6, 0] })).toBe(base);
+    expect(horns({ offset: [0, 2, 0] })).not.toBe(base);
+    expect(horns({ offset: [0, 1, 0], flip: true })).not.toBe(base);
     expect(
       meshFingerprint(
         fakeScene({
           meshes: [
             { name: "Body", grid: 3 },
-            { name: "Horns", grid: 2, flip: true },
-          ],
-        }),
-      ),
-    ).not.toBe(base);
-    expect(
-      meshFingerprint(
-        fakeScene({
-          meshes: [
-            { name: "Body", grid: 3 },
-            { name: "Spikes", grid: 2 },
+            { name: "Spikes", grid: 2, offset: [0, 1, 0] },
           ],
         }),
       ),
@@ -505,7 +495,57 @@ describe("meshFingerprint", () => {
     expect(meshFingerprint(fakeScene({ meshes: [...spec.meshes, { name: "UCX_Body", grid: 2 }] }))).toBe(base);
     expect(meshFingerprint(fakeScene({ meshes: [] }))).toBeNull();
   });
+
+  it("changes when a mesh is reshaped without changing its topology, as when shorter horns move its vertices", () => {
+    const base = meshFingerprint(fakeScene(heroSpec));
+    const shorter = fakeScene(heroSpec);
+    const mesh = shorter.meshes[0];
+    if (!mesh) throw new Error("No mesh.");
+    mesh.restPositions = mesh.restPositions.map((value, index) => (index % 3 === 1 ? value * 0.3 : value));
+    expect(meshFingerprint(shorter)).not.toBe(base);
+    const nudged = fakeScene(heroSpec);
+    const top = nudged.meshes[0];
+    if (!top) throw new Error("No mesh.");
+    top.restPositions = top.restPositions.map((value) => value + 1e-7);
+    expect(meshFingerprint(nudged)).toBe(base);
+  });
+
+  it("changes when a node turns, moves or scales in the rest pose", () => {
+    const base = meshFingerprint(fakeScene(heroSpec));
+    const changed = (change: (node: SceneDescription["nodes"][number]) => void) => {
+      const scene = fakeScene(heroSpec);
+      const [root] = scene.nodes;
+      if (!root) throw new Error("No node.");
+      change(root);
+      return meshFingerprint(scene);
+    };
+    expect(changed((node) => (node.rotation = [0, 0, 0, -1]))).toBe(base);
+    expect(changed((node) => (node.rotation = [0, Math.SQRT1_2, 0, Math.SQRT1_2]))).not.toBe(base);
+    expect(changed((node) => (node.translation = [0, 0, 5]))).not.toBe(base);
+    expect(changed((node) => (node.scale = [2, 2, 2]))).not.toBe(base);
+  });
+
+  it("changes with the meshes' materials and the scene's textures", () => {
+    const stone = fakeScene({ meshes: [{ name: "Body", grid: 3, material: 0 }], materials: ["Stone"] });
+    const base = meshFingerprint(stone);
+    const changed = (change: (scene: SceneDescription) => void) => {
+      const scene = fakeScene({ meshes: [{ name: "Body", grid: 3, material: 0 }], materials: ["Stone"] });
+      change(scene);
+      return meshFingerprint(scene);
+    };
+    expect(changed(() => undefined)).toBe(base);
+    expect(changed((scene) => scene.materials.push({ ...(scene.materials[0] ?? fail()), name: "Unused" }))).toBe(base);
+    expect(changed((scene) => ((scene.materials[0] ?? fail()).name = "Crystal"))).not.toBe(base);
+    expect(changed((scene) => ((scene.materials[0] ?? fail()).baseColor = [0, 0, 1, 1]))).not.toBe(base);
+    expect(changed((scene) => scene.textures.push(stoneTexture()))).not.toBe(base);
+    const textured = changed((scene) => scene.textures.push(stoneTexture()));
+    expect(changed((scene) => scene.textures.push(stoneTexture(2)))).not.toBe(textured);
+  });
 });
+
+function fail(): never {
+  throw new Error("Missing.");
+}
 
 describe("lookCameras", () => {
   it("frames the whole model from the front, three quarters and the side, each as close as it fits", () => {
