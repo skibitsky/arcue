@@ -937,6 +937,30 @@ describe("CodexProvider", () => {
     ]);
   });
 
+  it("shows a step that just started as running, even when Codex sends it already looking finished", async () => {
+    const { provider, fake } = setup();
+    fake().onTurn = (turn) => {
+      turn.item({ type: "webSearch", id: "w1", query: "" }, "started");
+      turn.item({ type: "webSearch", id: "w1", query: "stone golem rigs" }, "completed");
+      turn.item({ type: "imageView", id: "v1", path: "/tmp/hands.png" }, "started");
+      turn.item({ type: "imageView", id: "v1", path: "/tmp/hands.png" }, "completed");
+      turn.complete();
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start(input("go"));
+    await untilEnded(events);
+    const steps = events.flatMap((event) =>
+      event.type === "item" && event.item.kind === "step" ? [[event.item.title, event.item.state]] : [],
+    );
+    expect(steps).toEqual([
+      ["Searched the web", "running"],
+      ["Searched the web for stone golem rigs", "done"],
+      ["Looked at hands.png", "running"],
+      ["Looked at hands.png", "done"],
+    ]);
+  });
+
   it("skips lines that are not JSON-RPC and goes on", async () => {
     const { provider, fake, logs } = setup();
     fake().onTurn = (turn) => {
