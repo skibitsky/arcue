@@ -28,6 +28,13 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+/** A program's name without its folder or `.exe`, in lowercase: "C:\Tools\Blender.exe" is "blender". */
+function programName(path: string): string {
+  return fileName(path)
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+}
+
 type StepState = Extract<ChatItem, { kind: "step" }>["state"];
 
 function stepState(status: unknown): StepState {
@@ -130,9 +137,7 @@ function programTitle(command: string): string {
   ) {
     index++;
   }
-  const program = fileName(words[index] ?? "")
-    .toLowerCase()
-    .replace(/\.exe$/, "");
+  const program = programName(words[index] ?? "");
   if (program === "blender") return "Worked in Blender";
   if (program === "arcue") return "Used Arcue";
   const runner = program.replace(/[\d.]+$/, "");
@@ -154,20 +159,60 @@ function serverName(server: string): string {
  * reads what runs; other commands as they are. "/bin/zsh -lc 'npm test'" reads as "npm test".
  */
 export function unwrapShell(command: string): string {
-  const trimmed = command.trim();
-  const match = POSIX_SHELL.exec(trimmed) ?? POWERSHELL.exec(trimmed);
-  if (match?.[1] !== undefined) return match[1].replaceAll("'\\''", "'");
-  if (match?.[2] !== undefined) return match[2];
+  const [program = "", ...args] = shellWords(command.trim()) ?? [];
+  const shell = programName(program);
+  if (POSIX_SHELLS.has(shell) && args.length === 2 && /^-l?c$/.test(args[0] ?? "")) return args[1] ?? command;
+  if (POWERSHELLS.has(shell)) return powershellScript(args) ?? command;
   return command;
 }
 
-const QUOTED_SCRIPT = String.raw`(?:'((?:[^']|'\\'')*)'|"((?:[^"\\]|\\.)*)")`;
-const POSIX_SHELL = new RegExp(String.raw`^(?:\S*[\\/])?(?:bash|zsh|sh)(?:\.exe)?\s+-l?c\s+${QUOTED_SCRIPT}$`);
-/** PowerShell, whose options can come before its script and are read in any case. */
-const POWERSHELL = new RegExp(
-  String.raw`^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?:NoProfile|NoLogo|NonInteractive|ExecutionPolicy\s+\S+))*\s+-(?:Command|c)\s+${QUOTED_SCRIPT}$`,
-  "i",
-);
+const POSIX_SHELLS = new Set(["bash", "zsh", "sh"]);
+const POWERSHELLS = new Set(["pwsh", "powershell"]);
+const POWERSHELL_SWITCHES = new Set(["-noprofile", "-nologo", "-noninteractive"]);
+
+/** The script after PowerShell's options, which it reads in any case, or null when anything else is there. */
+function powershellScript(args: readonly string[]): string | null {
+  const options = args.map((arg) => arg.toLowerCase());
+  let at = 0;
+  while (POWERSHELL_SWITCHES.has(options[at] ?? "") || options[at] === "-executionpolicy") {
+    at += options[at] === "-executionpolicy" ? 2 : 1;
+  }
+  const flag = options[at];
+  return (flag === "-command" || flag === "-c") && at === args.length - 2 ? (args[at + 1] ?? null) : null;
+}
+
+/**
+ * Codex shows a command as `shlex::try_join` of its arguments, which quotes one word in as many adjacent pieces as it
+ * needs: plain characters, `'…'`, and `"…"` with `\` before `"` and `\`. A `$` or backquote in `"…"` would expand.
+ */
+const WORD_PIECE =
+  /(?<blank>[ \t]+)|'(?<single>[^']*)'|"(?<double>(?:[^"\\$`]|\\[\s\S])*)"|\\(?<escaped>[\s\S])|(?<plain>[\w+\-./:@\]]+)/gy;
+
+/** The words of a command line as a POSIX shell reads them, or null when it holds anything but plain words. */
+function shellWords(line: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  let read = 0;
+  for (const match of line.matchAll(WORD_PIECE)) {
+    read += match[0].length;
+    const { blank, single, double, escaped, plain } = match.groups ?? {};
+    if (blank !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else {
+      const unescaped = double?.replace(/\\([$`"\\\n])/g, (_, char: string) => continued(char));
+      word = (word ?? "") + (single ?? plain ?? unescaped ?? continued(escaped ?? ""));
+    }
+  }
+  if (read !== line.length) return null;
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/** A `\` before a newline joins two lines, and before any other character keeps it as it is. */
+function continued(char: string): string {
+  return char === "\n" ? "" : char;
+}
 
 function fileChangeTitle(item: z.output<typeof fileChange>): string {
   const [first] = item.changes;

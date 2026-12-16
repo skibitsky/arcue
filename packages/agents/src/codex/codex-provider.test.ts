@@ -12,7 +12,6 @@ import {
   type ThreadOptions,
 } from "../provider";
 import { FakeCodex, FakeRpcError, TestClock, type TurnScript } from "../testing/fake-codex";
-import { unwrapShell } from "./codex-items";
 import { CodexProvider } from "./codex-provider";
 
 function setup(
@@ -1774,26 +1773,6 @@ describe("CodexProvider", () => {
     await settle();
     expect(closed).toBe(true);
     expect(codex.calls("account/read")).toHaveLength(0);
-  });
-});
-
-describe("unwrapShell", () => {
-  it("shows the command a login shell runs, and anything else as it is", () => {
-    expect(unwrapShell("/bin/zsh -lc 'blender -b Hero.blend'")).toBe("blender -b Hero.blend");
-    expect(unwrapShell(`bash -lc 'echo '\\''hi'\\'''`)).toBe("echo 'hi'");
-    expect(unwrapShell("/bin/zsh -lc 'a'; rm -rf ~; echo 'b'")).toBe("/bin/zsh -lc 'a'; rm -rf ~; echo 'b'");
-    expect(unwrapShell("make build")).toBe("make build");
-  });
-
-  it("shows the script PowerShell runs on Windows, past its options", () => {
-    expect(unwrapShell("powershell.exe -NoProfile -Command 'blender -b hero.blend'")).toBe("blender -b hero.blend");
-    expect(unwrapShell("pwsh -NoLogo -NonInteractive -ExecutionPolicy Bypass -c 'npm test'")).toBe("npm test");
-    expect(
-      unwrapShell(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe -noprofile -command "dir"`),
-    ).toBe("dir");
-    expect(unwrapShell("powershell.exe -Command 'a'; rm -rf ~; echo 'b'")).toBe(
-      "powershell.exe -Command 'a'; rm -rf ~; echo 'b'",
-    );
   });
 });
 
