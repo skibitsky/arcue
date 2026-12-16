@@ -26,6 +26,7 @@ const CODEX: AgentStatus = {
   progress: null,
   bundled: true,
   ownSignIn: false,
+  windowsSandbox: null,
   models: [{ id: "gpt-5.5", name: "GPT-5.5", isDefault: true, efforts: [], defaultEffort: null }],
 };
 
@@ -252,5 +253,37 @@ describe("ChatPanel", () => {
     await userEvent.setup().click(left);
     expect(left.getAttribute("aria-pressed")).toBe("true");
     expect(within(chat).getByRole("button", { name: "Right" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("asks Windows once to allow the agent's sandbox before the chat, and lets the person go on without it", async () => {
+    const { client, chat } = await renderStone({
+      agents: [{ ...CODEX, windowsSandbox: "needed" }],
+      settings: CONNECTED,
+    });
+    const user = userEvent.setup();
+    expect(within(chat).getByText(/Windows asks once/)).toBeTruthy();
+    expect(within(chat).getByRole("textbox", { name: "Note for the prompt" })).toBeTruthy();
+    const execute = client.execute.bind(client);
+    const asked: string[] = [];
+    client.execute = async <Name extends CommandName>(name: Name, args: CommandInput<Name>) => {
+      asked.push(name);
+      return execute(name, args);
+    };
+    await user.click(within(chat).getByRole("button", { name: "Continue" }));
+    expect(within(chat).getByRole("status").textContent).toBe("Click Yes in the Windows prompt");
+    expect(asked).toEqual(["agent.setUpWindowsSandbox"]);
+
+    act(() => client.simulateAgent({ ...CODEX, windowsSandbox: "failed" }));
+    await act(() => flush());
+    expect(within(chat).getByRole("alert").textContent).toBe("Windows didn't finish setting it up.");
+    await user.click(within(chat).getByRole("button", { name: "Not now" }));
+    expect(asked).toEqual(["agent.setUpWindowsSandbox", "agent.skipWindowsSandbox"]);
+    expect(within(chat).queryByText(/Windows asks once/)).toBeNull();
+  });
+
+  it("asks nothing about Windows before the agent is connected", async () => {
+    const { chat } = await renderStone({ agents: [{ ...CODEX, windowsSandbox: "needed" }] });
+    expect(within(chat).queryByText(/Windows asks once/)).toBeNull();
+    expect(within(chat).getByRole("button", { name: /Continue with/ })).toBeTruthy();
   });
 });

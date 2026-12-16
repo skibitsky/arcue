@@ -6,7 +6,14 @@ import { fileURLToPath } from "node:url";
 import type { ThreadEvent } from "@arcue/agents";
 import { afterEach, describe, expect, it } from "vitest";
 import { ARCUE_GUIDE } from "./agent-guide";
-import { codexCommand, findCodex, NodeAgentHost, personalFolders, taskkillPath } from "./agent-process";
+import {
+  codexCommand,
+  findCodex,
+  NodeAgentHost,
+  personalFolders,
+  taskkillPath,
+  withPlatformOptions,
+} from "./agent-process";
 import { systemClock } from "./node-platform";
 
 const fakeServer = fileURLToPath(new URL("../dev/fake-codex-server.ts", import.meta.url));
@@ -423,4 +430,24 @@ describe("NodeAgentHost", () => {
     },
     30_000,
   );
+});
+
+describe("starting Codex on each system", () => {
+  const native = { command: "codex", args: ["app-server"], env: {}, unset: [] };
+
+  it("prefers the sandbox that needs no administrator on Windows, after what runs Codex", () => {
+    expect(withPlatformOptions(native, "win32").args).toEqual(["app-server", "-c", "features.prefer_mxc=true"]);
+    const script = { command: "node", args: ["C:\\npm\\codex.js", "app-server"], env: {}, unset: [] };
+    expect(withPlatformOptions(script, "win32").args).toEqual([
+      "C:\\npm\\codex.js",
+      "app-server",
+      "-c",
+      "features.prefer_mxc=true",
+    ]);
+  });
+
+  it("starts Codex as it is elsewhere", () => {
+    expect(withPlatformOptions(native, "darwin")).toBe(native);
+    expect(withPlatformOptions(native, "linux")).toBe(native);
+  });
 });

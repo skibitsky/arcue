@@ -138,7 +138,7 @@ export class NodeAgentHost implements AgentHost {
     let failure: AgentStartError | null = null;
     for (const found of candidates) {
       try {
-        const command = await codexCommand(found, path);
+        const command = withPlatformOptions(await codexCommand(found, path), process.platform);
         this.#log(`Starting ${provider}: ${command.command} ${command.args.join(" ")}`);
         const env: NodeJS.ProcessEnv = { ...this.#env, PATH: path, ...(home ? { CODEX_HOME: home } : {}) };
         for (const name of [...SESSION_VARIABLES, "ELECTRON_RUN_AS_NODE", ...command.unset]) delete env[name];
@@ -381,6 +381,15 @@ async function isNodeScript(path: string): Promise<boolean> {
     return false;
   }
   return /^#!.*\bnode\b/.test(head);
+}
+
+/**
+ * The command with what Codex needs on this system. On Windows it prefers the sandbox Windows 11 offers, which needs no
+ * administrator, as Codex's own app does; a Codex without it ignores the setting.
+ */
+export function withPlatformOptions(command: AgentCommand, platform: NodeJS.Platform): AgentCommand {
+  if (platform !== "win32") return command;
+  return { ...command, args: [...command.args, "-c", "features.prefer_mxc=true"] };
 }
 
 /** The script a Windows `.cmd` shim from npm, pnpm or bun runs, or null when the shim names none that exists. */
