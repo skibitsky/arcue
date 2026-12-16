@@ -1,10 +1,15 @@
 # Showing other files with a model
 
-Arcue can load other files into a model's view, for pipelines that spread one asset over several files. They may be FBX or .blend files, whatever the model is. Their clips, meshes and parts carry the file's path from the model's folder as a prefix, such as `Animations/Hero_Locomotion.fbx//Armature|Walk` or `Hero@Walk.blend//Walk`, which is the name `--clip` takes.
+Arcue can load FBX and .blend files together. Each extra file prefixes its clips, meshes and parts with its path from the model's folder and `//`. Use the full clip name, such as `Animations/Hero_Locomotion.fbx//Armature|Walk` or `Hero@Walk.blend//Walk`.
 
-**By name.** A model file beside the model named `<model name>@<anything>.fbx` or `.blend`, such as `Hero@Walk.fbx` or `Hero@Walk.blend` beside `Hero.fbx` or `Hero.blend`, joins it as an animation file.
+For animations, a sibling named `<model name>@<anything>.fbx` or `.blend` joins automatically. For example, `Hero@Walk.blend` adds clips to `Hero.fbx`.
 
-**Through composition.json** in the model's review folder, `.arcue/reviews/<model path from the repository root>/composition.json`, such as `.arcue/reviews/Assets/Hero/Hero.fbx/composition.json`. Outside a repository the review folder is `reviews/<model path without its root>/` in Arcue's data folder, such as `reviews/C/Art/Hero.fbx/` for `C:\Art\Hero.fbx`. The data folder is `$ARCUE_USER_DATA`, else `~/Library/Application Support/Arcue` on macOS, `%APPDATA%\Arcue` on Windows, or `Arcue` in `$XDG_CONFIG_HOME` or `~/.config` on Linux. If you create `.arcue/`, also write `.arcue/.gitignore` containing `*`, as Arcue does, so the reviews stay out of git. Arcue reloads the view when the file changes.
+## Composition file
+
+Open the model first so Arcue creates its review folder. Edit `composition.json` there and Arcue reloads the view.
+
+- In a repository use `.arcue/reviews/<repo-relative model path>/composition.json`, such as `.arcue/reviews/Assets/Hero/Hero.fbx/composition.json`. Arcue writes `*` to `.arcue/.gitignore` when creating the folder.
+- Outside a repository use `reviews/<model path without its root>/` under Arcue's data folder, such as `reviews/C/Art/Hero.fbx/` for `C:\Art\Hero.fbx`. The data folder is `$ARCUE_USER_DATA` if set, otherwise `~/Library/Application Support/Arcue` on macOS, `%APPDATA%\Arcue` on Windows, or `Arcue` under `$XDG_CONFIG_HOME` or `~/.config` on Linux.
 
 ```json
 {
@@ -16,10 +21,11 @@ Arcue can load other files into a model's view, for pipelines that spread one as
 }
 ```
 
-- Paths are relative to the model's folder and use `/`. Model files must sit inside the repository, or outside one in the model's folder or below it, and not be reached through a link.
-- `animations`: files whose clips play on the model's bones, matched by bone name. Only their clips load, so a Blender animation file that keeps its own copy of the character belongs here. One that links the rig from the character's file has no clips; see [blender.md](blender.md).
-- `attach`: a file, or one `node` in it with its children, placed where its file puts it at rest, a .blend at its scene's start frame, so place a prop where it sits on the model in the rest pose. With `bone` it follows that bone of the model, by a name or path that `arcue inspect <model> --json` lists under `bones` without a `<file>//` prefix.
-- `materials`: textures by material name and slot: `baseColor`, `normal`, `roughness`, `metalness` or `emissive`. They replace what the files say.
-- `hidden`: parts hidden until someone shows them, by the part ids that `arcue inspect <model> --json` lists.
+Use `/` in paths relative to the model's folder. Keep model files inside the repository or, outside one, within the model's folder and its subfolders. Avoid symbolic links.
 
-Check the result with `arcue inspect <model> --json`: `members` lists each file with its role and whether it was found, and `warnings` explains what didn't load.
+- `animations` loads only the clips and matches bones by name. A [linked rig](blender.md) contributes no clips.
+- `attach` adds a file or one `node` and its children. Place a prop at the model's rest pose, using the scene's start frame for a .blend. Set `bone` to follow a model bone by name or path.
+- `materials` overrides textures by material name and slot. Slots include `baseColor`, `normal`, `roughness`, `metalness` and `emissive`.
+- `hidden` lists part IDs to hide initially.
+
+Use `arcue inspect <model> --json` for `parts` and `bones`. Choose a bone without a `<file>//` prefix. Check `members` for each file's role and availability, and `warnings` for problems.
