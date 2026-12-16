@@ -24,7 +24,7 @@ import {
   startSecondCore,
 } from "./test-support";
 
-function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
+function list(test: Pick<ChatTest, "window">, options: { before?: string; search?: string } = {}) {
   return test.window.client.query("chat.list", options);
 }
 
@@ -234,6 +234,41 @@ describe("chats by id", () => {
     await test.untilIdle();
     expect(listedOf(test)).toHaveLength(started + 1);
     expect(listedOf(test).at(-1)).toMatchObject({ status: "idle", unread: true });
+  });
+
+  it("tells each core's windows of a turn a few times, each time with something the row shows changed", async () => {
+    const test = await setupChat();
+    const second = await secondChatCore(test);
+    const other: ChatSummary[] = [];
+    second.window.client.subscribe("chat.listed", ({ chat }) => other.push(chat));
+    await list(second);
+    const row = (chat: ChatSummary) => [chat.status, chat.unread, chat.title];
+    const turn = async (text: string) => {
+      await test.send(text);
+      await test.untilIdle();
+      await pump(test, 1_000, 3);
+      await test.window.client.execute("chat.seen", { chatId: test.chatId });
+      await pump(test, 1_000, 3);
+      await test.settle();
+    };
+    await turn("One");
+    expect(listedOf(test).map(row)).toEqual([
+      ["working", false, null],
+      ["idle", true, null],
+      ["idle", true, "Hello there"],
+      ["idle", false, "Hello there"],
+    ]);
+    expect(other.map(row)).toEqual([
+      ["idle", true, "Hello there"],
+      ["idle", false, "Hello there"],
+    ]);
+    await turn("Two");
+    expect(listedOf(test).slice(4).map(row)).toEqual([
+      ["working", false, "Hello there"],
+      ["idle", true, "Hello there"],
+      ["idle", false, "Hello there"],
+    ]);
+    expect(other.slice(2).length).toBeLessThanOrEqual(3);
   });
 
   it("lists chats from every model, and keeps the chat a window shows when its model changes", async () => {
