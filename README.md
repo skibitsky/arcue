@@ -1,20 +1,20 @@
 <h1><img src="assets/branding/png/arcue-rounded-128.png" width="40" align="top" alt=""> Arcue</h1>
 
-**Review, test and polish your 3D game assets together with your AI agent.**
+**Create and refine 3D assets with an agent beside the model.**
 
 Arcue is where you and your agent work on models and animations side by side. Play through clips, check LODs and import warnings, and leave comments right on the model. Your agent gets the exact vertices, bones, frame, camera and a screenshot. When it changes the model, Arcue reloads it with your comments still in place.
 
 https://github.com/user-attachments/assets/cbef69b8-c7e6-4593-bdf7-054b418fe986
 
-[Try it in your browser](https://arcue-web.skibitsky.workers.dev) · [Add it to your agent app](#use-it-with-agent-apps) · [Download the desktop app](https://github.com/skibitsky/arcue/releases/latest)
+[Download the desktop app](https://github.com/skibitsky/arcue/releases/latest) · [Try a sample in your browser](https://arcue-web.skibitsky.workers.dev) · [Connect an external agent](#use-it-with-agent-apps)
 
-Arcue is in early development. It opens FBX and Blender files.
+Arcue opens FBX and Blender files. The [desktop build from source](#run-from-source) includes agent chat. The 0.2.0 release works with external agent apps.
 
 ## How it works
 
 1. Open an FBX or `.blend` file, or ask your agent to open it.
 2. Click or paint on the model, at any frame of any clip, and write a comment.
-3. Hand the comments to your agent. Arcue adds the vertices, bones, frame, camera and a screenshot.
+3. Send your comments in the chat beside the model, or copy a round to an external agent. Arcue includes the vertices, bones, frame, camera and a screenshot.
 4. The agent makes the changes and can show you the result at the same frame. Resolve each comment, or reply with a follow-up.
 
 ## What it's for
@@ -44,12 +44,13 @@ Arcue is in early development. It opens FBX and Blender files.
 
 | Where | How |
 |---|---|
-| Any agent or terminal | [Install the desktop app](INSTALL.md#desktop-app), which puts the `arcue` command on your PATH. It reloads a model every time you export it, and keeps reviews in `.arcue/` in your repository. |
+| Desktop chat | [Run the desktop build](#run-from-source), open a model and connect ChatGPT. You can keep a conversation going across several models and return to it later. |
+| External agent or terminal | [Install the desktop app](INSTALL.md#desktop-app) to get the `arcue` command and [MCP server](INSTALL.md#mcp-server). Reviews stay in `.arcue/` in your repository. |
 | Just trying it | Open the [web version](https://arcue-web.skibitsky.workers.dev) and drop in a file or pick a sample. Comments stay in the tab until you reload. |
 
 ## Use it with agent apps
 
-The quickest way is to ask your agent:
+For an external agent, you can ask it to set up Arcue.
 
 ```text
 Set up Arcue for me: https://github.com/skibitsky/arcue/blob/main/INSTALL.md
@@ -68,7 +69,6 @@ Install the [desktop app](INSTALL.md#desktop-app) and paste each round of commen
 ## Roadmap
 
 - glTF and GLB files, then OBJ and USD.
-- Feedback that arrives in your Codex session, without copy and paste.
 - Lighting presets and custom environments.
 - A pose tool: rotate a bone to show the pose you want.
 - Blender, Unity and Tripo integrations.
@@ -80,8 +80,9 @@ You need Node 22.16 or later and pnpm.
 
 ```sh
 pnpm install
-pnpm dev                              # web version at http://localhost:5173
 pnpm --filter @arcue/desktop dev      # desktop app
+pnpm verify desktop chat-overlap      # isolated sample with a scripted agent
+pnpm dev                              # web version at http://localhost:5173
 pnpm --filter @arcue/desktop package  # desktop app with its arcue command, in apps/desktop/out
 ```
 
