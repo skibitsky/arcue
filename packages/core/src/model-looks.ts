@@ -71,11 +71,11 @@ export interface ModelLooksOptions {
 
 /**
  * A model's look: two or three sentences on what it depicts, its style and the parts a person would name, which the
- * agent's quickest model writes from three screenshots in a conversation it does not keep. It is kept in the model's
- * `asset` row with the fingerprint of the meshes it saw, shared by every chat and both cores, and written again when
- * the meshes change. A look is written at most once at a time for a model in a core; when two cores write one, the
- * first write wins and the other core takes it. Without a database, a window that shows the model, or an agent, there
- * is no look.
+ * agent's quickest model writes at low effort from three screenshots in a conversation it does not keep. It is kept in
+ * the model's `asset` row with the fingerprint of what it saw, shared by every chat and both cores, and written again
+ * when that changes. A look is written at most once at a time for a model in a core; when two cores write one, the
+ * first write wins and the other core takes it. Without a database, a window that shows the model, or an agent that
+ * lists such a model and effort, there is no look.
  */
 export class ModelLooks {
   readonly #options: ModelLooksOptions;
@@ -90,6 +90,8 @@ export class ModelLooks {
   readonly #timers = new Set<() => void>();
   /** Stops each look being written. */
   readonly #stops = new Set<() => void>();
+  /** The models wanted while the agent had listed no models yet, by key, asked for once it lists them. */
+  readonly #unlisted = new Map<string, LookTarget>();
   #swept = false;
   #disposed = false;
 
@@ -126,13 +128,34 @@ export class ModelLooks {
     const agent = this.#options.agent();
     const choice = agent ? quickChoice(agent.status, { images: true }) : null;
     if (agent === null || choice === null) return;
+    const { model, effort } = choice;
+    if (model === undefined || effort === undefined) {
+      if (agent.status.models.length === 0) this.#untilListed(agent, target);
+      return;
+    }
     this.#writing.set(target.key, fingerprint);
-    void this.#write(target, fingerprint, agent, choice).finally(() => {
+    void this.#write(target, fingerprint, agent, { model, effort }).finally(() => {
       this.#writing.delete(target.key);
       const next = this.#waiting.get(target.key);
       this.#waiting.delete(target.key);
       if (next) this.want(next);
     });
+  }
+
+  /** Wants the target's look again once the agent lists its models, as when it starts for a chat that shows. */
+  #untilListed(agent: AgentProvider, target: LookTarget): void {
+    const listening = this.#unlisted.size > 0;
+    this.#unlisted.set(target.key, target);
+    if (listening) return;
+    const stop = agent.onStatus((status) => {
+      if (status.models.length === 0) return;
+      stop();
+      this.#stops.delete(stop);
+      const targets = [...this.#unlisted.values()];
+      this.#unlisted.clear();
+      for (const each of targets) this.want(each);
+    });
+    this.#stops.add(stop);
   }
 
   /** Stops the looks being written; their screenshots are removed. */
@@ -147,7 +170,7 @@ export class ModelLooks {
     target: LookTarget,
     fingerprint: string,
     agent: AgentProvider,
-    choice: { model?: string; effort?: string },
+    choice: { model: string; effort: string },
   ): Promise<void> {
     const { platform, log } = this.#options;
     const started = platform.clock.now();

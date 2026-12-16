@@ -37,7 +37,7 @@ interface Asked {
   images: { path: string; bytes: number[] | null }[];
 }
 
-function setup(options: { textOnly?: boolean } = {}) {
+function setup(options: { models?: unknown[] } = {}) {
   const clock = new ManualClock(Date.UTC(2026, 11, 15, 9));
   const platform = new MemoryPlatform({ clock });
   const file = testDatabaseFile();
@@ -54,10 +54,9 @@ function setup(options: { textOnly?: boolean } = {}) {
     start: async () => {
       const fake = new FakeCodex(home);
       fake.signedIn = true;
-      if (options.textOnly) {
-        fake.handle("model/list", () => ({
-          data: [{ model: "gpt-5.5", isDefault: true, supportedReasoningEfforts: [], inputModalities: ["text"] }],
-        }));
+      if (options.models) {
+        const data = options.models;
+        fake.handle("model/list", () => ({ data }));
       }
       fake.onEphemeralTurn = async (turn) => {
         const images = turn.input.flatMap((part) =>
@@ -198,8 +197,23 @@ describe("a model's look", () => {
     expect(test.asked).toHaveLength(1);
   });
 
+  it("waits for the agent to list its models before it asks, and never starts the agent for that", async () => {
+    const test = setup();
+    test.first.looks.want(test.target());
+    test.first.looks.want(test.target());
+    await test.settle();
+    expect(test.fakes).toEqual([]);
+    expect(test.shots).toEqual([]);
+    await test.provider.check();
+    await test.settle();
+    expect(test.asked).toHaveLength(1);
+    expect(test.fakes[0]?.calls("turn/start")[0]?.params).toMatchObject({ model: "gpt-5.5-mini", effort: "low" });
+    expect(test.first.looks.look(KEY, fakeScene(heroSpec))).toBe(LOOK);
+  });
+
   it("is asked for once at a time for a model's meshes, however often a core wants it", async () => {
     const test = setup();
+    await test.provider.check();
     const hold = Promise.withResolvers<void>();
     for (let index = 0; index < 5; index++) test.first.looks.want(test.target(fakeScene(heroSpec), hold.promise));
     await test.settle();
@@ -212,6 +226,7 @@ describe("a model's look", () => {
 
   it("is kept across restarts, and read by a core that never asked for it", async () => {
     const test = setup();
+    await test.provider.check();
     const second = test.start();
     expect(second.looks.look(KEY, fakeScene(heroSpec))).toBeNull();
     test.first.looks.want(test.target());
@@ -228,6 +243,7 @@ describe("a model's look", () => {
 
   it("is written again when the meshes change, but not when clips or animation files do", async () => {
     const test = setup();
+    await test.provider.check();
     test.first.looks.want(test.target());
     await test.settle();
     const other = fakeScene({ ...heroSpec, clips: [{ name: "Armature|Wave", frames: 12 }] });
@@ -253,6 +269,7 @@ describe("a model's look", () => {
 
   it("waits for the look being written before it writes the look of newer meshes", async () => {
     const test = setup();
+    await test.provider.check();
     const hold = Promise.withResolvers<void>();
     test.first.looks.want(test.target(fakeScene(heroSpec), hold.promise));
     const reshaped = fakeScene({ ...heroSpec, meshes: [{ name: "Body", grid: 4 }] });
@@ -268,6 +285,7 @@ describe("a model's look", () => {
 
   it("takes the look of the core that wrote first when two cores write one for the same meshes", async () => {
     const test = setup();
+    await test.provider.check();
     const second = test.start();
     const turns: TurnScript[] = [];
     const held = (turn: TurnScript) => {
@@ -293,6 +311,7 @@ describe("a model's look", () => {
 
   it("keeps its own look when another core wrote one for other meshes meanwhile", async () => {
     const test = setup();
+    await test.provider.check();
     const second = test.start();
     const turns: TurnScript[] = [];
     test.answers.push((turn) => {
@@ -311,7 +330,7 @@ describe("a model's look", () => {
     expect(second.looks.look(KEY, reshaped)).toBe(LOOK);
   });
 
-  it("is not written without a writable database, an agent, an agent model that looks at images, or meshes", async () => {
+  it("is not written without a writable database, an agent, an agent model that looks at images at low effort, or meshes", async () => {
     const test = setup();
     const none = new ModelLooks({
       platform: test.platform,
@@ -325,13 +344,31 @@ describe("a model's look", () => {
     test.setAgent(null);
     test.first.looks.want(test.target());
 
-    const textOnly = setup({ textOnly: true });
+    const textOnly = setup({
+      models: [{ model: "gpt-5.5", isDefault: true, supportedReasoningEfforts: [], inputModalities: ["text"] }],
+    });
     await textOnly.provider.check();
     await textOnly.settle();
     expect(textOnly.provider.status.models.map((model) => model.images)).toEqual([false]);
     textOnly.first.looks.want(textOnly.target());
     await textOnly.settle();
     expect(textOnly.shots).toEqual([]);
+
+    const noLowEffort = setup({
+      models: [
+        {
+          model: "gpt-5.5",
+          isDefault: true,
+          supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "xhigh" }],
+          inputModalities: ["text", "image"],
+        },
+      ],
+    });
+    await noLowEffort.provider.check();
+    noLowEffort.first.looks.want(noLowEffort.target());
+    await noLowEffort.settle();
+    expect(noLowEffort.provider.status.models.map((model) => model.id)).toEqual(["gpt-5.5"]);
+    expect(noLowEffort.shots).toEqual([]);
 
     const readOnly = test.start((path) => {
       const db = openTestDatabase(path);
@@ -348,6 +385,7 @@ describe("a model's look", () => {
 
   it("tries a look that failed again only once a moment passed, and waits longer after each failure", async () => {
     const test = setup();
+    await test.provider.check();
     const fail = (turn: TurnScript) => turn.complete("failed", { message: "Something broke.", codexErrorInfo: null });
     test.answers.push(fail, fail);
     test.first.looks.want(test.target());
@@ -379,6 +417,7 @@ describe("a model's look", () => {
 
   it("fails without asking when a screenshot fails, and removes the screenshots it took", async () => {
     const test = setup();
+    await test.provider.check();
     let taken = 0;
     test.first.looks.want({
       ...test.target(),
@@ -396,6 +435,7 @@ describe("a model's look", () => {
 
   it("stops a look that takes too long, and one whose core stops", async () => {
     const test = setup();
+    await test.provider.check();
     const never = () => undefined;
     test.answers.push(never, never);
     test.first.looks.want(test.target());
@@ -420,13 +460,14 @@ describe("a model's look", () => {
 
   it("saves a look again when the database was busy, and keeps it meanwhile", async () => {
     const test = setup();
+    await test.provider.check();
     let busy = 2;
     const core = test.start((path) => {
       const db = openTestDatabase(path);
       return {
         ...db,
         run: (sql, params) => {
-          if (sql.startsWith("UPDATE asset SET look") && busy-- > 0) throw new Error("database is locked");
+          if (sql.startsWith("UPDATE asset SET look = ") && busy-- > 0) throw new Error("database is locked");
           return db.run(sql, params);
         },
       };
@@ -443,6 +484,7 @@ describe("a model's look", () => {
 
   it("removes screenshot folders a stopped core left once they are an hour old", async () => {
     const test = setup();
+    await test.provider.check();
     await test.platform.writeFile(`/app-data/${LOOKS_FOLDER}/look_old/front.png`, Uint8Array.of(1));
     test.clock.advance(30 * 60_000);
     await test.platform.writeFile(`/app-data/${LOOKS_FOLDER}/look_recent/front.png`, Uint8Array.of(1));

@@ -6,20 +6,28 @@ import { FakeWindow, fakeAsset, fakeScene, HERO, heroSpec, png } from "./test-su
 
 const LOOK = "A small hero in a blocky, untextured style, standing in its rest pose with a flat body.";
 
-/** Answers the agent's look requests, which come with images, after `hold`; other one-off asks name the chat. */
+/**
+ * Answers the agent's look requests, which come with images, after `hold`, and keeps each one's input and the params
+ * its turn started with; other one-off asks name the chat.
+ */
 function looks(hold?: Promise<void>) {
   const asked: unknown[][] = [];
+  const params: unknown[] = [];
   const prepare = (fake: FakeCodex) => {
     const naming = fake.onEphemeralTurn;
     fake.onEphemeralTurn = async (turn) => {
       if (!turn.input.some((part) => (part as { type?: string }).type === "localImage")) return naming(turn);
       asked.push(turn.input);
+      params.push(
+        fake.calls("turn/start").find((call) => (call.params as { threadId?: string }).threadId === turn.threadId)
+          ?.params,
+      );
       await hold;
       turn.item({ type: "agentMessage", id: `${turn.turnId}-look`, text: LOOK });
       turn.complete();
     };
   };
-  return { asked, prepare };
+  return { asked, params, prepare };
 }
 
 /** What Arcue added to each message the agent got. */
@@ -121,6 +129,34 @@ describe("a model's look in chats", () => {
     await test.untilIdle();
     await test.settle();
     expect(agent.asked).toHaveLength(3);
+  });
+
+  it("is asked of the quick model at low effort once the agent lists its models, as on a first look at a chat", async () => {
+    const agent = looks();
+    const test = await setupChat({ prepare: agent.prepare });
+    test.window.respond = ({ name }) => {
+      if (name === "view.screenshot") throw new Error("The 3D view is not ready.");
+      return undefined;
+    };
+    await test.send("Shorter horns");
+    await test.untilIdle();
+    await test.settle();
+    expect(agent.asked).toEqual([]);
+
+    const restarted = await restartChat(test);
+    drawing(restarted.window);
+    const started = test.fakes.length;
+    await restarted.window.client.query("chat.get", { chatId: test.chatId });
+    await test.settle();
+    expect(test.fakes).toHaveLength(started);
+    expect(agent.asked).toEqual([]);
+    await restarted.window.client.execute("agent.check", { provider: "codex" });
+    for (let round = 0; round < 10; round++) {
+      await test.settle();
+      test.clock.advance(100);
+    }
+    expect(agent.asked).toHaveLength(1);
+    expect(agent.params).toEqual([expect.objectContaining({ model: "gpt-5.5-mini", effort: "low" })]);
   });
 
   it("is told to the agent as news, not as a change of the model, when it was written after the agent heard of it", async () => {
