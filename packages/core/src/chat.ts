@@ -921,7 +921,7 @@ export class ChatService {
   }
 
   /** The chat's head, or why this build can't read it, in which case the chat keeps it as it is. */
-  #head(record: ChatRecord): Head | string {
+  #head(record: Pick<ChatRecord, "id" | "head">): Head | string {
     let json: unknown;
     try {
       json = JSON.parse(record.head);
@@ -1099,6 +1099,7 @@ export class ChatService {
         chat.inFlight = { ...chat.inFlight, input, ...carried };
         if (round !== null) this.#save(chat);
       }
+      if (round !== null && chat.closed) this.#keepLate(chat, { ...message, input, ...carried, itemId });
     }
     if (chat.closed) return turn ? unsent(null) : this.#hold(chat, { ...message, input, ...carried });
     const reviewFolder = message.asset === null ? null : (this.#options.asset(message.asset)?.reviewFolder ?? null);
@@ -1355,6 +1356,37 @@ export class ChatService {
     this.#setState(chat, { status: "idle", startedAt: null, paused: true });
     this.#save(chat);
     return "queue";
+  }
+
+  /**
+   * Keeps a message whose model saved its round after the chat let go of its memory, as when it was deleted meanwhile:
+   * it waits in the chat, with its comments, for the person to send it again. A chat this core holds again opens
+   * again with it, once nothing of it runs.
+   */
+  #keepLate(chat: Chat, message: Queued & { itemId: string }): void {
+    const store = this.#store;
+    if (store === null || store.readOnly !== null || !chat.stored) return;
+    const kept: Queued = { ...message, failed: `Arcue closed before ${chat.provider.name} got it.` };
+    const edit = (text: string): string | null => {
+      const head = this.#head({ id: chat.id, head: text });
+      if (typeof head === "string") return null;
+      const others = head.queue.filter((entry) => entry.itemId !== message.itemId && entry.sentAs !== message.itemId);
+      return JSON.stringify({ ...head, queue: [...storedQueue([kept]), ...others] });
+    };
+    let revision: number | null;
+    try {
+      revision = store.editHead(chat.id, chat.revision, edit);
+    } catch (error) {
+      this.#options.log(`Arcue couldn't keep a message of the chat ${chat.id}: ${String(error)}`);
+      return;
+    }
+    if (revision === null) {
+      this.#options.log(`Arcue couldn't keep a message of the chat ${chat.id}, which another write changed.`);
+      return;
+    }
+    chat.revision = revision;
+    const current = this.#chats.get(chat.id);
+    if (current !== undefined && current !== chat && this.#settled(current)) this.#reload(current);
   }
 
   /** Puts a message the person stopped on its way at the front of the queue, which waits for them. */
