@@ -2,6 +2,11 @@ import { spawnSync } from "node:child_process";
 
 const routes = [
   {
+    name: "chat recovery",
+    args: ["run", "check:chat-model"],
+    proof: "two-core ownership and recovery (Java required)",
+  },
+  {
     name: "desktop chat-overlap",
     args: ["--filter", "@arcue/desktop", "test:chat"],
     proof: "two chats, MCP render, restart and session report",

@@ -32,6 +32,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - name: Model chat ownership and test the stale writer counterexample
+        run: pnpm verify chat recovery
       - name: Test everything but the arcue processes, which the tests on each system run
         run: pnpm test --project '!@arcue/cli processes'
       - run: shellcheck --shell=sh apps/desktop/packaging/arcue

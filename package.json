@@ -13,6 +13,7 @@
     "typecheck": "tsc -p tsconfig.json && pnpm -r --no-bail typecheck",
     "lint": "biome check . && node scripts/check-boundaries.ts",
     "verify": "node scripts/verify.ts",
+    "check:chat-model": "node scripts/check-chat-model.ts",
     "format": "biome check --write .",
     "test": "vitest run"
   },
