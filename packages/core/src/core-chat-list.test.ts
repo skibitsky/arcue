@@ -13,7 +13,16 @@ import {
 } from "./chat-test-support";
 import { ArcueDatabase, MIGRATIONS } from "./database";
 import { openTestDatabase } from "./test-database";
-import { fakeAsset, HERO, heroSpec, openAsset, pinComment, startSecondCore } from "./test-support";
+import {
+  fakeAsset,
+  HERO,
+  HERO_REVIEW,
+  heroSpec,
+  looseComment,
+  openAsset,
+  pinComment,
+  startSecondCore,
+} from "./test-support";
 
 function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
   return test.window.client.query("chat.list", options);
@@ -360,6 +369,103 @@ describe("a model's key handed over", () => {
     await test.send("After the relink", { assetId: fresh });
     await test.untilIdle();
     expect(linked().filter((row) => row.asset_id === replaced)).toEqual([]);
+    expect(test.errors).toEqual([]);
+  });
+});
+
+describe("a chat's models when their keys change", () => {
+  it("keeps a chat's model once the model's review folder is gone and the model gets a new key", async () => {
+    const test = await setupChat();
+    await test.send("Fix the knee");
+    await test.untilIdle();
+    const before = await test.core.assetKey(test.assetId);
+    const hero = { name: "Hero.fbx", path: HERO };
+    expect((await list(test)).chats[0]?.models).toEqual([hero]);
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.settle();
+    await test.platform.remove(HERO_REVIEW);
+    const assetId = await openAsset(test, HERO);
+    const other = newChatId();
+    test.clock.advance(1_000);
+    await test.send("Another chat on it", { chatId: other, assetId });
+    await test.untilIdle(other);
+    const key = await test.core.assetKey(assetId);
+    expect(key).not.toBe(before);
+    expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
+      [other, [hero]],
+      [test.chatId, [hero]],
+    ]);
+    expect((await list(test, { search: "Hero" })).chats.map((chat) => chat.id)).toEqual([other, test.chatId]);
+
+    test.clock.advance(1_000);
+    await test.send("Back on it", { assetId });
+    await test.untilIdle();
+    const keys = test
+      .sql()
+      .all("SELECT DISTINCT asset_id FROM chat_model")
+      .map((row) => row.asset_id);
+    expect(keys).toEqual([key]);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("sends a message queued before its model's key was handed over with the model's comments", async () => {
+    const STRIKER = "/work/game/Assets/Art/Striker.fbx";
+    const turns: TurnScript[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turns.push(turn);
+        };
+      },
+    });
+    const waitForTurn = async () => {
+      for (let attempt = 0; attempt < 50 && turns.length === 0; attempt++) await test.settle();
+      return turns.shift();
+    };
+    await test.send("Name the parts");
+    (await waitForTurn())?.complete();
+    await test.untilIdle();
+    const original = await test.core.assetKey(test.assetId);
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.core.idle();
+    await test.platform.remove(HERO);
+    await test.platform.writeFile(
+      STRIKER,
+      fakeAsset({ ...heroSpec, meshes: [{ name: "Body", grid: 3, offset: [0, 0, 0.5] }] }),
+    );
+    const assetId = await openAsset(test, STRIKER);
+    const chatId = newChatId();
+    await test.send("Make it taller", { chatId, assetId, itemId: "arcue:user:taller" });
+    const taller = await waitForTurn();
+    await test.send("Also the arm", { chatId, assetId, when: "queue", itemId: "arcue:user:arm" });
+    await test.window.client.execute("review.relink", { assetId, from: HERO });
+    await test.core.idle();
+    await expect(test.core.assetKey(assetId)).resolves.toBe(original);
+    let version = "";
+    for (let attempt = 0; attempt < 50 && version === ""; attempt++) {
+      await test.settle();
+      const summary = (await test.core.client.query("asset.list", {})).assets.find((a) => a.assetId === assetId);
+      version = summary?.version ?? "";
+    }
+    const { commentId } = await test.core.client.execute(
+      "comment.create",
+      looseComment(assetId, "Arm too long", version),
+    );
+    await test.core.idle();
+    taller?.complete();
+    const arm = await waitForTurn();
+    const state = await test.state(chatId);
+    expect(state.items.find((item) => item.id === "arcue:user:arm")).toMatchObject({ comments: [commentId], round: 1 });
+    const sent = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
+    expect(JSON.stringify(sent.input)).toContain("Arm too long");
+    arm?.complete();
+    await test.untilIdle(chatId);
+    const linked = test
+      .sql()
+      .all("SELECT DISTINCT asset_id FROM chat_model")
+      .map((row) => row.asset_id);
+    expect(linked).toEqual([original]);
     expect(test.errors).toEqual([]);
   });
 });

@@ -342,6 +342,7 @@ export class ArcueCore {
       options.platform,
       () => this.#database,
       (error) => this.#onError(error),
+      (key, to) => this.#chats.keyHandedOver(key, to),
     );
     this.#history = new VersionHistory(options.platform, {
       limits: () => keepLimits(this.#settings.current),

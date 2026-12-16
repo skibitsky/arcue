@@ -569,6 +569,57 @@ export class ChatService {
     }
   }
 
+  /**
+   * A model's key was handed over to the key that took its place, as when its review replaced another: the chats this
+   * core holds name the model by the kept key from now on, in what waits and in what they write.
+   */
+  keyHandedOver(key: string, to: string): void {
+    const rekey = <T extends { asset: string | null }>(entry: T): T =>
+      entry.asset === key ? { ...entry, asset: to } : entry;
+    for (const chat of this.#chats.values()) {
+      if (chat.closed) continue;
+      let changed = false;
+      const queue = chat.queue.map(rekey);
+      if (queue.some((entry, index) => entry !== chat.queue[index])) {
+        chat.queue = queue;
+        changed = true;
+      }
+      if (chat.inFlight?.asset === key) {
+        chat.inFlight = rekey(chat.inFlight);
+        changed = true;
+      }
+      if (chat.steeringNow?.asset === key) {
+        chat.steeringNow = rekey(chat.steeringNow);
+        changed = true;
+      }
+      for (const [tag, steered] of chat.steering) if (steered.asset === key) chat.steering.set(tag, rekey(steered));
+      if (chat.lastAsset === key) {
+        chat.lastAsset = to;
+        chat.name = null;
+        changed = true;
+      }
+      const at = chat.models.get(key);
+      if (at !== undefined) {
+        chat.models.delete(key);
+        chat.models.set(to, Math.max(at, chat.models.get(to) ?? at));
+      }
+      const turn = chat.turnModels.get(key);
+      if (turn !== undefined && !chat.turnModels.has(to)) {
+        chat.turnModels.delete(key);
+        chat.turnModels.set(to, turn);
+      }
+      const described = chat.described.get(key);
+      if (described !== undefined) {
+        chat.described.delete(key);
+        if (!chat.described.has(to)) chat.described.set(to, described);
+      }
+      if (changed && chat.stored && !chat.following && chat.frozen === null) {
+        chat.dirty = true;
+        this.#save(chat);
+      }
+    }
+  }
+
   /** Resolves once every write scheduled so far is done. */
   async idle(): Promise<void> {
     while (this.#flushing !== null) await this.#flushing;
