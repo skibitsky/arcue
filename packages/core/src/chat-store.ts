@@ -232,6 +232,21 @@ export class ChatStore {
     });
   }
 
+  /**
+   * Changes the chat's head as `edit` says, while its revision is `revision`. Gives the revision after the write, or null
+   * when another write came first or `edit` keeps the head as it is.
+   */
+  editHead(id: string, revision: number, edit: (head: string) => string | null): number | null {
+    return this.#db.transaction((db) => {
+      const row = db.get("SELECT head FROM chat WHERE id = ? AND revision = ?", [id, revision]);
+      if (!row) return null;
+      const head = edit(text(row.head));
+      if (head === null) return null;
+      db.run("UPDATE chat SET head = ?, revision = revision + 1 WHERE id = ? AND revision = ?", [head, id, revision]);
+      return revision + 1;
+    });
+  }
+
   /** Names the chat as the person asks. False when there is no such chat. */
   rename(id: string, title: string): boolean {
     return this.#change("UPDATE chat SET title = ?, changed = ?, changed_by = ? WHERE id = ?", (changed) => [

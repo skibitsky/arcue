@@ -25,7 +25,7 @@ import { AssetSession, messageOf, NEW_COMMENT_OVERLAY } from "./asset-session";
 import type { OpenModel } from "./chat";
 import { AgentsStore, ChatSession, chatModelOf, openModelOf } from "./chat";
 import { newChatId } from "./chat-ids";
-import { ChatList } from "./chat-list";
+import { ChatList, UNDO_MS } from "./chat-list";
 import { Store } from "./observable";
 import { OpeningTab } from "./opening-tab";
 import type { DropChoice, DropPrompt, DroppedModel, FileHost } from "./view-files";
@@ -92,6 +92,8 @@ function answerKey(chatId: string, itemId: string, questionId: string): string {
 
 /** The longest text the window keeps typed in a chat's box. */
 const MAX_DRAFT_CHARS = 100_000;
+/** How long the window keeps what was typed in a chat another window deleted: that window's Undo, and time for its restore. */
+const LEAVING_MS = 2 * UNDO_MS;
 
 /** Whether the person can see the window, which tells the core when a chat that shows is seen. */
 export interface WindowVisibility {
@@ -248,6 +250,8 @@ export class WorkspaceStore {
   readonly #named = new Set<string>();
   /** The chats that left the list for good while the window had them, whose returned text goes to the chat it shows. */
   readonly #gone = new Set<string>();
+  /** The chats another window deleted, whose text and answers the window keeps while that window's Undo may restore them. */
+  readonly #leaving = new Map<string, () => void>();
   /** The new chat the window named last, which New chat shows again, with its text, while the core has nothing of it. */
   #fresh: string | null = null;
   #chatRestored = false;
@@ -290,7 +294,7 @@ export class WorkspaceStore {
     this.chats = new ChatList(options.client, {
       setTimer: this.#setTimer,
       alert: (message) => this.notify({ message, kind: "alert" }),
-      gone: (chatId) => this.#chatGone(chatId),
+      gone: (chatId, elsewhere) => this.#chatGone(chatId, elsewhere),
     });
     this.#host = {
       client: this.client,
@@ -329,7 +333,10 @@ export class WorkspaceStore {
       client.subscribe("chat.changed", ({ chatId, version, changes }) =>
         this.#chats.get(chatId)?.apply(version, changes),
       ),
-      client.subscribe("chat.listed", ({ chat }) => this.chats.listed(chat)),
+      client.subscribe("chat.listed", ({ chat }) => {
+        this.#cameBack(chat.id);
+        this.chats.listed(chat);
+      }),
       client.subscribe("chat.removed", ({ chatId }) => this.chats.removed(chatId)),
       client.subscribe("chat.model", ({ model }) => {
         this.chats.modelMoved(model);
@@ -532,6 +539,8 @@ export class WorkspaceStore {
     if (newChat !== undefined && newChat !== chat && drafts?.[newChat] !== undefined) {
       this.#named.add(newChat);
       this.#fresh = newChat;
+    } else if (chat && drafts?.[chat] !== undefined) {
+      this.#fresh = chat;
     }
     const id = chat ?? current.id;
     this.#setChat({ id, list: renaming !== undefined && renaming.chatId !== id });
@@ -702,17 +711,38 @@ export class WorkspaceStore {
     if (gone) this.models.set(rest);
   }
 
-  /** A chat left the list for good. The window forgets it; when it showed it, it shows a new chat with its text. */
-  #chatGone(chatId: string): void {
+  /**
+   * A chat left the list for good. The window forgets it; when it showed it, it shows a new chat with its text. What was
+   * typed in a chat another window deleted stays until that window's Undo ended, so that it comes back with the chat.
+   */
+  #chatGone(chatId: string, elsewhere: boolean): void {
     this.#gone.add(chatId);
-    const text = this.draft(chatId);
-    this.setDraft(chatId, "");
-    this.#forgetChatAnswers(chatId);
+    const shown = this.state.get().chat.id === chatId;
+    const text = shown ? this.draft(chatId) : "";
+    if (shown) this.setDraft(chatId, "");
+    this.#leaving.get(chatId)?.();
+    this.#leaving.delete(chatId);
+    const forget = () => this.#forgetTyped(chatId);
+    if (elsewhere) this.#leaving.set(chatId, this.#setTimer(LEAVING_MS, forget));
+    else forget();
     if (this.renaming.get().chatId === chatId) this.renaming.set(NOT_RENAMING);
     this.#chats.delete(chatId);
-    if (this.state.get().chat.id !== chatId) return;
+    if (!shown) return;
     this.#startNewChat(this.state.get().chat.list);
     if (text !== "") this.returnDraft(chatId, text);
+  }
+
+  /** A chat came back into the list, as when another window's Undo brought it back: it keeps what was typed in it. */
+  #cameBack(chatId: string): void {
+    this.#gone.delete(chatId);
+    this.#leaving.get(chatId)?.();
+    this.#leaving.delete(chatId);
+  }
+
+  #forgetTyped(chatId: string): void {
+    this.#leaving.delete(chatId);
+    this.setDraft(chatId, "");
+    this.#forgetChatAnswers(chatId);
   }
 
   #forgetChatAnswers(chatId: string): void {

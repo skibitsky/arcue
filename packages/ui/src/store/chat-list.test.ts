@@ -36,6 +36,8 @@ class ListCore {
   readonly commands: Pending<{ chatId: string; title?: string }>[] = [];
   readonly alerts: string[] = [];
   readonly gone: string[] = [];
+  /** The chats of `gone` that another window deleted. */
+  readonly elsewhere: string[] = [];
   #now = 0;
   #timers: { at: number; callback: () => void; cancelled: boolean }[] = [];
   readonly client = {
@@ -53,7 +55,10 @@ class ListCore {
       };
     },
     alert: (message) => this.alerts.push(message),
-    gone: (chatId) => this.gone.push(chatId),
+    gone: (chatId, elsewhere) => {
+      this.gone.push(chatId);
+      if (elsewhere) this.elsewhere.push(chatId);
+    },
   });
 
   advance(ms: number): void {
@@ -161,6 +166,46 @@ describe("ChatList pages", () => {
     await core.page([chat(2), chat(3)], "c3");
     expect(core.ids()).toEqual([id(2), id(3)]);
     expect(core.list.state.get().all.next).toBe("c3");
+  });
+
+  it("reads as many chats again after a reconnect as it had, shows them at once, and keeps a deleted row's Undo", async () => {
+    const core = new ListCore();
+    void core.list.load();
+    await core.page([chat(1), chat(2)], "c2");
+    void core.list.loadMore();
+    await core.page([chat(3), chat(4)], "c4");
+    core.list.delete(id(2));
+    await core.settle();
+    core.list.removed(id(2));
+    void core.list.reload();
+    await core.page([chat(1), chat(3)], "c3");
+    expect(core.ids()).toEqual([id(1), id(2), id(3), id(4)]);
+    expect(core.queries.map((query) => query.input)).toEqual([{ before: "c3" }]);
+    await core.page([chat(4), chat(5)], "c5");
+    expect(core.ids()).toEqual([id(1), id(2), id(3), id(4), id(5)]);
+    expect(core.list.state.get().deleted).toEqual({ [id(2)]: true });
+    expect(core.list.state.get().all.next).toBe("c5");
+    core.advance(UNDO_MS);
+    expect(core.ids()).toEqual([id(1), id(3), id(4), id(5)]);
+    expect(core.gone).toEqual([id(2)]);
+    expect(core.elsewhere).toEqual([]);
+  });
+
+  it("reads as many matches of a search again after a reconnect as it had", async () => {
+    const core = new ListCore();
+    void core.list.load();
+    await core.page([chat(1)]);
+    core.list.setSearch("chat");
+    core.advance(SEARCH_DELAY_MS);
+    await core.page([chat(1), chat(2)], "s2");
+    void core.list.loadMore();
+    await core.page([chat(3)]);
+    void core.list.reload();
+    await core.page([chat(1)]);
+    await core.page([chat(1), chat(2)], "s2");
+    expect(core.queries.map((query) => query.input)).toEqual([{ before: "s2", search: "chat" }]);
+    await core.page([chat(3)]);
+    expect(core.ids()).toEqual([id(1), id(2), id(3)]);
   });
 });
 
@@ -296,6 +341,7 @@ describe("ChatList deleting", () => {
     core.list.removed(id(2));
     expect(core.ids()).toEqual([id(1)]);
     expect(core.gone).toEqual([id(2)]);
+    expect(core.elsewhere).toEqual([id(2)]);
 
     core.list.delete(id(1));
     await core.settle();

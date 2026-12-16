@@ -93,6 +93,8 @@ export interface ChatServiceOptions {
   platform: Platform;
   /** The chats of Arcue's database, once it is open; null where the host keeps none, as in a browser. */
   store(): ChatStore | null;
+  /** Why the host has no database for chats though it keeps one, as when it couldn't open; null when it has one or keeps none. */
+  storeProblem?(): string | null;
   /** The agents a chat can use; a new chat uses the first. */
   providers: readonly AgentProvider[];
   /** An open asset and its permanent id, which a model gets once a chat needs it. Rejects "not-found" when no such asset is open. */
@@ -103,8 +105,11 @@ export interface ChatServiceOptions {
   openModels(): { name: string; path: string }[];
   /** A model that chats name is somewhere else now, as after a rename, so windows show it there. */
   modelMoved(model: ChatModel): void;
-  /** Saves the asset's queued comments as a round, as copying a prompt does. */
-  sendRound(assetId: string): Promise<SentRound>;
+  /**
+   * Saves the asset's queued comments as a round, as copying a prompt does; null when none are queued by then, as when
+   * another chat took them.
+   */
+  sendRound(assetId: string): Promise<SentRound | null>;
   changed(chatId: string, version: number, changes: ChatChange[]): void;
   listed(chat: ChatSummary): void;
   removed(chatId: string): void;
@@ -136,8 +141,12 @@ const SAVE_TRIES = 5;
 const NAMING_MS = 60_000;
 /** How much of a cut-off reply the next message reminds the agent of. */
 const CUT_OFF_CHARS = 2_000;
-/** How much of the conversation a new conversation with an agent starts from, when the agent no longer has it. */
+/**
+ * How much of the conversation a new conversation with an agent starts from, when the agent no longer has it, and how
+ * much of one message or reply, so that a long reply leaves room for what came before it.
+ */
 const HANDOFF_CHARS = 12_000;
+const HANDOFF_LINE_CHARS = 3_000;
 /** How much of a model's path the agent reads. */
 const PATH_CHARS = 1_000;
 /** How often a core looks for other cores' changes to chats, and how often it says it still drives the chats it drives. */
@@ -149,7 +158,7 @@ export const DRIVER_STALE_MS = 30_000;
 const LOOK_GAP_MS = 5_000;
 /** How many chats a core keeps in memory, besides those that are busy. */
 const KEPT_CHATS = 50;
-/** How many finished items a chat holds before a window that opens it gets only its latest page again. */
+/** How many finished items a chat gains after it opened before a window that opens it gets only its latest page again. */
 const KEPT_ITEMS = 200;
 
 const UNREADABLE = "Arcue couldn't read this chat. Start a new chat to go on.";
@@ -222,7 +231,7 @@ type Briefed = z.output<typeof briefedSchema>;
 
 type Head = z.output<typeof headSchema>;
 
-interface Queued extends ChatQueued {
+interface Queued extends Omit<ChatQueued, "asset"> {
   /** A message that already took its round, as one the agent refused or never took. */
   input: AgentInput | null;
   /** The chat item that shows a message the agent never got, which stays in the conversation instead of the queue. */
@@ -246,7 +255,8 @@ interface Steered {
   asset: string | null;
   comments: string[];
   round?: number;
-  before: Recall;
+  /** What the chat held before the agent took it; null for one the agent never said it took. */
+  before: Recall | null;
 }
 
 /** What a message tells the agent besides the person's text, and what the chat keeps of it once the agent took it. */
@@ -307,6 +317,8 @@ interface Chat {
   conflicted: boolean;
   /** The message that shows as sent while it is on its way to the agent, before its turn starts. */
   inFlight: (Queued & { itemId: string }) | null;
+  /** The message on its way into the running turn, which shows once the agent took it. */
+  steeringNow: (Queued & { itemId: string }) | null;
   /** The messages the agent took into its running turn, by their tag. */
   steering: Map<string, Steered>;
   /** The conversation was opened again, so the agent still has the instructions it started with: send the current ones. */
@@ -335,6 +347,8 @@ interface Chat {
   blocks: { seq: number; at: number; items: ChatItem[] }[];
   /** The items the blocks have, of those the chat holds. */
   logged: Set<string>;
+  /** How many items of blocks the chat held as it opened, or as it last started again from its latest page. */
+  opened: number;
   /** The models messages were sent on since the last write, by permanent id, and when. */
   models: Map<string, number>;
   /**
@@ -375,8 +389,11 @@ export class ChatService {
   readonly #tools: ToolServer | null;
   readonly #settingsPath: string;
   readonly #trace: ChatTrace;
-  /** Numbers the batches of changes of every chat, so a chat that opens again goes on from where windows are. */
-  #version = 0;
+  /**
+   * The version of each chat this core let go of, so its batches of changes go on from where windows are when it opens
+   * again: each chat numbers its own, one after another.
+   */
+  readonly #versions = new Map<string, number>();
   /** The chats whose write waits for the end of the moment, so the changes of one moment are one write. */
   readonly #writing = new Set<Chat>();
   #flushing: Promise<void> | null = null;
@@ -407,11 +424,12 @@ export class ChatService {
    * chat that grew long since it opened starts again from its latest page.
    */
   get(chatId: string): ChatState {
-    let chat = this.#current(chatId, false, true);
-    if (chat === null) return this.#empty();
-    if (chat.logged.size > KEPT_ITEMS && !chat.following && chat.frozen === null && this.#settled(chat)) {
-      chat = this.#reload(chat);
-    }
+    const why = this.#unusable();
+    if (why !== null && this.#options.providers.length > 0) return this.#empty(chatId, why);
+    const chat = this.#current(chatId, false, true);
+    if (chat === null) return this.#empty(chatId);
+    const grown = chat.logged.size > chat.opened + KEPT_ITEMS;
+    if (grown && !chat.following && chat.frozen === null && this.#settled(chat)) this.#trim(chat);
     this.#flush(chat);
     return chat.state;
   }
@@ -590,11 +608,12 @@ export class ChatService {
     if (removed) this.#options.removed(chatId);
   }
 
+  /** Brings a deleted chat back into the list, and windows that show it see it take messages again. */
   restore(chatId: string): void {
     const store = this.#writableStore();
     if (!store.restore(chatId)) return;
     const chat = this.#chats.get(chatId);
-    if (chat) chat.deleted = false;
+    if (chat) this.#undeleted(chat);
     this.#announce(store, chatId);
   }
 
@@ -646,21 +665,14 @@ export class ChatService {
   }
 
   /**
-   * A move replaced the review of the model with the key `from` by the one with `to`, and the chats that worked on it,
-   * by id, link to `to` now: the list shows them so, and those this core holds that are on it go on with `to`.
+   * Models' keys were handed over to the key that took their place, as when a review replaced another, and the chats
+   * that worked on them, by id, link to `to` now: the list shows them so, and the chats this core holds name the model
+   * by the kept key from now on, in what waits and in what they write.
    */
-  keyHandedOver(from: string, to: string, chats: readonly string[]): void {
-    this.#handedOver.set(from, to);
-    for (const chat of this.#chats.values()) {
-      if (chat.closed) continue;
-      chat.briefed.delete(from);
-      chat.briefed.delete(to);
-      chat.newlyBriefed.delete(from);
-      if (chat.lineKey === from) {
-        chat.lineKey = to;
-        chat.linePath = this.#modelOf(chat, to)?.path ?? chat.linePath;
-      }
-      this.#refreshModel(chat);
+  keyHandedOver(keys: readonly string[], to: string, chats: readonly string[]): void {
+    for (const key of keys) {
+      this.#handedOver.set(key, to);
+      for (const chat of this.#chats.values()) if (!chat.closed) this.#rekey(chat, key, to);
     }
     const store = this.#usable();
     if (store === null) return;
@@ -670,6 +682,50 @@ export class ChatService {
       } catch (error) {
         this.#options.log(`Arcue couldn't show the chat ${id} with its model's new key: ${String(error)}`);
       }
+    }
+  }
+
+  /** Names the model by `to` instead of `key` in what the chat holds, and writes the chat when what it keeps changed. */
+  #rekey(chat: Chat, key: string, to: string): void {
+    const rekey = <T extends { asset: string | null }>(entry: T): T =>
+      entry.asset === key ? { ...entry, asset: to } : entry;
+    let changed = false;
+    const queue = chat.queue.map(rekey);
+    if (queue.some((entry, index) => entry !== chat.queue[index])) {
+      chat.queue = queue;
+      changed = true;
+    }
+    if (chat.inFlight?.asset === key) {
+      chat.inFlight = rekey(chat.inFlight);
+      changed = true;
+    }
+    if (chat.steeringNow?.asset === key) {
+      chat.steeringNow = rekey(chat.steeringNow);
+      changed = true;
+    }
+    for (const [tag, steered] of chat.steering) if (steered.asset === key) chat.steering.set(tag, rekey(steered));
+    if (chat.lineKey === key) {
+      chat.lineKey = to;
+      chat.linePath = this.#modelOf(chat, to)?.path ?? chat.linePath;
+      changed = true;
+    }
+    const at = chat.models.get(key);
+    if (at !== undefined) {
+      chat.models.delete(key);
+      chat.models.set(to, Math.max(at, chat.models.get(to) ?? at));
+    }
+    const turn = chat.turnModels.get(key);
+    if (turn !== undefined && !chat.turnModels.has(to)) {
+      chat.turnModels.delete(key);
+      chat.turnModels.set(to, turn);
+    }
+    chat.briefed.delete(key);
+    chat.briefed.delete(to);
+    chat.newlyBriefed.delete(key);
+    this.#refreshModel(chat);
+    if (changed && chat.stored && !chat.following && chat.frozen === null) {
+      chat.dirty = true;
+      this.#save(chat);
     }
   }
 
@@ -702,8 +758,15 @@ export class ChatService {
   #available(): ChatStore {
     const store = this.#usable();
     if (store !== null) return store;
-    const missing = this.#options.providers.length === 0 ? null : (this.#store?.missing ?? null);
-    throw new ArcueError("unavailable", missing ?? UNAVAILABLE);
+    throw new ArcueError("unavailable", this.#unusable() ?? UNAVAILABLE);
+  }
+
+  /** Why chats don't work here, or null when they do. */
+  #unusable(): string | null {
+    if (this.#usable() !== null) return null;
+    if (this.#options.providers.length === 0 || this.#disposed) return UNAVAILABLE;
+    const store = this.#store;
+    return store === null ? (this.#options.storeProblem?.() ?? UNAVAILABLE) : (store.missing ?? UNAVAILABLE);
   }
 
   #writableStore(): ChatStore {
@@ -755,16 +818,28 @@ export class ChatService {
       this.#release(chat, true);
       return null;
     }
-    if (!check.deleted) chat.deleted = false;
-    if (check.title !== null && check.title !== chat.state.title) {
-      chat.stopNaming?.();
-      chat.state = { ...chat.state, title: check.title };
-      this.#push(chat, { type: "title", title: check.title });
+    const held = !check.deleted && chat.deleted ? this.#undeleted(chat) : chat;
+    if (check.title !== null && check.title !== held.state.title) {
+      held.stopNaming?.();
+      held.state = { ...held.state, title: check.title };
+      this.#push(held, { type: "title", title: check.title });
     }
-    if (!this.#outdated(chat, check, reopen)) return chat;
-    if (this.#settled(chat)) return this.#reload(chat);
-    if (check.revision !== chat.revision) this.#conflict(chat);
-    return chat;
+    if (!this.#outdated(held, check, reopen)) return held;
+    if (this.#settled(held)) return this.#reload(held);
+    if (check.revision !== held.revision) this.#conflict(held);
+    return held;
+  }
+
+  /**
+   * A chat this core held as deleted came back: it opens again, so that it takes messages, once nothing of it runs,
+   * which the next look finds.
+   */
+  #undeleted(chat: Chat): Chat {
+    if (chat.frozen !== DELETED) {
+      chat.deleted = false;
+      return chat;
+    }
+    return this.#settled(chat) ? this.#reload(chat) : chat;
   }
 
   /** Whether another core changed the chat since this one read it, as far as this one shows it. */
@@ -781,6 +856,7 @@ export class ChatService {
       chat.tasks === 0 &&
       !chat.delivering &&
       chat.inFlight === null &&
+      chat.steeringNow === null &&
       !(chat.thread?.running ?? false) &&
       (chat.following || chat.state.status === "idle") &&
       !chat.dirty &&
@@ -804,6 +880,23 @@ export class ChatService {
     return fresh;
   }
 
+  /**
+   * Starts the chat again from its latest page, as it shows after it grew long, and gives windows the new state, unless
+   * that page holds all it has. The agent's conversation and what follows the blocks stay as they are.
+   */
+  #trim(chat: Chat): void {
+    const latest = this.#page(chat.id, null);
+    if (latest.items.length >= chat.logged.size) {
+      chat.opened = chat.logged.size;
+      return;
+    }
+    const after = chat.state.items.filter((item) => !chat.logged.has(item.id));
+    chat.logged = new Set(latest.items.map((item) => item.id));
+    chat.opened = chat.logged.size;
+    chat.state = { ...chat.state, items: [...latest.items, ...after], earlier: latest.earlier };
+    chat.buffered.push({ type: "reset", state: chat.state });
+  }
+
   /** Makes room for one more chat: puts away those that went longest unused, of those with nothing waiting. */
   #evict(): void {
     if (this.#chats.size < KEPT_CHATS) return;
@@ -824,7 +917,7 @@ export class ChatService {
       serial: new Serial(),
       tasks: 0,
       state: {
-        version: this.#version,
+        version: this.#versions.get(chatId) ?? 0,
         provider: provider.id,
         status: "idle",
         startedAt: null,
@@ -859,6 +952,7 @@ export class ChatService {
       following: false,
       conflicted: false,
       inFlight: null,
+      steeringNow: null,
       steering: new Map(),
       briefing: false,
       cutOff: null,
@@ -874,6 +968,7 @@ export class ChatService {
       nextSeq: 0,
       blocks: [],
       logged: new Set(),
+      opened: 0,
       models: new Map(),
       lineKey: null,
       linePath: null,
@@ -887,23 +982,23 @@ export class ChatService {
     };
   }
 
-  #empty(): ChatState {
+  /** An empty new chat, as a chat id no chat has shows; with `why`, one that takes no messages, which says why. */
+  #empty(chatId: string, why: string | null = this.#store?.readOnly ?? null): ChatState {
     const provider = this.#options.providers[0];
     if (!provider) throw new ArcueError("unavailable", UNAVAILABLE);
-    const readOnly = this.#store?.readOnly ?? null;
     return {
-      version: this.#version,
+      version: this.#versions.get(chatId) ?? 0,
       provider: provider.id,
       status: "idle",
       startedAt: null,
-      items: readOnly === null ? [] : [frozenNotice(readOnly, "warning")],
+      items: why === null ? [] : [frozenNotice(why, "warning")],
       queue: [],
       paused: false,
       loading: false,
       retrying: null,
       title: null,
       earlier: null,
-      frozen: readOnly,
+      frozen: why,
       model: null,
     };
   }
@@ -933,6 +1028,7 @@ export class ChatService {
     const latest = this.#page(chatId, null);
     chat.nextSeq = latest.next;
     for (const item of latest.items) chat.logged.add(item.id);
+    chat.opened = chat.logged.size;
     chat.state = { ...chat.state, title: record.title, items: latest.items, earlier: latest.earlier };
     const head = known ? this.#head(record) : NEWER;
     if (typeof head === "string") {
@@ -950,6 +1046,7 @@ export class ChatService {
     chat.queue = head.queue.map((entry) => ({ ...entry, id: this.#id("queued") }));
     const driver = record.driver;
     const following =
+      !chat.deleted &&
       record.status !== "idle" &&
       driver !== null &&
       driver !== store.core &&
@@ -977,6 +1074,10 @@ export class ChatService {
     };
     chat.state = { ...chat.state, items: [...chat.state.items, ...this.#unsent(chat)] };
     chat.state = { ...chat.state, model: this.#currentModel(chat) };
+    if (chat.deleted) {
+      this.#freeze(chat, DELETED, "info");
+      return chat;
+    }
     if (store.readOnly !== null) {
       this.#freeze(chat, store.readOnly);
       return chat;
@@ -994,7 +1095,7 @@ export class ChatService {
   }
 
   /** The chat's head, or why this build can't read it, in which case the chat keeps it as it is. */
-  #head(record: ChatRecord): Head | string {
+  #head(record: Pick<ChatRecord, "id" | "head">): Head | string {
     let json: unknown;
     try {
       json = JSON.parse(record.head);
@@ -1161,8 +1262,8 @@ export class ChatService {
       let round: SentRound | null = null;
       try {
         if (asset !== null && asset.queued.length > 0) round = await this.#options.sendRound(asset.id);
-        else if (key !== null && asset === null && text.trim() === "") throw this.#closedModel(chat, key);
-        else if (text.trim() === "") throw new ArcueError("invalid-input", EMPTY);
+        if (round === null && key !== null && asset === null && text.trim() === "") throw this.#closedModel(chat, key);
+        if (round === null && text.trim() === "") throw new ArcueError("invalid-input", EMPTY);
       } catch (error) {
         const why = error instanceof ArcueError && error.code === "not-found" ? this.#closedModel(chat, key) : error;
         if (!turn) throw why;
@@ -1179,6 +1280,7 @@ export class ChatService {
         chat.inFlight = { ...chat.inFlight, input, ...carried };
         if (round !== null) this.#save(chat);
       }
+      if (round !== null && chat.closed) this.#keepLate(chat, { ...lined, input, ...carried, itemId });
     }
     if (chat.closed) return stopped();
     const reviewFolder = key === null ? null : (this.#options.asset(key)?.reviewFolder ?? null);
@@ -1197,7 +1299,16 @@ export class ChatService {
     const sent = { ...input, context: [...notes, input.context].filter((part) => part !== null).join("\n\n") };
     if (chat.stopWanted || chat.closed) return stopped();
     if (!turn && thread.running) {
-      if (await this.#unlessClosed(chat, thread.steer(sent))) {
+      const steering = { ...lined, input, ...carried, itemId };
+      chat.steeringNow = steering;
+      this.#confirmed(chat);
+      let taken: boolean;
+      try {
+        taken = await this.#unlessClosed(chat, thread.steer(sent));
+      } finally {
+        if (chat.steeringNow === steering) chat.steeringNow = null;
+      }
+      if (taken) {
         const before = this.#recall(chat, news);
         const line = this.#lineFor(chat, key, itemId);
         this.#delivered(chat, news);
@@ -1218,6 +1329,7 @@ export class ChatService {
         if (key !== null && !chat.turnModels.has(key)) this.#startTurn(chat, steer, key);
         this.#sharing(chat, news, itemId);
         this.#traceSent(chat, "steer", text, carried.comments.length, input.images.length);
+        this.#confirmed(chat);
         return "steer";
       }
       if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) return "queue";
@@ -1676,6 +1788,37 @@ export class ChatService {
     return "queue";
   }
 
+  /**
+   * Keeps a message whose model saved its round after the chat let go of its memory, as when it was deleted meanwhile:
+   * it waits in the chat, with its comments, for the person to send it again. A chat this core holds again opens
+   * again with it, once nothing of it runs.
+   */
+  #keepLate(chat: Chat, message: Queued & { itemId: string }): void {
+    const store = this.#store;
+    if (store === null || store.readOnly !== null || !chat.stored) return;
+    const kept: Queued = { ...message, failed: `Arcue closed before ${chat.provider.name} got it.` };
+    const edit = (text: string): string | null => {
+      const head = this.#head({ id: chat.id, head: text });
+      if (typeof head === "string") return null;
+      const others = head.queue.filter((entry) => entry.itemId !== message.itemId && entry.sentAs !== message.itemId);
+      return JSON.stringify({ ...head, queue: [...storedQueue([kept]), ...others] });
+    };
+    let revision: number | null;
+    try {
+      revision = store.editHead(chat.id, chat.revision, edit);
+    } catch (error) {
+      this.#options.log(`Arcue couldn't keep a message of the chat ${chat.id}: ${String(error)}`);
+      return;
+    }
+    if (revision === null) {
+      this.#options.log(`Arcue couldn't keep a message of the chat ${chat.id}, which another write changed.`);
+      return;
+    }
+    chat.revision = revision;
+    const current = this.#chats.get(chat.id);
+    if (current !== undefined && current !== chat && this.#settled(current)) this.#reload(current);
+  }
+
   /** Puts a message the person stopped on its way at the front of the queue, which waits for them. */
   #hold(chat: Chat, message: Queued): "queue" {
     const { itemId, failed: _failed, ...held } = message;
@@ -1846,10 +1989,10 @@ export class ChatService {
           this.#addTraced(chat, this.#notice("info", "Stopped.", null));
         }
         for (const input of [...event.unsent].reverse()) {
-          const steered = input.tag === null ? undefined : chat.steering.get(input.tag);
+          const steered = input.tag === null ? undefined : this.#steered(chat, input.tag);
           if (steered !== undefined) {
             this.#remove(chat, steered.itemId);
-            this.#forget(chat, steered.before);
+            if (steered.before !== null) this.#forget(chat, steered.before);
           }
           if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) continue;
           chat.queue.unshift({
@@ -1873,6 +2016,25 @@ export class ChatService {
         return;
       }
     }
+  }
+
+  /**
+   * A message given to the running turn, by its tag: one the agent took, or the one on its way, which then waits in the
+   * queue instead.
+   */
+  #steered(chat: Chat, tag: string): Steered | undefined {
+    const taken = chat.steering.get(tag);
+    if (taken !== undefined) return taken;
+    const now = chat.steeringNow;
+    if (now === null || now.input?.tag !== tag) return undefined;
+    chat.steeringNow = null;
+    return {
+      itemId: now.itemId,
+      asset: now.asset,
+      comments: now.comments,
+      ...(now.round === undefined ? {} : { round: now.round }),
+      before: null,
+    };
   }
 
   /**
@@ -2045,9 +2207,9 @@ export class ChatService {
     if (chat.buffered.length === 0 || chat.closed) return;
     const changes = chat.buffered;
     chat.buffered = [];
-    this.#version++;
-    chat.state = { ...chat.state, version: this.#version };
-    this.#options.changed(chat.id, this.#version, changes);
+    const version = chat.state.version + 1;
+    chat.state = { ...chat.state, version };
+    this.#options.changed(chat.id, version, changes);
   }
 
   /**
@@ -2201,21 +2363,13 @@ export class ChatService {
 
   /** The head as the database keeps it: the waiting messages, the turn after the last block, and what goes on from it. */
   #headText(chat: Chat): string {
-    const inFlight = chat.inFlight;
-    const waiting: Queued[] = inFlight
-      ? [{ ...inFlight, failed: `Arcue closed while it sent this message to ${chat.provider.name}.` }, ...chat.queue]
-      : chat.queue;
-    const queue = waiting.map(({ text, input, itemId, failed, asset, comments, round, sentAs, line }) => ({
-      text,
-      input,
-      ...(itemId === undefined ? {} : { itemId }),
-      ...(failed === undefined ? {} : { failed }),
-      asset,
-      comments,
-      ...(round === undefined ? {} : { round }),
-      ...(sentAs === undefined ? {} : { sentAs }),
-      ...(line === undefined ? {} : { line }),
-    }));
+    const { inFlight, steeringNow } = chat;
+    const failed = `Arcue closed while it sent this message to ${chat.provider.name}.`;
+    const queue = storedQueue([
+      ...(inFlight ? [{ ...inFlight, failed }] : []),
+      ...(steeringNow ? [{ ...steeringNow, failed }] : []),
+      ...chat.queue,
+    ]);
     const held = this.#waiting(chat);
     const items = chat.state.items.filter(
       (item) => !chat.logged.has(item.id) && !isUnsent(item) && !held.has(item.id) && !isShownOnly(item),
@@ -2290,6 +2444,7 @@ export class ChatService {
       this.#write(chat, true);
     }
     this.#flush(chat);
+    this.#versions.set(chat.id, chat.state.version);
     chat.closed = true;
     chat.ended.resolve();
     this.#writing.delete(chat);
@@ -2325,11 +2480,13 @@ export class ChatService {
 
   /**
    * Cores that last said they drive a chat before this are gone. A core that stopped, as when the computer slept, finds
-   * none gone until it watched for `DRIVER_STALE_MS` again, since the others stopped too.
+   * none gone until it watched for `DRIVER_STALE_MS` again, since the others stopped too; so does one whose clock was
+   * set back, since the others' times are ahead of it until they say again that they drive.
    */
   #staleBefore(): number {
     const now = this.#clock.now();
-    const watched = now - this.#lookedAt <= LOOK_GAP_MS && now - this.#awakeSince >= DRIVER_STALE_MS;
+    const sinceLook = now - this.#lookedAt;
+    const watched = sinceLook >= 0 && sinceLook <= LOOK_GAP_MS && now - this.#awakeSince >= DRIVER_STALE_MS;
     return watched ? now - DRIVER_STALE_MS : Number.MIN_SAFE_INTEGER;
   }
 
@@ -2374,7 +2531,8 @@ export class ChatService {
   #look(store: ChatStore): void {
     if (this.#disposed) return;
     const now = this.#clock.now();
-    if (now - this.#lookedAt > LOOK_GAP_MS) this.#awakeSince = now;
+    if (now - this.#lookedAt > LOOK_GAP_MS || now < this.#lookedAt) this.#awakeSince = now;
+    if (now < this.#lastBeat) this.#lastBeat = Number.NEGATIVE_INFINITY;
     this.#lookedAt = now;
     try {
       if (store.readOnly === null && now - this.#lastBeat >= BEAT_MS && this.#drives()) {
@@ -2491,6 +2649,21 @@ function withoutLine(message: Queued): Queued {
   return rest;
 }
 
+/** The waiting messages as a chat's head keeps them. */
+function storedQueue(entries: readonly Queued[]): Head["queue"] {
+  return entries.map(({ text, input, itemId, failed, asset, comments, round, sentAs, line }) => ({
+    text,
+    input,
+    ...(itemId === undefined ? {} : { itemId }),
+    ...(failed === undefined ? {} : { failed }),
+    asset,
+    comments,
+    ...(round === undefined ? {} : { round }),
+    ...(sentAs === undefined ? {} : { sentAs }),
+    ...(line === undefined ? {} : { line }),
+  }));
+}
+
 /** A round's screenshots where its review keeps them now, as after the model was renamed while the message waited. */
 function withRoundImagesIn(input: AgentInput, folder: string): AgentInput {
   if (input.images.length === 0) return input;
@@ -2559,14 +2732,14 @@ function chatTitle(answer: string): string | null {
 
 /**
  * The conversation so far as plain text, for an agent that starts without it: the person's messages and the replies,
- * without steps or notes, its latest part when it is long.
+ * without steps or notes, its latest part when it is long, and the start and end of a long message or reply.
  */
 export function handoffText(items: readonly ChatItem[], name: string): string | null {
   const lines: string[] = [];
   let size = 0;
   for (const item of [...items].reverse()) {
-    const line =
-      item.kind === "user" ? `The person: ${item.text}` : item.kind === "agent" ? `${name}: ${item.text}` : null;
+    const said = item.kind === "user" || item.kind === "agent" ? shortened(item.text, HANDOFF_LINE_CHARS) : null;
+    const line = said === null ? null : item.kind === "user" ? `The person: ${said}` : `${name}: ${said}`;
     if (line === null) continue;
     if (size + line.length > HANDOFF_CHARS) {
       lines.push("…");
@@ -2576,6 +2749,15 @@ export function handoffText(items: readonly ChatItem[], name: string): string | 
     size += line.length;
   }
   return lines.length === 0 ? null : lines.reverse().join("\n\n");
+}
+
+/** The text, or its start and end around an ellipsis when it is longer than `max`. */
+function shortened(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  const half = Math.floor((max - 3) / 2);
+  return `${chars.slice(0, half).join("")} … ${chars.slice(-half).join("")}`;
 }
 
 /** The instructions again, for a conversation the agent started before they changed. */

@@ -15,7 +15,7 @@ export const events = {
   }),
   "chat.changed": event({
     description:
-      "An agent chat changed. Apply the changes in order to the state chat.get returned, if `version` is past that state's version; the state's version becomes `version`.",
+      "An agent chat changed. Apply the changes in order to the state chat.get returned, if `version` is past that state's version; the state's version becomes `version`. Each chat numbers its own changes one after another, so a version more than one past the state's means changes were missed: read the chat again.",
     payload: z.object({
       chatId: chatIdSchema,
       version: z.number().int().positive(),

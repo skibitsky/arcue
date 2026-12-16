@@ -31,8 +31,8 @@ export interface KeyChanges {
   by(): string | null;
   /** The model with the key is at `path` now, as after a rename or a move. */
   moved(key: string, path: string): void;
-  /** The chats of a key a move replaced, by id, name the key that took its place now. */
-  handedOver(from: string, to: string, chats: readonly string[]): void;
+  /** The chats of keys handed over to `to`, as of a review a move replaced, by id, name `to` now. */
+  handedOver(from: readonly string[], to: string, chats: readonly string[]): void;
 }
 
 /**
@@ -43,7 +43,9 @@ export interface KeyChanges {
  * while the recorded one can't be read or its drive is not connected. Two paths that reach one folder, through a link
  * or in another case, are one review. A key whose review a move replaced is handed over to the key that took its
  * place. A row counts only while the review at its place holds its key, so a row left at a place whose review holds
- * another key, as when a core failed between a move and its write, is dropped as the place is next recorded.
+ * another key, as when a core failed between a move and its write, is dropped as the place is next recorded. A key
+ * whose review is gone from its place, as when its folder was deleted, is handed over to the new key the model there
+ * gets, so the chats that worked on the model keep it.
  */
 export class AssetKeys {
   readonly #platform: Platform;
@@ -120,7 +122,7 @@ export class AssetKeys {
   async #check(location: ReviewLocation, review: ReviewFile, assign: boolean): Promise<ReviewChange<Outcome>> {
     const here = spotOf(location);
     const key = review.asset.key;
-    if (key === undefined) return assign ? this.#withNewKey(review, here) : { next: null, result: settled(null) };
+    if (key === undefined) return assign ? this.#withNewKey(review, here, true) : { next: null, result: settled(null) };
     const database = this.#writable();
     if (database === null) return { next: null, result: settled(key) };
     const seen = seenAt(database, key);
@@ -132,12 +134,13 @@ export class AssetKeys {
     return { next: null, result: outcome, apply: () => (outcome.settled = this.#move(key, seen, here)) };
   }
 
-  #withNewKey(review: ReviewFile, here: Spot): ReviewChange<Outcome> {
+  /** Gives the review a new key. With `adopt`, for a review that had none, the keys of rows at its place pass to it. */
+  #withNewKey(review: ReviewFile, here: Spot, adopt = false): ReviewChange<Outcome> {
     const key = this.#keys.next(this.#platform.clock.now());
     return {
       next: { ...review, asset: { ...review.asset, key } },
       result: settled(key),
-      apply: () => this.#move(key, undefined, here),
+      apply: () => this.#move(key, undefined, here, undefined, adopt),
     };
   }
 
@@ -193,14 +196,14 @@ export class AssetKeys {
   /**
    * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`, hands
    * `replaced`, the key of a review a move replaced at `to`, over to it unless that key's row names another place, and
-   * drops the other rows at `to`, since the review there holds this key now. The chats that name the key hear of a new
-   * path, and of a key handed over to it. False when another core moved or added the key's row meanwhile. A write that
-   * fails is reported and counts as done, so it never holds up a review.
+   * drops the other rows at `to`, since the review there holds this key now, or with `adopt` hands their keys over to
+   * it. The chats that name the key hear of a new path, and of keys handed over to it. False when another core moved or
+   * added the key's row meanwhile. A write that fails is reported and counts as done, so it never holds up a review.
    */
-  #move(key: string, from: Spot | undefined, to: Spot, replaced?: string): boolean {
+  #move(key: string, from: Spot | undefined, to: Spot, replaced?: string, adopt = false): boolean {
     const database = this.#writable();
     if (database === null) return true;
-    let done: { moved: boolean; handedOver: boolean; chats: string[] } | null;
+    let done: { moved: boolean; handed: string[]; chats: string[] } | null;
     try {
       done = database.transaction((db) => {
         const now = seenAt(db, key);
@@ -216,18 +219,30 @@ export class AssetKeys {
         } else {
           db.run("UPDATE asset SET path = ?, root = ?, seen_at = ? WHERE id = ?", [to.path, to.root, seenAtTime, key]);
         }
-        let handedOver = false;
+        const handed: string[] = [];
         if (replaced !== undefined && replaced !== key) {
           const place = seenAt(db, replaced);
           if (place === undefined || sameSpot(place, to)) {
             handOverKey(db, replaced, key);
-            handedOver = true;
+            handed.push(replaced);
+          }
+        }
+        if (adopt) {
+          const others = db.all("SELECT id FROM asset WHERE path = ? AND root IS ? AND id != ?", [
+            to.path,
+            to.root,
+            key,
+          ]);
+          for (const other of others) {
+            if (typeof other.id !== "string") continue;
+            handOverKey(db, other.id, key);
+            handed.push(other.id);
           }
         }
         db.run("DELETE FROM asset WHERE path = ? AND root IS ? AND id != ?", [to.path, to.root, key]);
         const moved = now !== undefined && now.path !== to.path;
-        const chats = moved || handedOver ? touchChatsOf(db, key, this.#changes?.by() ?? null) : [];
-        return { moved, handedOver, chats };
+        const chats = moved || handed.length > 0 ? touchChatsOf(db, key, this.#changes?.by() ?? null) : [];
+        return { moved, handed, chats };
       });
     } catch (error) {
       this.#failed(database, error);
@@ -236,7 +251,7 @@ export class AssetKeys {
     if (done === null) return false;
     try {
       if (done.moved) this.#changes?.moved(key, to.path);
-      if (done.handedOver && replaced !== undefined) this.#changes?.handedOver(replaced, key, done.chats);
+      if (done.handed.length > 0) this.#changes?.handedOver(done.handed, key, done.chats);
     } catch (error) {
       this.#onError(error);
     }
@@ -258,8 +273,9 @@ export class AssetKeys {
  * Hands a key over to the key that took its model's place, in the caller's transaction, as when a review replaced an
  * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another,
  * and the chats that worked on the model link to the kept key, a chat that linked to both keys once, from the first
- * time it worked on either to the last. Only a move that removed the key's review hands it over; a row merely left
- * behind is dropped, as two models never become one without that evidence.
+ * time it worked on either to the last. Only a move that removed the key's review, or a new key for a model whose
+ * place had no review any more, hands it over; a row left where another review with a key is now is dropped, as two
+ * models never become one without that evidence.
  */
 export function handOverKey(db: Database, key: string, to: string): void {
   if (key === to) return;

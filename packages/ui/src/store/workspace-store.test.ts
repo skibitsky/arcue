@@ -1072,6 +1072,23 @@ describe("the window's chat", () => {
     expect(calls(client, "chat.send")).toHaveLength(1);
   });
 
+  it("goes back on New chat to the new chat with text that showed as the window closed", async () => {
+    const first = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
+    await flush();
+    const fresh = first.store.state.get().chat.id;
+    first.store.setDraft(fresh, "Half a thought");
+    const saved = first.store.savedChat();
+
+    const { store } = setup({ agents: [CODEX], chats: [chatSeed(1)] });
+    store.restoreChat(saved);
+    await flush();
+    await store.currentChat().load();
+    store.openChat(chatSeed(1).id);
+    store.newChat();
+    expect(store.state.get().chat.id).toBe(fresh);
+    expect(store.draft(fresh)).toBe("Half a thought");
+  });
+
   it("moves the text of a chat another window deleted before the text of the new chat it goes back to", async () => {
     const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
     await flush();
@@ -1083,6 +1100,29 @@ describe("the window's chat", () => {
     await flush();
     expect(store.state.get().chat.id).toBe(fresh);
     expect(store.draft(fresh)).toBe("Keep this\n\nTyped first");
+  });
+
+  it("keeps the text and answers of a chat another window deleted while its Undo lasts, and gives them back with it", async () => {
+    const { store, client, timers } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    for (const n of [1, 2]) {
+      store.openChat(chatSeed(n).id);
+      store.setDraft(chatSeed(n).id, `Long paragraph ${n}`);
+      store.setAnswer(chatSeed(n).id, "r1", "side", "Left");
+    }
+    store.newChat();
+    for (const n of [1, 2]) await client.execute("chat.delete", { chatId: chatSeed(n).id });
+    await flush();
+    expect(store.chats.state.get().all.chats).toEqual([]);
+    timers.advance(UNDO_MS);
+    await client.execute("chat.restore", { chatId: chatSeed(1).id });
+    await flush();
+    timers.advance(UNDO_MS);
+    expect(store.chats.summary(chatSeed(1).id)).not.toBeNull();
+    expect(store.draft(chatSeed(1).id)).toBe("Long paragraph 1");
+    expect(store.answersOf(chatSeed(1).id, "r1")).toEqual({ side: "Left" });
+    expect(store.draft(chatSeed(2).id)).toBe("");
+    expect(store.answers.get()).not.toHaveProperty(chatSeed(2).id);
   });
 
   it("shows a new chat when another window deletes the chat it shows", async () => {
@@ -1178,6 +1218,33 @@ describe("the window's chat", () => {
     expect(calls(client, "chat.list").length).toBe(lists + 1);
     store.openChat(chatSeed(1).id);
     expect(reads(1)).toBe((before[0] ?? 0) + 1);
+  });
+
+  it("reads no chat again while the chats it keeps change at once", async () => {
+    const working = (n: number) =>
+      chatSeed(n, {
+        status: "working",
+        items: [{ kind: "user", id: "u1", text: "Hi", comments: [], delivery: "turn" }],
+      });
+    const { store, client } = setup({ agents: [CODEX], chats: [working(1), working(2)] });
+    await flush();
+    store.openChat(chatSeed(2).id);
+    await flush();
+    store.openChat(chatSeed(1).id);
+    await flush();
+    const reads = calls(client, "chat.get").length;
+    for (let index = 0; index < 5; index++) {
+      for (const n of [1, 2]) {
+        client.simulateChat(chatSeed(n).id, [
+          { type: "item", item: { kind: "agent", id: "a1", text: `Word ${index}` } },
+        ]);
+      }
+    }
+    await flush();
+    expect(calls(client, "chat.get")).toHaveLength(reads);
+    for (const n of [1, 2]) {
+      expect(store.chat(chatSeed(n).id).state.get().chat?.items.at(-1)).toMatchObject({ text: "Word 4" });
+    }
   });
 
   it("starts a new chat at once from a chat it is still reading", async () => {

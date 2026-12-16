@@ -1,4 +1,4 @@
-import type { TurnScript } from "@arcue/agents/testing";
+import { FakeRpcError, type TurnScript } from "@arcue/agents/testing";
 import type { ChangeEntry, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { type ChatTest, newChatId, setupChat } from "./chat-test-support";
@@ -547,6 +547,44 @@ describe("changes an agent makes", () => {
       from: original,
       to: last,
       cause: { kind: "chat", chat: test.chatId, message: "arcue:user:taller", text: "Make it taller" },
+    });
+  });
+
+  it("names the change of the turn a steer that raced the end of the previous turn started after it", async () => {
+    const turns: { running: TurnScript | null } = { running: null };
+    let steered = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turns.running = turn;
+        };
+        fake.handle("turn/steer", (params) => {
+          steered = true;
+          turns.running?.complete();
+          throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
+        });
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    await test.core.client.execute("comment.create", looseComment(test.assetId));
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
+    for (let attempt = 0; attempt < 50 && test.fake().keptCalls("turn/start").length < 2; attempt++) {
+      await test.settle();
+    }
+    expect(steered).toBe(true);
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
+    await exportVersion(test, test.assetId, raised(0.2));
+    turns.running?.complete();
+    await test.untilIdle();
+    const list = (await changes(test, test.assetId)).changes;
+    expect(list[0]?.cause).toMatchObject({
+      kind: "chat",
+      chat: test.chatId,
+      message: "arcue:user:taller",
+      text: "Make it taller",
+      round: 1,
     });
   });
 

@@ -13,10 +13,19 @@ import {
 } from "./chat-test-support";
 import { ArcueDatabase, MIGRATIONS } from "./database";
 import { openTestDatabase } from "./test-database";
-import { fakeAsset, HERO, heroSpec, openAsset, pinComment, startSecondCore } from "./test-support";
+import {
+  fakeAsset,
+  HERO,
+  HERO_REVIEW,
+  heroSpec,
+  looseComment,
+  openAsset,
+  pinComment,
+  startSecondCore,
+} from "./test-support";
 import { TURN_GRACE_MS } from "./version-history";
 
-function list(test: ChatTest, options: { before?: string; search?: string } = {}) {
+function list(test: Pick<ChatTest, "window">, options: { before?: string; search?: string } = {}) {
   return test.window.client.query("chat.list", options);
 }
 
@@ -125,6 +134,47 @@ describe("chats by id", () => {
     expect(test.fake().calls("thread/resume").at(-1)?.params).toMatchObject({ threadId: "thread-1" });
   });
 
+  it("shows a deleted chat as deleted, taking no messages, also after a restart, until it comes back", async () => {
+    const deleted = "This chat was deleted.";
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    await test.settle();
+    expect(await test.state()).toMatchObject({ frozen: deleted });
+    const later = await restartChat(test);
+    const resets: (string | null)[] = [];
+    later.window.client.subscribe("chat.changed", ({ chatId, changes }) => {
+      for (const change of changes)
+        if (chatId === test.chatId && change.type === "reset") resets.push(change.state.frozen);
+    });
+    const state = await later.state();
+    expect(userTexts(state.items)).toEqual(["One"]);
+    expect(state).toMatchObject({ frozen: deleted, status: "idle" });
+    expect(state.items.at(-1)).toMatchObject({ kind: "notice", text: deleted });
+    await expect(later.send("Two")).rejects.toMatchObject({ code: "conflict", message: deleted });
+    await later.window.client.execute("chat.restore", { chatId: test.chatId });
+    expect(resets).toEqual([null]);
+    expect((await later.state()).frozen).toBeNull();
+    await later.send("Two");
+    expect(userTexts((await later.untilIdle()).items)).toEqual(["One", "Two"]);
+  });
+
+  it("opens a chat it shows as deleted again once another core brings it back", async () => {
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    const second = await secondChatCore(test);
+    expect((await second.state()).frozen).toBe("This chat was deleted.");
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    await pump(test, 1_000, 3);
+    await test.settle();
+    expect((await second.state()).frozen).toBeNull();
+    await second.send("Two");
+    expect(userTexts((await second.untilIdle()).items)).toEqual(["One", "Two"]);
+  });
+
   it("marks a chat unread when the agent finishes, stops, fails or asks, until a window shows it", async () => {
     let script: TurnScript | null = null;
     const test = await setupChat({
@@ -185,6 +235,41 @@ describe("chats by id", () => {
     await test.untilIdle();
     expect(listedOf(test)).toHaveLength(started + 1);
     expect(listedOf(test).at(-1)).toMatchObject({ status: "idle", unread: true });
+  });
+
+  it("tells each core's windows of a turn a few times, each time with something the row shows changed", async () => {
+    const test = await setupChat();
+    const second = await secondChatCore(test);
+    const other: ChatSummary[] = [];
+    second.window.client.subscribe("chat.listed", ({ chat }) => other.push(chat));
+    await list(second);
+    const row = (chat: ChatSummary) => [chat.status, chat.unread, chat.title];
+    const turn = async (text: string) => {
+      await test.send(text);
+      await test.untilIdle();
+      await pump(test, 1_000, 3);
+      await test.window.client.execute("chat.seen", { chatId: test.chatId });
+      await pump(test, 1_000, 3);
+      await test.settle();
+    };
+    await turn("One");
+    expect(listedOf(test).map(row)).toEqual([
+      ["working", false, null],
+      ["idle", true, null],
+      ["idle", true, "Hello there"],
+      ["idle", false, "Hello there"],
+    ]);
+    expect(other.map(row)).toEqual([
+      ["idle", true, "Hello there"],
+      ["idle", false, "Hello there"],
+    ]);
+    await turn("Two");
+    expect(listedOf(test).slice(4).map(row)).toEqual([
+      ["working", false, "Hello there"],
+      ["idle", true, "Hello there"],
+      ["idle", false, "Hello there"],
+    ]);
+    expect(other.slice(2).length).toBeLessThanOrEqual(3);
   });
 
   it("lists chats from every model, and keeps the chat a window shows when its model changes", async () => {
@@ -333,6 +418,103 @@ describe("a model's key handed over", () => {
     await test.untilIdle();
     expect(linked().filter((row) => row.asset_id === replaced)).toEqual([]);
     expect((await test.state()).items.filter((item) => item.kind === "model")).toHaveLength(1);
+    expect(test.errors).toEqual([]);
+  });
+});
+
+describe("a chat's models when their keys change", () => {
+  it("keeps a chat's model once the model's review folder is gone and the model gets a new key", async () => {
+    const test = await setupChat();
+    await test.send("Fix the knee");
+    await test.untilIdle();
+    const before = await test.core.assetKey(test.assetId);
+    const hero = { name: "Hero.fbx", path: HERO };
+    expect((await list(test)).chats[0]?.models).toEqual([{ asset: before, ...hero }]);
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.settle();
+    await test.platform.remove(HERO_REVIEW);
+    const assetId = await openAsset(test, HERO);
+    const other = newChatId();
+    test.clock.advance(1_000);
+    await test.send("Another chat on it", { chatId: other, assetId });
+    await test.untilIdle(other);
+    const key = await test.core.assetKey(assetId);
+    expect(key).not.toBe(before);
+    expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
+      [other, [{ asset: key, ...hero }]],
+      [test.chatId, [{ asset: key, ...hero }]],
+    ]);
+    expect((await list(test, { search: "Hero" })).chats.map((chat) => chat.id)).toEqual([other, test.chatId]);
+
+    test.clock.advance(1_000);
+    await test.send("Back on it", { assetId });
+    await test.untilIdle();
+    const keys = test
+      .sql()
+      .all("SELECT DISTINCT asset_id FROM chat_model")
+      .map((row) => row.asset_id);
+    expect(keys).toEqual([key]);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("sends a message queued before its model's key was handed over with the model's comments", async () => {
+    const STRIKER = "/work/game/Assets/Art/Striker.fbx";
+    const turns: TurnScript[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turns.push(turn);
+        };
+      },
+    });
+    const waitForTurn = async () => {
+      for (let attempt = 0; attempt < 50 && turns.length === 0; attempt++) await test.settle();
+      return turns.shift();
+    };
+    await test.send("Name the parts");
+    (await waitForTurn())?.complete();
+    await test.untilIdle();
+    const original = await test.core.assetKey(test.assetId);
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.core.idle();
+    await test.platform.remove(HERO);
+    await test.platform.writeFile(
+      STRIKER,
+      fakeAsset({ ...heroSpec, meshes: [{ name: "Body", grid: 3, offset: [0, 0, 0.5] }] }),
+    );
+    const assetId = await openAsset(test, STRIKER);
+    const chatId = newChatId();
+    await test.send("Make it taller", { chatId, assetId, itemId: "arcue:user:taller" });
+    const taller = await waitForTurn();
+    await test.send("Also the arm", { chatId, assetId, when: "queue", itemId: "arcue:user:arm" });
+    await test.window.client.execute("review.relink", { assetId, from: HERO });
+    await test.core.idle();
+    await expect(test.core.assetKey(assetId)).resolves.toBe(original);
+    let version = "";
+    for (let attempt = 0; attempt < 50 && version === ""; attempt++) {
+      await test.settle();
+      const summary = (await test.core.client.query("asset.list", {})).assets.find((a) => a.assetId === assetId);
+      version = summary?.version ?? "";
+    }
+    const { commentId } = await test.core.client.execute(
+      "comment.create",
+      looseComment(assetId, "Arm too long", version),
+    );
+    await test.core.idle();
+    taller?.complete();
+    const arm = await waitForTurn();
+    const state = await test.state(chatId);
+    expect(state.items.find((item) => item.id === "arcue:user:arm")).toMatchObject({ comments: [commentId], round: 1 });
+    const sent = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
+    expect(JSON.stringify(sent.input)).toContain("Arm too long");
+    arm?.complete();
+    await test.untilIdle(chatId);
+    const linked = test
+      .sql()
+      .all("SELECT DISTINCT asset_id FROM chat_model")
+      .map((row) => row.asset_id);
+    expect(linked).toEqual([original]);
     expect(test.errors).toEqual([]);
   });
 });
@@ -492,11 +674,9 @@ describe("chats where the database takes no writes", () => {
         };
       },
     });
-    await expect(test.state()).rejects.toMatchObject({
-      code: "unavailable",
-      message: "Arcue couldn't back up its data before updating it. Free some disk space, then restart Arcue.",
-    });
-    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable" });
+    const why = "Arcue couldn't back up its data before updating it. Free some disk space, then restart Arcue.";
+    expect(await test.state()).toMatchObject({ frozen: why, items: [{ kind: "notice", text: why }] });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable", message: why });
     expect(await list(test)).toEqual({ chats: [], next: null });
   });
 });

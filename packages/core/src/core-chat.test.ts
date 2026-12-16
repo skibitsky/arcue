@@ -2,6 +2,7 @@ import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
+import { handoffText } from "./chat";
 import {
   blockItems,
   modelLine,
@@ -27,6 +28,37 @@ import {
 
 const setup = setupChat;
 
+describe("the conversation an agent starts from when it lost its own", () => {
+  it("keeps the person's earlier message when the latest reply is long", () => {
+    const text = handoffText(
+      [
+        { kind: "user", id: "u1", text: "Make the horns shorter", comments: [], delivery: "turn" },
+        { kind: "agent", id: "a1", text: `Start ${"x".repeat(12_500)} end` },
+      ],
+      "ChatGPT",
+    );
+    expect(text).toContain("The person: Make the horns shorter");
+    expect(text).toContain("ChatGPT: Start x");
+    expect(text).toContain("x end");
+    expect(text?.length).toBeLessThan(4_000);
+  });
+
+  it("keeps the latest part of a long conversation, and says that more came before", () => {
+    const items: ChatItem[] = Array.from({ length: 40 }, (_, index) => ({
+      kind: "user",
+      id: `u${index}`,
+      text: `Message ${index} ${"y".repeat(1_000)}`,
+      comments: [],
+      delivery: "turn",
+    }));
+    const text = handoffText(items, "ChatGPT") ?? "";
+    expect(text.startsWith("…")).toBe(true);
+    expect(text).toContain("Message 39");
+    expect(text).not.toContain("Message 0 ");
+    expect(text.length).toBeLessThanOrEqual(12_000 + 200);
+  });
+});
+
 describe("agents", () => {
   it("reports no agents where none run, as in a browser, and has no chats there", async () => {
     const test = await startTestCore(heroFiles(), { database: true });
@@ -42,16 +74,46 @@ describe("agents", () => {
     expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
   });
 
-  it("has no chats where the host keeps no database", async () => {
+  it("has no chats where the host keeps no database, and says so in a chat that takes no messages", async () => {
     const test = await setup({ database: false });
-    await expect(test.state()).rejects.toMatchObject({ code: "unavailable" });
-    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable" });
+    const why = "Agents don't run here. Use the Arcue desktop app to chat.";
+    expect(await test.state()).toMatchObject({
+      frozen: why,
+      items: [{ kind: "notice", tone: "warning", text: why }],
+      status: "idle",
+      earlier: null,
+    });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable", message: why });
     for (const command of ["chat.rename", "chat.delete", "chat.restore", "chat.seen"] as const) {
       const args = command === "chat.rename" ? { chatId: test.chatId, title: "Name" } : { chatId: test.chatId };
       await expect(test.window.client.execute(command, args)).rejects.toMatchObject({ code: "unavailable" });
     }
     expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
     expect(test.fakes).toEqual([]);
+  });
+
+  it("says that chats can't be kept in a chat that takes no messages where the database can't open", async () => {
+    const test = await setup({
+      database: () => {
+        throw new Error("unable to open database file");
+      },
+    });
+    const why = "Arcue couldn't open its saved chats. Restart Arcue to chat.";
+    expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
+    expect(await test.state()).toMatchObject({
+      frozen: why,
+      items: [{ kind: "notice", tone: "warning", text: why }],
+      status: "idle",
+      queue: [],
+      earlier: null,
+    });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable", message: why });
+    await expect(test.window.client.execute("chat.stop", { chatId: test.chatId })).rejects.toMatchObject({
+      code: "unavailable",
+      message: why,
+    });
+    expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toEqual([]);
+    expect(test.errors.map(String)).toEqual([expect.stringContaining("could not be opened")]);
   });
 
   it("starts Codex only when a window checks it, and tells every window what it found", async () => {
@@ -1180,7 +1242,7 @@ describe("chat", () => {
     ).resolves.toEqual({ items: [], earlier: null });
   });
 
-  it("opens a chat that grew long since it opened from its latest page again", async () => {
+  it("opens a chat that grew long since it opened from its latest page again, in the same conversation", async () => {
     const test = await setup();
     for (let turn = 1; turn <= 70; turn++) {
       await test.send(`Message ${turn}`);
@@ -1194,14 +1256,42 @@ describe("chat", () => {
     expect(shown.items).toEqual(whole.slice(-shown.items.length));
     expect(shown.earlier).not.toBeNull();
     expect(test.changes.some((change) => change.type === "reset")).toBe(true);
+    const resets = test.changes.filter((change) => change.type === "reset").length;
+    await test.state();
+    expect(test.changes.filter((change) => change.type === "reset")).toHaveLength(resets);
     await test.send("Message 71");
     expect(userTexts((await test.untilIdle()).items).at(-1)).toBe("Message 71");
-    expect(
-      test
-        .fake()
-        .calls("thread/resume")
-        .map((call) => call.params),
-    ).toEqual([expect.objectContaining({ threadId: "thread-1" })]);
+    expect(test.fake().calls("thread/resume")).toEqual([]);
+    expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
+  });
+
+  it("shows a chat whose one turn holds over a page of items as it is at every look, in the same conversation", async () => {
+    let long = true;
+    const test = await setup({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (script) => {
+          if (long)
+            for (let i = 0; i < 230; i++)
+              script.item({ type: "agentMessage", id: `${script.turnId}-m${i}`, text: `Step ${i}` });
+          long = false;
+          script.complete();
+        };
+      },
+    });
+    await test.send("Do a long job");
+    await test.untilIdle();
+    await pump(test);
+    const resets = () => test.changes.filter((change) => change.type === "reset").length;
+    const before = resets();
+    for (let look = 0; look < 3; look++) expect((await test.state()).items).toHaveLength(233);
+    expect(resets()).toBe(before);
+    await test.send("Next");
+    await test.untilIdle();
+    await test.state();
+    expect(resets()).toBe(before);
+    expect(test.fake().calls("thread/resume")).toEqual([]);
+    expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
   });
 
   it("says so when Codex no longer has the earlier conversation", async () => {

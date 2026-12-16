@@ -9,7 +9,9 @@ import type {
 } from "@arcue/protocol";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { FakeChatSeed } from "../../dev/fake-core";
 import { STONE_RESONATOR_PATH } from "../../dev/sample-data";
 import { flush, holdCommand, NOW, setup, TestViewport } from "../test-helpers";
 import { Workspace } from "./Workspace";
@@ -351,5 +353,142 @@ describe("ChatPanel", () => {
     await userEvent.setup().click(left);
     expect(left.getAttribute("aria-pressed")).toBe("true");
     expect(within(chat).getByRole("button", { name: "Right" }).getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+/** The part of a React fiber that tells which component it is, whether it rendered, and what it holds. */
+interface Fiber {
+  type: unknown;
+  flags: number;
+  child: Fiber | null;
+  sibling: Fiber | null;
+}
+
+/** React's mark on a fiber that rendered in the commit that made it. */
+const PERFORMED_WORK = 1;
+
+/**
+ * Counts the renders of each component in `container` by its name, read from React's fibers as each commit ends: a
+ * fiber rendered when it was made for this commit and is marked as having done work.
+ */
+function renderCounter(container: HTMLElement) {
+  const counts = new Map<string, number>();
+  let before = new WeakSet<Fiber>();
+  const committed = () => {
+    const key = Object.keys(container).find((name) => name.startsWith("__reactContainer$"));
+    const root = key === undefined ? undefined : (Reflect.get(container, key) as { stateNode: { current: Fiber } });
+    if (!root) return;
+    const now = new WeakSet<Fiber>();
+    const stack: Fiber[] = [root.stateNode.current];
+    for (let fiber = stack.pop(); fiber !== undefined; fiber = stack.pop()) {
+      now.add(fiber);
+      const rendered = !before.has(fiber) && (fiber.flags & PERFORMED_WORK) !== 0;
+      if (rendered && typeof fiber.type === "function") {
+        counts.set(fiber.type.name, (counts.get(fiber.type.name) ?? 0) + 1);
+      }
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+    before = now;
+  };
+  const of = (names: readonly string[]) => Object.fromEntries(names.map((name) => [name, counts.get(name) ?? 0]));
+  return { committed, of, reset: () => counts.clear() };
+}
+
+describe("ChatPanel renders", () => {
+  const seed = (n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed => ({
+    id: `chat_01kc${String(n).padStart(22, "0")}`,
+    title: `Chat ${n}`,
+    preview: `Message ${n}`,
+    models: [{ asset: "asset_stone", name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+    updatedAt: NOW.getTime() - n * 60_000,
+    ...overrides,
+  });
+  const NAMES = ["ChatPanel", "ChatList", "ChatRow", "Conversation", "Composer", "BackButton", "Item"];
+  const NONE = Object.fromEntries(NAMES.map((name) => [name, 0]));
+
+  it("renders only what changed as a reply streams, the person types and another chat changes", async () => {
+    const working = seed(1, {
+      status: "working",
+      items: [{ kind: "user", id: "u1", text: "Hi", comments: [], delivery: "turn" }],
+    });
+    const chats = [working, ...Array.from({ length: 119 }, (_, index) => seed(index + 2))];
+    const { store, client } = setup({ agents: [CODEX], settings: CONNECTED, chats });
+    const container = document.body.appendChild(document.createElement("div"));
+    const renders = renderCounter(container);
+    render(
+      <Profiler id="workspace" onRender={renders.committed}>
+        <Workspace
+          store={store}
+          createViewport={(viewportOptions) => new TestViewport(viewportOptions)}
+          samples={[]}
+          now={() => NOW}
+        />
+      </Profiler>,
+      { container },
+    );
+    await act(async () => {
+      await client.execute("asset.open", { path: STONE_RESONATOR_PATH, clip: "Armature|Charge", frame: 34 });
+      await flush(10);
+    });
+    await act(async () => {
+      store.openChat(working.id);
+      await flush(10);
+    });
+    await act(async () => {
+      store.showChatList();
+      await flush(5);
+    });
+    while (store.chats.state.get().all.next !== null) {
+      await act(async () => {
+        await store.chats.loadMore();
+        await flush(2);
+      });
+    }
+    expect(container.querySelectorAll(".chat-rows > li")).toHaveLength(chats.length);
+    const chat = store.chat(working.id);
+    let version = chat.state.get().chat?.version ?? 0;
+    const stream = async () => {
+      for (let index = 0; index < 10; index++) {
+        await act(async () => chat.apply(++version, [{ type: "append", itemId: "a1", text: "word " }]));
+      }
+    };
+
+    renders.reset();
+    await stream();
+    expect(renders.of(["ChatList", "ChatRow"])).toEqual({ ChatList: 0, ChatRow: 0 });
+
+    await act(async () => {
+      client.simulateChat(seed(5).id, [{ type: "state", ...WORKING }]);
+      await flush(2);
+    });
+    renders.reset();
+    await act(async () => {
+      client.simulateChat(seed(5).id, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]);
+      await flush(2);
+    });
+    expect(renders.of(["ChatList", "ChatRow"])).toEqual({ ChatList: 1, ChatRow: 1 });
+
+    await act(async () => {
+      store.openChat(working.id);
+      await flush(5);
+    });
+    renders.reset();
+    await stream();
+    expect(renders.of(NAMES)).toEqual({ ...NONE, ChatPanel: 10, Conversation: 10, Item: 10 });
+
+    renders.reset();
+    const box = screen.getByRole("textbox", { name: "Message to Codex" });
+    for (const text of ["M", "Ma", "Mak", "Make"]) {
+      await act(async () => fireEvent.change(box, { target: { value: text } }));
+    }
+    expect(renders.of(NAMES)).toEqual({ ...NONE, Composer: 4 });
+
+    renders.reset();
+    await act(async () => {
+      client.simulateChat(seed(6).id, [{ type: "state", ...WORKING }]);
+      await flush(2);
+    });
+    expect(renders.of(NAMES)).toEqual(NONE);
   });
 });

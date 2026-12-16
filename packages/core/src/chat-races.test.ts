@@ -123,6 +123,68 @@ describe("deleting a chat", () => {
   });
 });
 
+describe("deleting a chat while a round saves", () => {
+  it("keeps the comments of a message whose chat was deleted, then restored, while its round saved", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onEphemeralTurn = () => undefined) });
+    await test.window.client.execute("agent.check", { provider: "codex" });
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    let release: (() => void) | null = null;
+    test.platform.beforeWrite = (path) => {
+      if (!path.includes("/rounds/") || release !== null) return;
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    await test.send("Fix", { itemId: "arcue:user:fix" });
+    for (let attempt = 0; attempt < 200 && release === null; attempt++) await Promise.resolve();
+    expect(release).not.toBeNull();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    (release as unknown as () => void)();
+    await test.settle();
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    await test.settle();
+    const review = await test.window.client.query("review.get", { assetId: test.assetId });
+    expect(review.comments.map((comment) => [comment.id, comment.status])).toEqual([[commentId, "sent"]]);
+    expect((await test.state()).items).toMatchObject([
+      { kind: "model", id: "arcue:user:fix:model", name: "Hero.fbx" },
+      { id: "arcue:user:fix", text: "Fix", comments: [commentId], round: 1, failed: expect.any(String) },
+    ]);
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:fix" });
+    const after = await test.untilIdle();
+    expect(after.items.find((item) => item.id === "arcue:user:fix")).toMatchObject({
+      comments: [commentId],
+      round: 1,
+    });
+    expect(after.items.find((item) => item.id === "arcue:user:fix")).not.toHaveProperty("failed");
+    const sent = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
+    expect(JSON.stringify(sent.input)).toContain("round-1");
+  });
+
+  it("keeps the comments of a message whose chat was deleted while its round saved, after a restart", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onEphemeralTurn = () => undefined) });
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    let release: (() => void) | null = null;
+    test.platform.beforeWrite = (path) => {
+      if (!path.includes("/rounds/") || release !== null) return;
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    await test.send("Fix", { itemId: "arcue:user:fix" });
+    for (let attempt = 0; attempt < 200 && release === null; attempt++) await test.settle();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    (release as unknown as () => void)();
+    await test.settle();
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    const later = await restartChat(test);
+    expect((await later.state()).items).toMatchObject([
+      { kind: "model", id: "arcue:user:fix:model", name: "Hero.fbx" },
+      { id: "arcue:user:fix", comments: [commentId], round: 1, failed: expect.any(String) },
+    ]);
+  });
+});
+
 describe("a chat let go of while it opened its conversation", () => {
   it("opens the conversation again only once the late one closed, and goes on with it", async () => {
     const resumed = Promise.withResolvers<void>();
@@ -256,6 +318,35 @@ describe("the queue", () => {
       queue: [],
       users: ["Start", "Also the tail"],
     });
+  });
+
+  it("sends a message with its text when another chat took the model's comments at the same moment", async () => {
+    const held: (() => void)[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method, params) => {
+          if (method !== "thread/start" || params.ephemeral === true) return undefined;
+          const { promise, resolve } = Promise.withResolvers<void>();
+          held.push(resolve);
+          return promise;
+        };
+      },
+    });
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    const other = newChatId();
+    const first = test.send("Fix the thumb");
+    const second = test.send("Fix the tail", { chatId: other });
+    for (let attempt = 0; attempt < 50 && held.length < 2; attempt++) await test.settle();
+    expect(held).toHaveLength(2);
+    for (const release of held) release();
+    expect([await first, await second]).toEqual([{ delivered: "turn" }, { delivered: "turn" }]);
+    const users = [await test.untilIdle(), await test.untilIdle(other)].map((state) =>
+      state.items.find((item) => item.kind === "user"),
+    );
+    for (const user of users) expect(user).not.toHaveProperty("failed");
+    expect(users.map((user) => (user?.kind === "user" ? user.comments : null)).sort()).toEqual([[], [commentId]]);
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
   });
 
   it("keeps a message with no text whose comments another chat sent first, with why, and sends no turn for it", async () => {

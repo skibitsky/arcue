@@ -39,8 +39,11 @@ export interface ChatListHost {
   setTimer: SetTimer;
   /** Says why an action on a chat failed. */
   alert(message: string): void;
-  /** A chat left the list for good: its Undo ended, or another window deleted it. */
-  gone(chatId: string): void;
+  /**
+   * A chat left the list for good: its Undo ended, or with `elsewhere` another window deleted it, whose Undo may still
+   * bring it back for a few seconds.
+   */
+  gone(chatId: string, elsewhere: boolean): void;
 }
 
 const EMPTY_PAGES: ChatPages = { chats: [], next: null, loaded: false, loading: false, failed: false };
@@ -131,8 +134,10 @@ class PagedChats {
   }
 
   /**
-   * Reads the first page in place of what was read, or the next page. Calls `changed` whenever the pages change; does
-   * nothing while a read runs, after the last page, or shortly after a page failed.
+   * Reads the first page in place of what was read, or the next page. A first read goes on to the pages after it until
+   * it holds `rows` chats, and keeps the rows that `keep` holds, as a deleted chat that offers Undo, which the core no
+   * longer lists. Calls `changed` whenever the pages change; does nothing while a read runs, after the last page, or
+   * shortly after a page failed.
    */
   read(
     client: CoreClient,
@@ -140,24 +145,31 @@ class PagedChats {
     keep: (chatId: string) => boolean,
     changed: () => void,
     now: number,
+    rows = 0,
   ): Promise<void> {
     if (this.#read) return this.#read;
     const pages = this.#pages;
     if (!first && (!pages.loaded || pages.next === null || now < this.#retryAfter)) return Promise.resolve();
-    const before = first ? null : pages.next;
+    const held = first ? pages.chats.filter((chat) => keep(chat.id)) : [];
     this.#reading++;
     this.#pages = { ...pages, loading: true };
     changed();
     const run = async () => {
       try {
-        const page = await client.query("chat.list", {
-          ...(before === null ? {} : { before }),
-          ...(this.search === "" ? {} : { search: this.search }),
-        });
-        const kept = first ? [] : this.#pages.chats;
+        let chats: readonly ChatSummary[] = [];
+        let before = first ? null : pages.next;
+        do {
+          const page = await client.query("chat.list", {
+            ...(before === null ? {} : { before }),
+            ...(this.search === "" ? {} : { search: this.search }),
+          });
+          chats = mergePage(first ? chats : this.#pages.chats, page.chats);
+          before = page.next;
+        } while (first && before !== null && chats.length < rows);
+        const undoable = held.filter((chat) => keep(chat.id));
         let next: ChatPages = {
-          chats: mergePage(kept, page.chats),
-          next: page.next,
+          chats: mergePage(chats, undoable),
+          next: before,
           loaded: true,
           loading: false,
           failed: false,
@@ -275,14 +287,22 @@ export class ChatList {
     return this.#readAll(true);
   }
 
-  /** Reads the first page again in place of what was read, as after the window reconnects, and the search's too. */
+  /**
+   * Reads the chats again in place of what was read, as after the window reconnects, as many as were read, and the
+   * search's too. The rows show as they were until the core answered, and deleted rows keep their Undo.
+   */
   async reload(): Promise<void> {
     if (!this.#started) return;
-    this.#all = new PagedChats("", this.#all.pages.chats);
+    const all = this.#all.pages.chats;
+    this.#all = new PagedChats("", all);
     const found = this.#found;
-    if (found) this.#found = new PagedChats(found.search, found.pages.chats);
+    const searched = found?.pages.chats ?? [];
+    if (found) this.#found = new PagedChats(found.search, searched);
     this.#publish();
-    await Promise.all([this.#readAll(true), this.#found ? this.#readFound(this.#found, true) : undefined]);
+    await Promise.all([
+      this.#readAll(true, all.length),
+      this.#found ? this.#readFound(this.#found, true, searched.length) : undefined,
+    ]);
   }
 
   /** Reads the next page of the chats on screen, as the person scrolls near the end. */
@@ -346,7 +366,7 @@ export class ChatList {
   removed(chatId: string): void {
     const ours = this.#keep(chatId) || this.#deleting.has(chatId);
     this.#apply({ type: "removed", chatId });
-    if (!ours) this.#host.gone(chatId);
+    if (!ours) this.#host.gone(chatId, true);
   }
 
   /** The chat as the list last heard of it, or null when the window read nothing of it. */
@@ -422,7 +442,7 @@ export class ChatList {
     } catch (error) {
       this.#drop(chatId);
       this.#host.alert(`Couldn't bring the chat back. ${messageOf(error)}`);
-      this.#host.gone(chatId);
+      this.#host.gone(chatId, false);
     } finally {
       this.#restoring.delete(chatId);
     }
@@ -479,13 +499,14 @@ export class ChatList {
     this.#undoTimers.clear();
   }
 
-  #readAll(first: boolean): Promise<void> {
+  #readAll(first: boolean, rows = 0): Promise<void> {
     const all = this.#all;
-    return all.read(this.#client, first, this.#keep, () => this.#all === all && this.#publish(), Date.now());
+    return all.read(this.#client, first, this.#keep, () => this.#all === all && this.#publish(), Date.now(), rows);
   }
 
-  #readFound(found: PagedChats, first: boolean): Promise<void> {
-    return found.read(this.#client, first, this.#keep, () => this.#found === found && this.#publish(), Date.now());
+  #readFound(found: PagedChats, first: boolean, rows = 0): Promise<void> {
+    const changed = () => this.#found === found && this.#publish();
+    return found.read(this.#client, first, this.#keep, changed, Date.now(), rows);
   }
 
   /** Whether a removed chat keeps its row: it offers Undo, or its Undo is on its way. */
@@ -536,7 +557,7 @@ export class ChatList {
     if (!this.state.get().deleted[chatId]) return;
     this.#setDeleted(chatId, false);
     this.#drop(chatId);
-    this.#host.gone(chatId);
+    this.#host.gone(chatId, false);
   }
 
   #drop(chatId: string): void {

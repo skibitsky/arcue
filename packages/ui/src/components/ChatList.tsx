@@ -24,7 +24,7 @@ export function listedName(chat: Pick<ChatSummary, "title" | "preview">): string
  * The list of chats in the chat's place: newest first, a page at a time as the person scrolls, with a search field
  * once it is longer than the panel. A row opens its chat; its trash button or its menu deletes it with Undo.
  */
-export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Date }) {
+export const ChatList = memo(function ChatList({ store, now }: { store: WorkspaceStore; now: () => Date }) {
   const list = store.chats;
   const all = useSelect(list.state, (state) => state.all);
   const found = useSelect(list.state, (state) => state.found);
@@ -104,7 +104,7 @@ export function ChatList({ store, now }: { store: WorkspaceStore; now: () => Dat
       </div>
     </div>
   );
-}
+});
 
 function nearEnd(body: HTMLElement): boolean {
   return body.scrollHeight - body.scrollTop - body.clientHeight < body.clientHeight * MORE_SCREENS;

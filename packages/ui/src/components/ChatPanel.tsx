@@ -302,7 +302,15 @@ export function ChatPanel({
  * Goes to the list of chats. A dot on it says another chat needs the person: sand while one waits for an answer, white
  * once one finished unread. Before the first chat there is none.
  */
-function BackButton({ store, chatId, exists }: { store: WorkspaceStore; chatId: string; exists: boolean }) {
+const BackButton = memo(function BackButton({
+  store,
+  chatId,
+  exists,
+}: {
+  store: WorkspaceStore;
+  chatId: string;
+  exists: boolean;
+}) {
   const attention = useSelect(store.chats.state, () => store.chats.attention(chatId));
   const any = useSelect(store.chats.state, (view) => view.all.chats.length > 0 || view.all.failed);
   if (!exists && !any) return null;
@@ -321,7 +329,7 @@ function BackButton({ store, chatId, exists }: { store: WorkspaceStore; chatId: 
       </button>
     </Tip>
   );
-}
+});
 
 /**
  * The chat's name in its header, which a click renames once the chat has begun. A name the agent gives while the chat

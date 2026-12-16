@@ -267,6 +267,9 @@ function keepLimits(settings: Settings): { versions: number; bytes: number } {
   };
 }
 
+/** Why chats don't work in a core whose database couldn't open. */
+const CHATS_UNOPENED = "Arcue couldn't open its saved chats. Restart Arcue to chat.";
+
 /**
  * All review state, behind the command registry. Hosts start it with a platform and connect each window and bridge
  * with `connect`; calls inside the host's own process go through `client`.
@@ -301,6 +304,8 @@ export class ArcueCore {
   #database: ArcueDatabase | null = null;
   /** The chats of the database, as this core reads and writes them. */
   #chatStore: ChatStore | null = null;
+  /** Whether the host keeps a database, but it couldn't open. */
+  #databaseFailed = false;
   readonly #history: VersionHistory;
   readonly #assetKeys: AssetKeys;
   readonly #looks: ModelLooks;
@@ -371,6 +376,7 @@ export class ArcueCore {
     this.#chats = new ChatService({
       platform: options.platform,
       store: () => this.#chatStore,
+      storeProblem: () => (this.#databaseFailed ? CHATS_UNOPENED : null),
       providers: [...this.#providers.values()],
       log,
       connected: (provider) => this.#settings.current.agents?.[provider.id]?.connected === true,
@@ -400,8 +406,8 @@ export class ArcueCore {
       sendRound: (assetId) => {
         const asset = this.#asset(assetId);
         return this.#inCompositionLine(asset, async () => {
-          const sent = await this.#saveRound(asset, this.#localUser());
-          this.registry.emit("round.copied", { assetId: asset.id, round: sent.round });
+          const sent = await this.#saveRound(asset, this.#localUser(), true);
+          if (sent !== null) this.registry.emit("round.copied", { assetId: asset.id, round: sent.round });
           return sent;
         });
       },
@@ -513,7 +519,7 @@ export class ArcueCore {
     });
     if (this.#database !== null) {
       this.#chatStore = new ChatStore(this.#database, new Ulids("core_").next(this.#platform.clock.now()));
-    }
+    } else this.#databaseFailed = this.#platform.openDatabase !== undefined;
   }
 
   /** What a chat needs to know about an open asset, read as the chat asks for it. */
@@ -2737,11 +2743,17 @@ export class ArcueCore {
     return { round, prompt, copiedToClipboard };
   }
 
-  /** Saves the queued comments as the next round, with its screenshots, `round.json` and `prompt.md`. */
-  async #saveRound(asset: OpenAsset, author: Author | undefined): Promise<SentRound> {
+  /**
+   * Saves the queued comments as the next round, with its screenshots, `round.json` and `prompt.md`. With `orNone`, null
+   * when none are queued, which otherwise throws.
+   */
+  async #saveRound(asset: OpenAsset, author: Author | undefined): Promise<SentRound>;
+  async #saveRound(asset: OpenAsset, author: Author | undefined, orNone: true): Promise<SentRound | null>;
+  async #saveRound(asset: OpenAsset, author: Author | undefined, orNone = false): Promise<SentRound | null> {
     const reviewFolder = asset.location.folder;
     await this.#settings.reload();
-    return asset.session.run(async (review) => {
+    return asset.session.run(async (review): Promise<ReviewChange<SentRound | null>> => {
+      if (review.queue.length === 0 && orNone) return { next: null, result: null };
       const { scene, version } = asset.loaded();
       if (review.queue.length === 0) throw new ArcueError("conflict", "The queue has no comments to copy.");
       const folderOf = (number: number) => roundFolder(reviewFolder, number);
