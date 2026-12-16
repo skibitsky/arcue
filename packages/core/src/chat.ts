@@ -74,6 +74,8 @@ export interface ChatServiceOptions {
   platform: Platform;
   /** The chats of Arcue's database, once it is open; null where the host keeps none, as in a browser. */
   store(): ChatStore | null;
+  /** Why the host has no database for chats though it keeps one, as when it couldn't open; null when it has one or keeps none. */
+  storeProblem?(): string | null;
   /** The agents a chat can use; a new chat uses the first. */
   providers: readonly AgentProvider[];
   /** An open asset and its permanent id, which a model gets once a chat needs it. Rejects "not-found" when no such asset is open. */
@@ -335,6 +337,8 @@ export class ChatService {
    * chat that grew long since it opened starts again from its latest page.
    */
   get(chatId: string): ChatState {
+    const why = this.#unusable();
+    if (why !== null && this.#options.providers.length > 0) return this.#empty(chatId, why);
     let chat = this.#current(chatId, false, true);
     if (chat === null) return this.#empty(chatId);
     if (chat.logged.size > KEPT_ITEMS && !chat.following && chat.frozen === null && this.#settled(chat)) {
@@ -583,8 +587,15 @@ export class ChatService {
   #available(): ChatStore {
     const store = this.#usable();
     if (store !== null) return store;
-    const missing = this.#options.providers.length === 0 ? null : (this.#store?.missing ?? null);
-    throw new ArcueError("unavailable", missing ?? UNAVAILABLE);
+    throw new ArcueError("unavailable", this.#unusable() ?? UNAVAILABLE);
+  }
+
+  /** Why chats don't work here, or null when they do. */
+  #unusable(): string | null {
+    if (this.#usable() !== null) return null;
+    if (this.#options.providers.length === 0 || this.#disposed) return UNAVAILABLE;
+    const store = this.#store;
+    return store === null ? (this.#options.storeProblem?.() ?? UNAVAILABLE) : (store.missing ?? UNAVAILABLE);
   }
 
   #writableStore(): ChatStore {

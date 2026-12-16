@@ -478,11 +478,9 @@ describe("chats where the database takes no writes", () => {
         };
       },
     });
-    await expect(test.state()).rejects.toMatchObject({
-      code: "unavailable",
-      message: "Arcue couldn't back up its data before updating it. Free some disk space, then restart Arcue.",
-    });
-    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable" });
+    const why = "Arcue couldn't back up its data before updating it. Free some disk space, then restart Arcue.";
+    expect(await test.state()).toMatchObject({ frozen: why, items: [{ kind: "notice", text: why }] });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable", message: why });
     expect(await list(test)).toEqual({ chats: [], next: null });
   });
 });

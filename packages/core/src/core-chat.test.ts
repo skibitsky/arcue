@@ -33,16 +33,46 @@ describe("agents", () => {
     expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
   });
 
-  it("has no chats where the host keeps no database", async () => {
+  it("has no chats where the host keeps no database, and says so in a chat that takes no messages", async () => {
     const test = await setup({ database: false });
-    await expect(test.state()).rejects.toMatchObject({ code: "unavailable" });
-    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable" });
+    const why = "Agents don't run here. Use the Arcue desktop app to chat.";
+    expect(await test.state()).toMatchObject({
+      frozen: why,
+      items: [{ kind: "notice", tone: "warning", text: why }],
+      status: "idle",
+      earlier: null,
+    });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable", message: why });
     for (const command of ["chat.rename", "chat.delete", "chat.restore", "chat.seen"] as const) {
       const args = command === "chat.rename" ? { chatId: test.chatId, title: "Name" } : { chatId: test.chatId };
       await expect(test.window.client.execute(command, args)).rejects.toMatchObject({ code: "unavailable" });
     }
     expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
     expect(test.fakes).toEqual([]);
+  });
+
+  it("says that chats can't be kept in a chat that takes no messages where the database can't open", async () => {
+    const test = await setup({
+      database: () => {
+        throw new Error("unable to open database file");
+      },
+    });
+    const why = "Arcue couldn't open its saved chats. Restart Arcue to chat.";
+    expect(await test.window.client.query("chat.list", {})).toEqual({ chats: [], next: null });
+    expect(await test.state()).toMatchObject({
+      frozen: why,
+      items: [{ kind: "notice", tone: "warning", text: why }],
+      status: "idle",
+      queue: [],
+      earlier: null,
+    });
+    await expect(test.send("Hi")).rejects.toMatchObject({ code: "unavailable", message: why });
+    await expect(test.window.client.execute("chat.stop", { chatId: test.chatId })).rejects.toMatchObject({
+      code: "unavailable",
+      message: why,
+    });
+    expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toEqual([]);
+    expect(test.errors.map(String)).toEqual([expect.stringContaining("could not be opened")]);
   });
 
   it("starts Codex only when a window checks it, and tells every window what it found", async () => {
