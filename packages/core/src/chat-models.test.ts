@@ -1,4 +1,4 @@
-import type { FakeCodex, TurnScript } from "@arcue/agents/testing";
+import { type FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing";
 import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import {
@@ -237,6 +237,59 @@ describe("a chat across models", () => {
       comments: [commentId],
       round: 1,
     });
+  });
+
+  it("gives a message a model line only when its model differs from the latest line that stays, not a failed message's", async () => {
+    const test = await setupChat({ files: PROPS });
+    const rock = await openAsset(test, ROCK);
+    const hero = await test.core.assetKey(test.assetId);
+    await test.send("One", { itemId: "arcue:user:one" });
+    await test.untilIdle();
+    test.fake().refuseTurn = () => new FakeRpcError(-32603, "Codex had a problem.");
+    await test.send("On the rock", { assetId: rock, itemId: "arcue:user:rock" });
+    let state = await test.untilIdle();
+    expect(lines(state.items)).toEqual(["Hero.fbx", "Rock.fbx"]);
+    expect(state.model).toMatchObject({ asset: hero });
+    test.fake().refuseTurn = () => null;
+    await test.send("Two", { itemId: "arcue:user:two" });
+    state = await test.untilIdle();
+    expect(state.items.filter((item) => item.kind === "model").map((item) => item.id)).toEqual([
+      "arcue:user:one:model",
+      "arcue:user:rock:model",
+    ]);
+    expect(state.model).toMatchObject({ asset: hero });
+
+    await test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: "arcue:user:rock" });
+    state = await test.state();
+    expect(userTexts(state.items)).toEqual(["One", "Two"]);
+    expect(lines(state.items)).toEqual(["Hero.fbx"]);
+    await test.send("On the rock again", { assetId: rock, itemId: "arcue:user:rock2" });
+    state = await test.untilIdle();
+    expect(lines(state.items)).toEqual(["Hero.fbx", "Rock.fbx"]);
+    expect(state.model).toMatchObject({ name: "Rock.fbx" });
+  });
+
+  it("moves a failed message's model line with it when it is sent again, after messages on the model before it", async () => {
+    const test = await setupChat({ files: PROPS });
+    const rock = await openAsset(test, ROCK);
+    await test.send("One", { itemId: "arcue:user:one" });
+    await test.untilIdle();
+    test.fake().refuseTurn = () => new FakeRpcError(-32603, "Codex had a problem.");
+    await test.send("On the rock", { assetId: rock, itemId: "arcue:user:rock" });
+    await test.untilIdle();
+    test.fake().refuseTurn = () => null;
+    await test.send("Two", { itemId: "arcue:user:two" });
+    await test.untilIdle();
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:rock" });
+    const state = await test.untilIdle();
+    expect(state.items.filter((item) => item.kind === "model" || item.kind === "user").map((item) => item.id)).toEqual([
+      "arcue:user:one:model",
+      "arcue:user:one",
+      "arcue:user:two",
+      "arcue:user:rock:model",
+      "arcue:user:rock",
+    ]);
+    expect(state.model).toMatchObject({ name: "Rock.fbx" });
   });
 
   it("follows a model renamed between messages, in the chat and the list, without a new model line", async () => {

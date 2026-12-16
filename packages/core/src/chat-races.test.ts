@@ -39,7 +39,7 @@ describe("chat races", () => {
       { kind: "model", id: "arcue:user:go:model", name: "Hero.fbx" },
       { kind: "user", id: "arcue:user:go", failed: "Arcue closed while it sent this message to ChatGPT." },
     ]);
-    expect((await later.state()).model).toMatchObject({ name: "Hero.fbx" });
+    expect((await later.state()).model).toBeNull();
   });
 
   it("shows a message once when Codex never took it into the turn it steered, and the next turn carries it", async () => {

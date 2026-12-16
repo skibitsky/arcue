@@ -246,8 +246,11 @@ export const chatStateSchema = z.object({
   /** Why the chat takes no messages, as a notice in it says: Arcue can't keep this chat. Null when it can. */
   frozen: z.string().nullable().default(null),
   /**
-   * The model of the chat's latest model line, where Arcue last saw it: the model its latest message with a model was
-   * about. Null before the chat's first message with a model.
+   * The model of the chat's latest model line that stays, where Arcue last saw it: the model its latest message with a
+   * model was about, besides messages that failed to send, whose lines move with them. Null before the chat's first
+   * message with a model. A message gets a model line when its model differs from the latest line in `items` that is
+   * not the line of a message that failed to send (`<id>:model` for a user item `<id>` with `failed`), or from this
+   * model when `items` show no such line.
    */
   model: chatModelSchema.nullable().default(null),
 });
