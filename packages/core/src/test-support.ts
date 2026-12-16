@@ -328,6 +328,8 @@ export class RecordingPlatform extends MemoryPlatform {
   beforeRead: ((path: string) => Promise<void> | void) | null = null;
   /** Runs before each change to files, so a test can hold it back; the actor is null for the test's own writes. */
   beforeWrite: ((path: string, op: WriteOp, actor: string | null) => Promise<void> | void) | null = null;
+  /** Fails the database statements it picks, as a busy or broken database would, by the core that runs them. */
+  failSql: ((sql: string, actor: string) => boolean) | null = null;
   readonly #held = new Map<string | null, Set<string>>();
 
   constructor(options: MemoryPlatformOptions = {}) {
@@ -364,8 +366,39 @@ export class RecordingPlatform extends MemoryPlatform {
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
       agents: this.agents,
-      ...(this.openDatabase ? { openDatabase: this.openDatabase } : {}),
+      ...(this.openDatabase ? { openDatabase: () => this.#database(actor) } : {}),
       transient: this.transient,
+    };
+  }
+
+  /** The database as one core opens it, whose statements fail where `failSql` says. */
+  #database(actor: string): Database {
+    const open = this.openDatabase;
+    if (!open) throw new Error("The test gave its cores no database.");
+    const db = open();
+    const check = (sql: string) => {
+      if (this.failSql?.(sql, actor)) throw new Error("database is locked");
+    };
+    const backUp = db.backUp?.bind(db);
+    return {
+      ...(backUp ? { backUp } : {}),
+      exec: (sql) => {
+        if (!/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) check(sql);
+        db.exec(sql);
+      },
+      run: (sql, params) => {
+        check(sql);
+        return db.run(sql, params);
+      },
+      get: (sql, params) => {
+        check(sql);
+        return db.get(sql, params);
+      },
+      all: (sql, params) => {
+        check(sql);
+        return db.all(sql, params);
+      },
+      close: () => db.close(),
     };
   }
 

@@ -403,18 +403,10 @@ function TabRename({
   );
 }
 
-/**
- * The tab's mark while its agent chat works, or waits for the person. Where agents run, it reads the chat once the model
- * loaded, so a chat the window never showed, as after a reload, is marked too.
- */
+/** The tab's mark while a chat works on its model, or waits for the person, among the chats whose latest model it is. */
 function ChatMark({ store, session }: { store: WorkspaceStore; session: AssetSession }) {
-  const chat = store.chat(session.assetId);
-  const agents = useSelect(store.agents.state, (state) => (state.providers?.length ?? 0) > 0);
-  const loaded = useSelect(session.state, (state) => state.summary.status !== "loading");
-  useEffect(() => {
-    if (agents && loaded) void chat.load();
-  }, [chat, agents, loaded]);
-  const status = useSelect(chat.state, (view) => view.chat?.status ?? "idle");
+  const path = useSelect(session.state, (state) => state.summary.path);
+  const status = useSelect(store.chats.state, () => (path === "" ? null : store.chats.statusOf(path)));
   if (status === "working") return <span className="tab-mark is-working" role="img" aria-label="Agent working" />;
   if (status === "waiting") {
     return <span className="tab-mark is-waiting" role="img" aria-label="Agent waiting for you" />;

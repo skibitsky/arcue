@@ -315,7 +315,11 @@ describe("NodePlatform's database", () => {
     expect(reports).toEqual([{ errors: [] }, { errors: [] }, { errors: [] }]);
     expect(readdirSync(folder).filter((name) => name.includes("backup"))).toEqual(["arcue-schema-0-backup.db"]);
     const db = connect();
-    expect(value(db, "PRAGMA user_version")).toBe(1);
+    expect(value(db, "PRAGMA user_version")).toBeGreaterThan(0);
+    expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('project', 'chat') ORDER BY name")).toEqual([
+      { name: "chat" },
+      { name: "project" },
+    ]);
     expect(db.all("SELECT name FROM project")).toEqual([{ name: "Main" }]);
     expect(db.all("SELECT text FROM notes")).toEqual([{ text: "kept" }]);
   });

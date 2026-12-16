@@ -18,9 +18,12 @@ interface WindowProbe {
   arcueWindow?: {
     client: CoreClient;
     store: {
-      state: { get(): { tabs: readonly { kind: string; id: string }[]; active: string | null } };
+      state: {
+        get(): { tabs: readonly { kind: string; id: string }[]; active: string | null; chat: { id: string } };
+      };
+      draft(chatId: string): string;
       session(id: string): {
-        state: { get(): { clip: string | null; viewportReady: boolean; summary: { path: string }; chatDraft: string } };
+        state: { get(): { clip: string | null; viewportReady: boolean; summary: { path: string } } };
         currentFrame(): number;
         viewState(): ViewState | null;
         setFrame(frame: number): void;
@@ -165,11 +168,12 @@ function chatField(page: Page) {
   return page.getByLabel(/^(Message to |Note for the prompt$)/).filter({ visible: true });
 }
 
-function chatDraft(page: Page, assetId: string): Promise<string | null> {
-  return page.evaluate(
-    (id) => (globalThis as WindowProbe).arcueWindow?.store.session(id)?.state.get().chatDraft ?? null,
-    assetId,
-  );
+/** The text typed in the box of the chat the window shows. */
+function chatDraft(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    const store = (globalThis as WindowProbe).arcueWindow?.store;
+    return store ? store.draft(store.state.get().chat.id) : null;
+  });
 }
 
 /** The share of the visible 3D view's pixels that are bright, which the dark empty stage never is. */
@@ -358,7 +362,7 @@ describe("the desktop app", () => {
     await expect.poll(() => shown(page, beetleId)).toMatchObject({ clip: "Armature|Walk", frame: 12 });
   });
 
-  it("keeps a torn-off tab's camera, clip, frame and draft in its new window", async () => {
+  it("keeps a torn-off tab's camera, clip and frame in its new window, and the chat's draft in its own", async () => {
     const electron = app;
     if (!electron) throw new Error("The app is not running.");
     const page = await connectedWindow(electron);
@@ -374,7 +378,7 @@ describe("the desktop app", () => {
       [beetleId, TORN_CAMERA] as const,
     );
     await chatField(page).fill(DRAFT);
-    await expect.poll(() => chatDraft(page, beetleId)).toBe(DRAFT);
+    await expect.poll(() => chatDraft(page)).toBe(DRAFT);
     const before = await shown(page, beetleId);
     expect(before).toMatchObject({ clip: "Armature|Walk", frame: 20 });
     expect(before?.camera.position).toEqual(TORN_CAMERA.position);
@@ -393,7 +397,8 @@ describe("the desktop app", () => {
     await expect.poll(() => tabPaths(torn)).toEqual([beetle]);
     await expect.poll(() => tabPaths(page)).toEqual([crate, blob]);
     await expect.poll(() => shown(torn, beetleId)).toEqual(before);
-    await expect.poll(() => chatDraft(torn, beetleId)).toBe(DRAFT);
+    await expect.poll(() => chatDraft(torn)).toBe("");
+    expect(await chatDraft(page)).toBe(DRAFT);
     await expect.poll(() => brightShare(electron, torn)).toBeGreaterThan(0.02);
   });
 
@@ -422,7 +427,10 @@ describe("the desktop app", () => {
     if (!beetlePage) throw new Error("No window shows the beetle.");
     const restoredId = (await assets(beetlePage)).find((asset) => asset.path === beetle)?.assetId ?? "";
     await expect.poll(() => shown(beetlePage, restoredId)).toMatchObject({ clip: "Armature|Walk", frame: 20 });
-    await expect.poll(() => chatDraft(beetlePage, restoredId)).toBe(DRAFT);
+    const cratePage = pages.find((page) => page !== beetlePage);
+    if (!cratePage) throw new Error("No window shows the crate.");
+    await expect.poll(() => chatDraft(cratePage)).toBe(DRAFT);
+    expect(await chatDraft(beetlePage)).toBe("");
   });
 
   it.skipIf(process.platform === "win32")("starts the stopped app with its built windows for arcue open", async () => {

@@ -30,9 +30,9 @@ describe("ChatSession sending", () => {
           sends.push({ input, fail: reject });
         }),
     } as unknown as CoreClient;
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession("chat_01m4gp93004tff59tdwh9edd1r", client);
     await session.load();
-    const sending = session.send("Make it taller");
+    const sending = session.send("a1", "Make it taller");
     const outgoing = session.state.get().outgoing;
     if (!outgoing) throw new Error("Nothing shows.");
     session.apply(2, [{ type: "item", item: outgoing.item }]);
@@ -55,7 +55,7 @@ describe("ChatSession earlier pages", () => {
             ? Promise.reject(new Error("Arcue couldn't read the chat."))
             : Promise.resolve({ items: [agent("b")], earlier: "log:1" }),
     } as unknown as CoreClient;
-    const session = new ChatSession("asset", client);
+    const session = new ChatSession("chat_01m4gp93004tff59tdwh9edd1r", client);
     await session.load();
     await session.loadEarlier();
     fail = false;

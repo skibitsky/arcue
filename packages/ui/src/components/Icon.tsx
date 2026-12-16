@@ -141,6 +141,7 @@ const paths = {
   chevronDown: <path d="M6.5 9.5L12 15l5.5-5.5" />,
   chevronUp: <path d="M6.5 14.5L12 9l5.5 5.5" />,
   chevronRight: <path d="M9.5 6.5L15 12l-5.5 5.5" />,
+  chevronLeft: <path d="M14.5 6.5L9 12l5.5 5.5" />,
   trash: (
     <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.2A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.8L18 7M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" />
   ),

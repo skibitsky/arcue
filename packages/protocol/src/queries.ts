@@ -1,6 +1,6 @@
 import type { SceneDescription } from "@arcue/scene";
 import { z } from "zod";
-import { agentStatusSchema, chatItemSchema, chatStateSchema } from "./agents";
+import { agentStatusSchema, chatIdSchema, chatItemSchema, chatStateSchema, chatSummarySchema } from "./agents";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
 import { changeEntrySchema } from "./changes";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
@@ -70,15 +70,22 @@ export const queries = {
     output: z.object({ providers: z.array(agentStatusSchema) }),
   }),
   "chat.get": query({
-    description: "The asset's agent chat, with its latest part of the conversation.",
-    input: z.object(assetRef),
+    description:
+      "An agent chat, with its latest part of the conversation. A chat id no chat has yet reads as an empty new chat.",
+    input: z.object({ chatId: chatIdSchema }),
     output: chatStateSchema,
   }),
   "chat.earlier": query({
     description:
-      "The part of the asset's agent chat before a cursor that chat.get or an earlier page gave as `earlier`, oldest first, with the cursor of the part before it, or null at the start. A cursor from a conversation the chat no longer has reads nothing.",
-    input: z.object({ ...assetRef, before: z.string() }),
+      "The part of an agent chat before a cursor that chat.get or an earlier page gave as `earlier`, oldest first, with the cursor of the part before it, or null at the start. A cursor from a conversation the chat no longer has reads nothing.",
+    input: z.object({ chatId: chatIdSchema, before: z.string() }),
     output: z.object({ items: z.array(chatItemSchema), earlier: z.string().nullable() }),
+  }),
+  "chat.list": query({
+    description:
+      "The agent chats, the one that changed last first, a page at a time, without the deleted ones. search keeps the chats whose name, first message or models' names hold it. Without before it gives the first page; before takes the cursor a page gave as `next`, which is null after the last page.",
+    input: z.object({ before: z.string().max(200).optional(), search: z.string().max(200).optional() }),
+    output: z.object({ chats: z.array(chatSummarySchema), next: z.string().nullable() }),
   }),
   "changes.list": query({
     description:

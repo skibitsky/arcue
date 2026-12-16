@@ -30,6 +30,9 @@ export interface Retry {
 /** How many earlier versions an asset keeps for `view.compare`, besides the one on screen. */
 export const HELD_VERSIONS = 3;
 
+/** How many ended agent turns on an asset it keeps besides those that run, so a late write still finds its turn. */
+const TURNS_KEPT = 8;
+
 /** Where to show an asset in its tab, as `asset.open` asks. */
 export interface ShowAt {
   clip?: string | undefined;
@@ -174,36 +177,49 @@ export class OpenAsset {
    */
   ownComposition: { id: string | null; at: number } | null = null;
 
-  /** The latest agent turns in the asset's chat, oldest first: when each started, and when it ended, or null while it runs. */
+  /**
+   * The latest agent turns on the asset, of every chat that works on it, oldest first: when each started, and when it
+   * ended, or null while it runs.
+   */
   #turns: { cause: ChatCause; startedAt: number; endedAt: number | null }[] = [];
 
   /**
-   * An agent started a turn: a version whose files were written from now until it ends, and a little while after, is the
-   * turn's change. Holds the version on screen as the one a comparison starts from, until the next turn.
+   * An agent started a turn at `startedAt`: a version whose files were written from then until it ends, and a little
+   * while after, is the turn's change. Ends the chat's turn before it, and holds the version on screen as the one a
+   * comparison starts from, until the next turn.
    */
-  startTurn(cause: ChatCause, nowMs: number): void {
-    const previous = this.#turns.at(-1);
-    if (previous && previous.endedAt === null) previous.endedAt = nowMs;
-    this.#turns = [...this.#turns.slice(-1), { cause, startedAt: nowMs, endedAt: null }];
+  startTurn(cause: ChatCause, startedAt: number): void {
+    for (const turn of this.#turns) {
+      if (turn.cause.chat === cause.chat && turn.endedAt === null) turn.endedAt = startedAt;
+    }
+    const others = this.#turns.filter((turn) => turn.cause.message !== cause.message);
+    const ended = others.filter((turn) => turn.endedAt !== null).slice(-TURNS_KEPT);
+    this.#turns = [
+      ...others.filter((turn) => turn.endedAt === null || ended.includes(turn)),
+      { cause, startedAt, endedAt: null },
+    ];
     this.#baseline = this.version;
   }
 
-  endTurn(nowMs: number): void {
-    const turn = this.#turns.at(-1);
-    if (turn && turn.endedAt === null) turn.endedAt = nowMs;
+  /** The turn for the message ended. */
+  endTurn(message: string, nowMs: number): void {
+    for (const turn of this.#turns) {
+      if (turn.cause.message === message && turn.endedAt === null) turn.endedAt = nowMs;
+    }
   }
 
   /**
-   * The turn a version comes from, by when its files were last written: the latest turn that had started by then and
-   * had not ended long before. Null for a version written while no agent worked on the model.
+   * The turn a version comes from, by when its files were last written: of the turns that had started by then and had
+   * not ended long before, the latest to start. Null for a version written while no agent worked on the model.
    */
   turnAt(writtenMs: number): ChatCause | null {
-    for (let index = this.#turns.length - 1; index >= 0; index--) {
-      const turn = this.#turns[index];
-      if (!turn || writtenMs < turn.startedAt) continue;
-      return turn.endedAt === null || writtenMs - turn.endedAt <= TURN_GRACE_MS ? turn.cause : null;
+    let found: { cause: ChatCause; startedAt: number } | null = null;
+    for (const turn of this.#turns) {
+      if (writtenMs < turn.startedAt) continue;
+      if (turn.endedAt !== null && writtenMs - turn.endedAt > TURN_GRACE_MS) continue;
+      if (found === null || turn.startedAt >= found.startedAt) found = turn;
     }
-    return null;
+    return found?.cause ?? null;
   }
 
   get summary(): AssetSummary {

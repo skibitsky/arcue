@@ -75,6 +75,19 @@ export function formatWhen(iso: string, now: Date): string {
   return `${months[date.getMonth()]} ${date.getDate()}`;
 }
 
+const shortWeekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** When a chat last changed, as its row shows it: "17:41" today, "Yesterday", "Fri" this week, "Dec 9", "Dec 9, 2025". */
+export function formatChatTime(ms: number, now: Date): string {
+  const date = new Date(ms);
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (days <= 0) return formatClock(date);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return shortWeekdays[date.getDay()] ?? formatClock(date);
+  const day = `${months[date.getMonth()]} ${date.getDate()}`;
+  return date.getFullYear() === now.getFullYear() ? day : `${day}, ${date.getFullYear()}`;
+}
+
 export interface SceneStats {
   triangles: number;
   bones: number;

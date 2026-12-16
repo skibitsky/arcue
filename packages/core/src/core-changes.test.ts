@@ -1,11 +1,10 @@
-import { CodexProvider } from "@arcue/agents";
-import { FakeCodex, type TurnScript } from "@arcue/agents/testing";
+import { FakeRpcError, type TurnScript } from "@arcue/agents/testing";
 import type { ChangeEntry, EventPayload } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
+import { type ChatTest, newChatId, setupChat } from "./chat-test-support";
 import { ArcueCore } from "./core";
 import { OBJECT_GRACE_MS, sha256Of } from "./objects";
 import { HELD_VERSIONS } from "./open-asset";
-import type { AgentHost } from "./platform";
 import {
   type FakeAssetSpec,
   FakeWindow,
@@ -450,58 +449,17 @@ describe("the change history with two cores", () => {
   });
 });
 
-interface ChatTest extends TestCore {
-  assetId: string;
-  fake(): FakeCodex;
-}
-
-async function chatSetup(
+function chatSetup(
   onTurn: (turn: TurnScript) => void | Promise<void>,
   files: Record<string, string> = {},
 ): Promise<ChatTest> {
-  const fakes: FakeCodex[] = [];
-  const agents: AgentHost = {
-    createProviders: ({ clock, log }) => [
-      new CodexProvider({
-        clock,
-        log,
-        clientVersion: "0.2.0",
-        start: async () => {
-          const fake = new FakeCodex();
-          fake.signedIn = true;
-          fake.onTurn = onTurn;
-          fake.onEphemeralTurn = () => undefined;
-          fakes.push(fake);
-          return { channel: fake.channel };
-        },
-      }),
-    ],
-  };
-  const test = await startTestCore(
-    { ...heroFiles(), ...files, "/app-data/settings.json": JSON.stringify({ agents: { codex: { connected: true } } }) },
-    { agents },
-  );
-  const assetId = await openAsset(test);
-  return {
-    ...test,
-    assetId,
-    fake: () => {
-      const fake = fakes.at(-1);
-      if (!fake) throw new Error("Codex has not started.");
-      return fake;
+  return setupChat({
+    files,
+    prepare: (fake) => {
+      fake.onTurn = onTurn;
+      fake.onEphemeralTurn = () => undefined;
     },
-  };
-}
-
-async function idle(test: ChatTest): Promise<void> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-    await test.core.idle();
-    test.clock.advance(100);
-    const state = await test.window.client.query("chat.get", { assetId: test.assetId });
-    if (state.status === "idle" && !state.loading) return;
-  }
-  throw new Error("The chat did not go idle.");
+  });
 }
 
 async function untilTurn(test: ChatTest): Promise<void> {
@@ -523,13 +481,12 @@ describe("changes an agent makes", () => {
     await test.core.client.execute("comment.create", looseComment(assetId));
     await test.core.idle();
     const original = (await changes(test, assetId)).changes[0]?.to;
-    await test.window.client.execute("chat.send", { assetId, text: "Make it taller", itemId: "arcue:user:taller" });
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
     await untilTurn(test);
     await exportVersion(test, assetId, raised(0.1));
     const last = await exportVersion(test, assetId, raised(0.2));
     finish();
-    await idle(test);
-    const chat = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`)) as { id: string };
+    await test.untilIdle();
     const list = (await changes(test, assetId)).changes;
     expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({
@@ -537,7 +494,7 @@ describe("changes an agent makes", () => {
       to: last,
       cause: {
         kind: "chat",
-        chat: chat.id,
+        chat: test.chatId,
         message: "arcue:user:taller",
         text: "Make it taller",
         round: 1,
@@ -555,8 +512,8 @@ describe("changes an agent makes", () => {
     const test = await chatSetup((turn) => turn.complete());
     const { assetId } = test;
     await test.core.idle();
-    await test.window.client.execute("chat.send", { assetId, text: "Try a pose", itemId: "arcue:user:pose" });
-    await idle(test);
+    await test.send("Try a pose", { itemId: "arcue:user:pose" });
+    await test.untilIdle();
     await exportVersion(test, assetId, raised(0.1));
     const list = (await changes(test, assetId)).changes;
     expect(list.map((change) => change.cause.kind)).toEqual(["chat", "opened"]);
@@ -564,6 +521,102 @@ describe("changes an agent makes", () => {
     await exportVersion(test, assetId, heroSpec);
     expect(events).toEqual([null]);
     expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual(["opened"]);
+  });
+
+  it("names the change of a turn that went on while its model was closed after the message, once the model opens", async () => {
+    let finish: () => void = () => undefined;
+    const test = await chatSetup((turn) => {
+      finish = () => turn.complete();
+    });
+    await test.core.idle();
+    const original = (await changes(test, test.assetId)).changes[0]?.to;
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
+    await untilTurn(test);
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.core.idle();
+    await test.platform.writeFile(HERO, fakeAsset(raised(0.1)));
+    const reopened = await openAsset(test);
+    await test.core.idle();
+    const last = await exportVersion(test, reopened, raised(0.2));
+    expect((await test.state()).status).toBe("working");
+    finish();
+    await test.untilIdle();
+    const list = (await changes(test, reopened)).changes;
+    expect(list.map((change) => change.cause.kind)).toEqual(["chat", "opened"]);
+    expect(list[0]).toMatchObject({
+      from: original,
+      to: last,
+      cause: { kind: "chat", chat: test.chatId, message: "arcue:user:taller", text: "Make it taller" },
+    });
+  });
+
+  it("names the change of the turn a steer that raced the end of the previous turn started after it", async () => {
+    const turns: { running: TurnScript | null } = { running: null };
+    let steered = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turns.running = turn;
+        };
+        fake.handle("turn/steer", (params) => {
+          steered = true;
+          turns.running?.complete();
+          throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
+        });
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    await test.core.client.execute("comment.create", looseComment(test.assetId));
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
+    for (let attempt = 0; attempt < 50 && test.fake().keptCalls("turn/start").length < 2; attempt++) {
+      await test.settle();
+    }
+    expect(steered).toBe(true);
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
+    await exportVersion(test, test.assetId, raised(0.2));
+    turns.running?.complete();
+    await test.untilIdle();
+    const list = (await changes(test, test.assetId)).changes;
+    expect(list[0]?.cause).toMatchObject({
+      kind: "chat",
+      chat: test.chatId,
+      message: "arcue:user:taller",
+      text: "Make it taller",
+      round: 1,
+    });
+  });
+
+  it("ends a turn on its model after the review of an earlier path took the model's place and key", async () => {
+    const finishes: (() => void)[] = [];
+    const test = await chatSetup((turn) => {
+      finishes.push(() => turn.complete());
+    });
+    await test.send("Name the parts");
+    await untilTurn(test);
+    finishes.shift()?.();
+    await test.untilIdle();
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.core.idle();
+    await test.platform.remove(HERO);
+    const striker = "/work/game/Assets/Art/Striker.fbx";
+    await test.platform.writeFile(striker, fakeAsset(raised(0.5)));
+    const assetId = await openAsset(test, striker);
+    const chatId = newChatId();
+    await test.send("Make it taller", { chatId, assetId, itemId: "arcue:user:taller" });
+    for (let attempt = 0; attempt < 50 && finishes.length === 0; attempt++) await test.settle();
+    const before = (await test.core.client.query("review.get", { assetId })).asset.key;
+    await test.window.client.execute("review.relink", { assetId, from: HERO });
+    await test.core.idle();
+    expect((await test.core.client.query("review.get", { assetId })).asset.key).not.toBe(before);
+    finishes.shift()?.();
+    await test.untilIdle(chatId);
+    test.clock.advance(TURN_GRACE_MS + 1);
+    await test.platform.writeFile(striker, fakeAsset(raised(0.6)));
+    await test.core.client.execute("asset.reload", { assetId });
+    await test.core.idle();
+    expect((await changes(test, assetId)).changes[0]?.cause).toEqual({ kind: "outside" });
   });
 
   it("names a change of only a texture the model reads after the message whose turn wrote it", async () => {
@@ -579,13 +632,13 @@ describe("changes an agent makes", () => {
     await test.core.idle();
     const original = (await changes(test, assetId)).changes[0]?.to;
     test.clock.advance(1000);
-    await test.window.client.execute("chat.send", { assetId, text: "Brighten it", itemId: "arcue:user:brighten" });
+    await test.send("Brighten it", { itemId: "arcue:user:brighten" });
     await untilTurn(test);
     await test.platform.writeFile(texture, "bright");
     const { version } = await test.core.client.execute("asset.reload", { assetId });
     await test.core.idle();
     finish();
-    await idle(test);
+    await test.untilIdle();
     const list = (await changes(test, assetId)).changes;
     expect(version).not.toBe(original);
     expect(list.map((change) => change.to)).toEqual([version, original]);
@@ -602,13 +655,13 @@ describe("changes an agent makes", () => {
     );
     const { assetId } = test;
     await test.core.idle();
-    await test.window.client.execute("chat.send", { assetId, text: "Make it taller", itemId: "arcue:user:taller" });
+    await test.send("Make it taller", { itemId: "arcue:user:taller" });
     await untilTurn(test);
     await exportVersion(test, assetId, raised(0.1));
     await test.window.client.execute("composition.addFile", { assetId, file: "Prop.fbx", role: "set" });
     await test.core.idle();
     finish();
-    await idle(test);
+    await test.untilIdle();
     expect((await changes(test, assetId)).changes.map((change) => change.cause.kind)).toEqual([
       "arcue",
       "chat",

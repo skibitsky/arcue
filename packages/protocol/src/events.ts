@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentStatusSchema, chatChangeSchema } from "./agents";
+import { agentStatusSchema, chatChangeSchema, chatIdSchema, chatSummarySchema } from "./agents";
 import { assetIdSchema, assetSummarySchema } from "./assets";
 import { changeEntrySchema } from "./changes";
 import type { EventDefinition } from "./definitions";
@@ -15,12 +15,21 @@ export const events = {
   }),
   "chat.changed": event({
     description:
-      "An asset's agent chat changed. Apply the changes in order to the state chat.get returned, if `version` is past that state's version; the state's version becomes `version`.",
+      "An agent chat changed. Apply the changes in order to the state chat.get returned, if `version` is past that state's version; the state's version becomes `version`. Each chat numbers its own changes one after another, so a version more than one past the state's means changes were missed: read the chat again.",
     payload: z.object({
-      assetId: assetIdSchema,
+      chatId: chatIdSchema,
       version: z.number().int().positive(),
       changes: z.array(chatChangeSchema),
     }),
+  }),
+  "chat.listed": event({
+    description:
+      "A chat started, came back after chat.delete, or changed how the list of chats shows it: its name, status, unread mark, models or time. Replaces the list's chat with its id.",
+    payload: z.object({ chat: chatSummarySchema }),
+  }),
+  "chat.removed": event({
+    description: "A chat left the list of chats, as chat.delete takes it out.",
+    payload: z.object({ chatId: chatIdSchema }),
   }),
   "asset.opened": event({
     description: "An asset was opened.",

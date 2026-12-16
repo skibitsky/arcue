@@ -1,69 +1,9 @@
-import { CodexProvider } from "@arcue/agents";
-import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing";
-import type { ChatItem, ChatState } from "@arcue/protocol";
+import type { FakeCodex, TurnScript } from "@arcue/agents/testing";
+import { FakeRpcError } from "@arcue/agents/testing";
+import type { ChatItem } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import type { AgentHost } from "./platform";
-import { HERO, heroFiles, openAsset, startSecondCore, startTestCore, type TestCore } from "./test-support";
-
-interface ChatTest extends TestCore {
-  assetId: string;
-  fakes: FakeCodex[];
-  fake(): FakeCodex;
-  state(): Promise<ChatState>;
-  settle(): Promise<void>;
-}
-
-async function setup(prepare: (fake: FakeCodex) => void = () => undefined): Promise<ChatTest> {
-  const fakes: FakeCodex[] = [];
-  const agents: AgentHost = {
-    createProviders: ({ clock, log }) => [
-      new CodexProvider({
-        clock,
-        log,
-        clientVersion: "0.2.0",
-        start: async () => {
-          const fake = new FakeCodex();
-          fake.signedIn = true;
-          prepare(fake);
-          fakes.push(fake);
-          return { channel: fake.channel };
-        },
-      }),
-    ],
-  };
-  const test = await startTestCore(
-    { ...heroFiles(), "/app-data/settings.json": JSON.stringify({ agents: { codex: { connected: true } } }) },
-    { agents },
-  );
-  const assetId = await openAsset(test);
-  const settle = async () => {
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-    await test.core.idle();
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-  };
-  return {
-    ...test,
-    assetId,
-    fakes,
-    fake: () => {
-      const last = fakes.at(-1);
-      if (!last) throw new Error("Codex has not started.");
-      return last;
-    },
-    state: () => test.window.client.query("chat.get", { assetId }),
-    settle,
-  };
-}
-
-async function untilIdle(test: ChatTest): Promise<ChatState> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    await test.settle();
-    test.clock.advance(100);
-    const state = await test.state();
-    if (state.status === "idle" && !state.loading) return state;
-  }
-  throw new Error(`The chat did not go idle: ${JSON.stringify(await test.state())}`);
-}
+import { restartChat, setupChat } from "./chat-test-support";
+import { pinComment } from "./test-support";
 
 function sentTexts(fake: FakeCodex): string[] {
   return fake
@@ -79,20 +19,21 @@ const shown = (items: readonly ChatItem[]) =>
 describe("chat and agent stay in sync", () => {
   it("gives the agent a steer that raced the end of its turn only once", async () => {
     const turns: { running: TurnScript | null } = { running: null };
-    const test = await setup((fake) => {
-      fake.onTurn = (turn) => {
-        turns.running = turn;
-      };
-      fake.handle("turn/steer", (params) => {
-        turns.running?.complete();
-        throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
-      });
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          turns.running = turn;
+        };
+        fake.handle("turn/steer", (params) => {
+          turns.running?.complete();
+          throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
+        });
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
     expect((await test.state()).status).toBe("working");
-    await test.window.client.execute("chat.send", { assetId, text: "Also fix the tail" });
+    await test.send("Also fix the tail");
     await test.settle();
     for (let attempt = 0; attempt < 5; attempt++) {
       const turn = turns.running;
@@ -103,76 +44,159 @@ describe("chat and agent stay in sync", () => {
     expect(sentTexts(test.fake())).toEqual(["Start", "Also fix the tail"]);
   });
 
-  it("keeps a message that closing the model cut off before it reached the agent, to send again", async () => {
-    const test = await setup((fake) => fake.handle("thread/start", () => new Promise(() => undefined)));
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Make the horns shorter" });
+  it("keeps the round, comments and item id of a steer that raced the end of its turn", async () => {
+    const turns: { running: TurnScript | null } = { running: null };
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          turns.running = turn;
+        };
+        fake.handle("turn/steer", (params) => {
+          turns.running?.complete();
+          throw new FakeRpcError(-32600, `expected active turn id ${String(params.expectedTurnId)}`);
+        });
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    expect((await test.state()).status).toBe("working");
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("Also fix the tail", { itemId: "arcue:user:tail" });
+    await test.settle();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const turn = turns.running;
+      turns.running = null;
+      turn?.complete();
+      await test.settle();
+    }
+    const state = await test.untilIdle();
+    expect(shown(state.items)).toEqual(["user:Start", "turn", "user:Also fix the tail", "turn"]);
+    expect(state.items.find((item) => item.kind === "user" && item.text === "Also fix the tail")).toMatchObject({
+      id: "arcue:user:tail",
+      round: 1,
+      comments: [commentId],
+    });
+    const review = await test.core.client.query("review.get", { assetId: test.assetId });
+    expect(review.rounds.map((round) => [round.number, round.comments])).toEqual([[1, [commentId]]]);
+  });
+
+  it("keeps a message given to the running turn when Arcue dies right after the agent took it", async () => {
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (script) => {
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+          script.delta(`${script.turnId}-reply`, "Working");
+        };
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    test.clock.advance(3_000);
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    expect(await test.send("Also make the arm longer", { itemId: "arcue:user:arm" })).toEqual({ delivered: "steer" });
+    expect(test.fake().keptCalls("turn/steer")).toHaveLength(1);
+    test.clock.advance(500);
+    await test.settle();
+    const later = await restartChat(test, test, { crash: true });
+    test.clock.advance(31_000);
+    await test.settle();
+    const state = await later.state();
+    expect(state.items.find((item) => item.id === "arcue:user:arm")).toMatchObject({
+      kind: "user",
+      text: "Also make the arm longer",
+      delivery: "steer",
+      comments: [commentId],
+      round: 1,
+    });
+  });
+
+  it("keeps a message given to the running turn as one to send again when Arcue dies before the agent answers", async () => {
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (script) => {
+          script.item({ type: "agentMessage", id: `${script.turnId}-reply`, text: "" }, "started");
+        };
+        fake.handle("turn/steer", () => new Promise(() => undefined));
+      },
+    });
+    await test.send("Start");
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    const steering = test.send("Also make the arm longer", { itemId: "arcue:user:arm" });
+    for (let attempt = 0; attempt < 20 && test.fake().calls("turn/steer").length === 0; attempt++) await test.settle();
+    expect(test.fake().calls("turn/steer")).toHaveLength(1);
+    const later = await restartChat(test, test, { crash: true });
+    void steering.catch(() => undefined);
+    test.clock.advance(31_000);
+    await test.settle();
+    const state = await later.state();
+    expect(state.items.find((item) => item.id === "arcue:user:arm")).toMatchObject({
+      kind: "user",
+      text: "Also make the arm longer",
+      comments: [commentId],
+      round: 1,
+      failed: expect.any(String),
+    });
+  });
+
+  it("keeps a message that quitting cut off before it reached the agent, to send again", async () => {
+    const test = await setupChat({
+      prepare: (fake) => fake.handle("thread/start", () => new Promise(() => undefined)),
+    });
+    await test.send("Make the horns shorter");
     await test.settle();
     test.clock.advance(1_000);
     await test.settle();
-    await test.window.client.execute("asset.close", { assetId });
-    await test.settle();
-    expect(test.fake().keptCalls("turn/start")).toHaveLength(0);
-
-    const reopened = await openAsset(test);
-    await test.window.client.query("chat.get", { assetId: reopened });
-    await test.settle();
-    const state = await test.window.client.query("chat.get", { assetId: reopened });
-    expect(state.items).toMatchObject([{ kind: "user", text: "Make the horns shorter", failed: expect.any(String) }]);
+    const later = await restartChat(test);
+    expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toHaveLength(0);
+    expect((await later.state()).items).toMatchObject([
+      { kind: "user", text: "Make the horns shorter", failed: expect.any(String) },
+    ]);
   });
 
   it("gives each notice an id of its own after Arcue starts again", async () => {
-    const test = await setup((fake) => {
-      fake.threads.set("thread-1", []);
-      fake.onTurn = () => undefined;
-    });
-    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "One" });
+    const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("One");
     await test.settle();
-    await test.window.client.execute("chat.stop", { assetId: test.assetId });
-    const first = await untilIdle(test);
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
+    const first = await test.untilIdle();
     expect(shown(first.items)).toEqual(["user:One", "turn", "notice:Stopped."]);
-    await test.core.shutdown();
 
-    const second = await startSecondCore(test);
-    const { assetId } = await second.window.client.execute("asset.open", { path: HERO });
-    await second.core.idle();
-    await second.window.client.query("chat.get", { assetId });
+    const later = await restartChat(test);
+    await later.state();
+    await later.send("Two");
     await test.settle();
-    await second.window.client.execute("chat.send", { assetId, text: "Two" });
-    await test.settle();
-    await second.core.idle();
-    await test.settle();
-    await second.window.client.execute("chat.stop", { assetId });
-    for (let index = 0; index < 5; index++) {
-      await test.settle();
-      await second.core.idle();
-      test.clock.advance(100);
-    }
-    const after = await second.window.client.query("chat.get", { assetId });
+    await later.window.client.execute("chat.stop", { chatId: test.chatId });
+    const after = await later.untilIdle();
     expect(shown(after.items)).toEqual(["user:One", "turn", "notice:Stopped.", "user:Two", "turn", "notice:Stopped."]);
     expect(new Set(after.items.map((item) => item.id)).size).toBe(after.items.length);
   });
 
   it("shows the reply to a message sent after a stop that Codex was slow to finish", async () => {
     const turns: { running: TurnScript | null } = { running: null };
-    const test = await setup((fake) => {
-      fake.onTurn = (turn) => {
-        turns.running = turn;
-      };
-      fake.handle("turn/interrupt", () => ({}));
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          turns.running = turn;
+        };
+        fake.handle("turn/interrupt", () => ({}));
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    await test.window.client.execute("chat.stop", { assetId });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
     await test.settle();
     test.clock.advance(15_000);
-    await untilIdle(test);
+    await test.untilIdle();
     const fake = test.fake();
     const active = fake.activeTurn;
     expect(active).not.toBeNull();
     fake.handle("turn/start", () => ({ turn: { id: active?.turnId, status: "inProgress", items: [], error: null } }));
-    await test.window.client.execute("chat.send", { assetId, text: "Now the tail" });
+    await test.send("Now the tail");
     await test.settle();
     const turn = turns.running;
     turn?.item({ type: "agentMessage", id: "reply-2", text: "I shortened the tail." });
@@ -184,27 +208,28 @@ describe("chat and agent stay in sync", () => {
   });
 
   it("does not send again a message whose turn Codex started after Arcue stopped waiting", async () => {
-    const test = await setup((fake) => {
-      let calls = 0;
-      fake.handle("turn/start", (params) => {
-        calls++;
-        if (calls === 1) return new Promise(() => undefined);
-        const turnId = `turn-again-${calls}`;
-        void Promise.resolve().then(() => {
-          fake.notify("turn/started", {
-            threadId: params.threadId,
-            turn: { id: turnId, status: "inProgress", items: [] },
+    const test = await setupChat({
+      prepare: (fake) => {
+        let calls = 0;
+        fake.handle("turn/start", (params) => {
+          calls++;
+          if (calls === 1) return new Promise(() => undefined);
+          const turnId = `turn-again-${calls}`;
+          void Promise.resolve().then(() => {
+            fake.notify("turn/started", {
+              threadId: params.threadId,
+              turn: { id: turnId, status: "inProgress", items: [] },
+            });
+            fake.notify("turn/completed", {
+              threadId: params.threadId,
+              turn: { id: turnId, status: "completed", items: [], error: null, durationMs: 1 },
+            });
           });
-          fake.notify("turn/completed", {
-            threadId: params.threadId,
-            turn: { id: turnId, status: "completed", items: [], error: null, durationMs: 1 },
-          });
+          return { turn: { id: turnId, status: "inProgress", items: [], error: null } };
         });
-        return { turn: { id: turnId, status: "inProgress", items: [], error: null } };
-      });
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Fix the thumb" });
+    await test.send("Fix the thumb");
     await test.settle();
     test.clock.advance(60_000);
     await test.settle();
@@ -220,12 +245,12 @@ describe("chat and agent stay in sync", () => {
       threadId,
       turn: { id: "turn-late", status: "completed", items: [], error: null, durationMs: 1 },
     });
-    const state = await untilIdle(test);
+    const state = await test.untilIdle();
     expect(shown(state.items)).toEqual(["user:Fix the thumb", "agent", "turn"]);
     expect.soft(state.items[0]).not.toHaveProperty("failed");
     const failed = state.items.find((item) => item.kind === "user" && item.failed !== undefined);
-    if (failed) await test.window.client.execute("chat.resume", { assetId, itemId: failed.id });
-    await untilIdle(test);
+    if (failed) await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: failed.id });
+    await test.untilIdle();
     expect(sentTexts(fake)).toEqual(["Fix the thumb"]);
   });
 });

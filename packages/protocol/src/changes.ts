@@ -1,12 +1,9 @@
 import { z } from "zod";
-import { agentProviderIdSchema } from "./agents";
+import { agentProviderIdSchema, chatIdSchema } from "./agents";
 import { commentIdSchema } from "./assets";
 
 /** A SHA-256 of a file's bytes as 64 lowercase hex digits, which names the file's copy in the objects folder. */
 export const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
-
-/** The id of a chat: "chat_" and a lowercase ULID. */
-export const chatIdSchema = z.string().regex(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
 
 /** The id of a change: "change_" and a lowercase ULID. */
 export const changeIdSchema = z.string().regex(/^change_[0-9a-hjkmnp-tv-z]{26}$/);

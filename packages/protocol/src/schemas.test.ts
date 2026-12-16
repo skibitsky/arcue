@@ -29,7 +29,16 @@ import type { ReviewFile } from "./review";
 import { REVIEW_FORMAT, reviewFileSchema, reviewFormat } from "./review";
 import { roundDataSchema } from "./round";
 import { settingsSchema } from "./settings";
-import { DEFAULT_GHOSTS, MAX_GHOSTS, type PaneSplit, type PaneTree, paneLeaves, viewStateSchema } from "./view-state";
+import {
+  DEFAULT_GHOSTS,
+  MAX_CHAT_DRAFTS,
+  MAX_GHOSTS,
+  type PaneSplit,
+  type PaneTree,
+  paneLeaves,
+  viewStateSchema,
+  windowTabsSchema,
+} from "./view-state";
 
 const specRoundExample = {
   round: 4,
@@ -489,6 +498,57 @@ describe("authorSchema", () => {
   it("is an optional setting", () => {
     expect(settingsSchema.parse({ coordinates: "y-up" })).toEqual({ coordinates: "y-up" });
     expect(settingsSchema.parse({ coordinates: "y-up", authorName: "Ana" }).authorName).toBe("Ana");
+  });
+});
+
+describe("windowTabsSchema", () => {
+  const chat = "chat_01m4gp93004tff59tdwh9edd1r";
+
+  it("keeps the window's chat and the unsent text of its chats", () => {
+    const tabs = {
+      tabs: [],
+      active: null,
+      chat,
+      newChat: "chat_01m4gp93004tff59tdwh9edd1s",
+      drafts: { [chat]: "Make it wider", chat_01m4gp93004tff59tdwh9edd1s: "Half a thought" },
+      answers: { [chat]: { r1: { side: "Left" } } },
+      renaming: { chatId: chat, name: "Wider" },
+    };
+    expect(windowTabsSchema.parse(tabs)).toEqual(tabs);
+    expect(windowTabsSchema.parse({ ...tabs, renaming: { chatId: "x", name: "Wider" } }).renaming).toBeUndefined();
+    expect(windowTabsSchema.parse({ ...tabs, newChat: "x" }).newChat).toBeUndefined();
+    expect(windowTabsSchema.parse({ tabs: [], active: null })).toEqual({ tabs: [], active: null });
+  });
+
+  it("drops drafts that do not parse but keeps the tabs", () => {
+    const tab = { path: "/models/hero.fbx", view: null };
+    for (const drafts of [{ "not-a-chat": "Hi" }, { [chat]: "" }, { [chat]: 4 }]) {
+      const parsed = windowTabsSchema.parse({ tabs: [tab], active: 0, chat, drafts });
+      expect(parsed).toEqual({ tabs: [tab], active: 0, chat });
+    }
+    const many = Object.fromEntries(
+      Array.from({ length: MAX_CHAT_DRAFTS + 1 }, (_, index) => [`chat_${String(index).padStart(26, "0")}`, "Hi"]),
+    );
+    expect(windowTabsSchema.parse({ tabs: [], active: null, drafts: many }).drafts).toBeUndefined();
+  });
+
+  it("drops answers that do not parse but keeps the tabs and the drafts", () => {
+    const drafts = { [chat]: "Hi" };
+    for (const answers of [{ "not-a-chat": { r1: { q: "A" } } }, { [chat]: { r1: { q: 4 } } }, { [chat]: "A" }]) {
+      expect(windowTabsSchema.parse({ tabs: [], active: null, drafts, answers })).toEqual({
+        tabs: [],
+        active: null,
+        drafts,
+      });
+    }
+  });
+
+  it("leaves the answers and the chat text an earlier build kept with a tab's view out of the view", () => {
+    const view = { camera, clip: null, frame: 0, range: null, display: { mode: "lit", skeleton: false } };
+    const parsed = viewStateSchema.parse({ ...view, chat: "Hi", answers: { r1: { q: "A" } }, unseen: true });
+    expect(parsed).not.toHaveProperty("chat");
+    expect(parsed).not.toHaveProperty("answers");
+    expect(parsed.unseen).toBe(true);
   });
 });
 

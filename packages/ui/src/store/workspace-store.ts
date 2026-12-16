@@ -12,8 +12,9 @@ import type {
   VersionHistorySettings,
   ViewLayout,
   ViewState,
+  WindowTabs,
 } from "@arcue/protocol";
-import { ArcueError, commands, isCommandName, MAX_PANES, withTransfer } from "@arcue/protocol";
+import { ArcueError, commands, isCommandName, MAX_CHAT_DRAFTS, MAX_PANES, withTransfer } from "@arcue/protocol";
 import type { TextureSlot } from "@arcue/scene";
 import { fileNameOf, materialSlots, missingSlots } from "@arcue/scene";
 import type { ImageUrls } from "../image-urls";
@@ -22,6 +23,8 @@ import type { SlowMoment } from "../slowness";
 import type { RoundSender, SessionHost, ToastInput } from "./asset-session";
 import { AssetSession, messageOf, NEW_COMMENT_OVERLAY } from "./asset-session";
 import { AgentsStore, ChatSession } from "./chat";
+import { newChatId } from "./chat-ids";
+import { ChatList, UNDO_MS } from "./chat-list";
 import { Store } from "./observable";
 import { OpeningTab } from "./opening-tab";
 import type { DropChoice, DropPrompt, DroppedModel, FileHost } from "./view-files";
@@ -50,6 +53,53 @@ export interface CopySheet {
 /** The pages of the settings dialog. */
 export type SettingsPage = "general" | "agents";
 
+/** The agent chat beside a window's tabs, which stays as the person moves between tabs. */
+export interface WindowChat {
+  /** The chat the window shows: one the core has, or a new one the window named, which starts with its first message. */
+  id: string;
+  /** Whether the list of chats shows in the chat's place. */
+  list: boolean;
+}
+
+/** A chat's name as the person types it, before they name the chat with it; no chat while none is renamed. */
+export interface ChatRenaming {
+  chatId: string | null;
+  name: string;
+}
+
+const NOT_RENAMING: ChatRenaming = { chatId: null, name: "" };
+
+/** Answers started for the agent's questions in one chat, by the request's item id and the question's id. */
+export type ChatAnswers = Readonly<Record<string, Readonly<Record<string, string>>>>;
+
+const NO_ANSWERS: ChatAnswers = {};
+
+const NO_REQUEST_ANSWERS: Readonly<Record<string, string>> = {};
+
+/** The last `MAX_CHAT_DRAFTS` entries, by chat, with the shown chat's in place of the oldest when it would drop out. */
+function latest<T>(entries: readonly (readonly [string, T])[], shown: string): (readonly [string, T])[] {
+  const kept = entries.slice(-MAX_CHAT_DRAFTS);
+  const current = entries.find(([chatId]) => chatId === shown);
+  if (current && !kept.includes(current)) kept.splice(0, 1, current);
+  return kept;
+}
+
+function answerKey(chatId: string, itemId: string, questionId: string): string {
+  return `${chatId}\u0000${itemId}\u0000${questionId}`;
+}
+
+/** The longest text the window keeps typed in a chat's box. */
+const MAX_DRAFT_CHARS = 100_000;
+/** How long the window keeps what was typed in a chat another window deleted: that window's Undo, and time for its restore. */
+const LEAVING_MS = 2 * UNDO_MS;
+
+/** Whether the person can see the window, which tells the core when a chat that shows is seen. */
+export interface WindowVisibility {
+  visible(): boolean;
+  /** Calls the listener whenever the window shows or hides; returns a function that stops it. */
+  subscribe(listener: () => void): () => void;
+}
+
 export interface WorkspaceState {
   tabs: readonly TabEntry[];
   active: string | null;
@@ -62,6 +112,7 @@ export interface WorkspaceState {
   dropPrompt: DropPrompt | null;
   /** Whether the chat beside the window shows, where agents run. */
   chatOpen: boolean;
+  chat: WindowChat;
   /** The page of the settings dialog while it is open. */
   settingsPage: SettingsPage | null;
 }
@@ -82,6 +133,8 @@ export interface WorkspaceStoreOptions {
    * when the browser refused to open it.
    */
   openUrl?: (url: string) => boolean;
+  /** Whether the person can see the window. Defaults to the document's visibility. */
+  visibility?: WindowVisibility;
 }
 
 /** The commands with runsIn "view", which the core routes to the window that shows the asset. */
@@ -143,6 +196,18 @@ function browserOpen(url: string): boolean {
   return true;
 }
 
+/** How many chats the window keeps what it read of, beside the one it shows. */
+const KEPT_CHATS = 16;
+
+const documentVisibility: WindowVisibility = {
+  visible: () => typeof document === "undefined" || document.visibilityState === "visible",
+  subscribe: (listener) => {
+    if (typeof document === "undefined") return () => {};
+    document.addEventListener("visibilitychange", listener);
+    return () => document.removeEventListener("visibilitychange", listener);
+  },
+};
+
 async function browserClipboard(text: string): Promise<void> {
   if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("No clipboard.");
   await navigator.clipboard.writeText(text);
@@ -157,8 +222,31 @@ export class WorkspaceStore {
   readonly imageUrls: ImageUrls;
   readonly state: Store<WorkspaceState>;
   readonly agents: AgentsStore;
+  /** The list of chats, which the window reads as it starts so it opens at once. */
+  readonly chats: ChatList;
+  /** Text typed in each chat's box and not sent yet, by chat, the most recently typed last. */
+  readonly drafts = new Store<Readonly<Record<string, string>>>({});
+  /** The chat being renamed, in its row in the list or in the chat's title, with the name typed so far. */
+  readonly renaming = new Store<ChatRenaming>(NOT_RENAMING);
+  /** Answers started for the agent's questions and not sent yet, by chat, the most recently typed last. */
+  readonly answers = new Store<Readonly<Record<string, ChatAnswers>>>({});
+  /** The answers that hide what is typed, which the saved session leaves out. */
+  readonly #secretAnswers = new Set<string>();
   readonly #sessions = new Map<string, AssetSession>();
+  /** The chats the window read, the one shown last at the end. */
   readonly #chats = new Map<string, ChatSession>();
+  readonly #visibility: WindowVisibility;
+  /** The models a chat brings forward that are opening. */
+  readonly #bringing = new Set<string>();
+  /** The new chats the window named, which the core has nothing of until their first message. */
+  readonly #named = new Set<string>();
+  /** The chats that left the list for good while the window had them, whose returned text goes to the chat it shows. */
+  readonly #gone = new Set<string>();
+  /** The chats another window deleted, whose text and answers the window keeps while that window's Undo may restore them. */
+  readonly #leaving = new Map<string, () => void>();
+  /** The new chat the window named last, which New chat shows again, with its text, while the core has nothing of it. */
+  #fresh: string | null = null;
+  #chatRestored = false;
   readonly #summaries = new Map<string, AssetSummary>();
   readonly #openings = new Map<string, OpeningTab>();
   /** The opening tabs that asset tabs took the place of, by asset id. */
@@ -190,9 +278,16 @@ export class WorkspaceStore {
       settings: null,
       dropPrompt: null,
       chatOpen: !narrowWindow(),
+      chat: { id: this.#name(), list: false },
       settingsPage: null,
     });
     this.agents = new AgentsStore(options.client, options.openUrl ?? browserOpen);
+    this.#visibility = options.visibility ?? documentVisibility;
+    this.chats = new ChatList(options.client, {
+      setTimer: this.#setTimer,
+      alert: (message) => this.notify({ message, kind: "alert" }),
+      gone: (chatId, elsewhere) => this.#chatGone(chatId, elsewhere),
+    });
     this.#host = {
       client: this.client,
       notify: (toast) => this.notify(toast),
@@ -227,10 +322,19 @@ export class WorkspaceStore {
       client.subscribe("review.relinked", ({ assetId, from, automatic }) => this.#onRelinked(assetId, from, automatic)),
       client.subscribe("review.offered", ({ assetId, candidate }) => this.#sessions.get(assetId)?.setOffer(candidate)),
       client.subscribe("settings.changed", ({ settings }) => this.state.patch({ settings })),
-      client.subscribe("chat.changed", ({ assetId, version, changes }) =>
-        this.#chats.get(assetId)?.apply(version, changes),
+      client.subscribe("chat.changed", ({ chatId, version, changes }) =>
+        this.#chats.get(chatId)?.apply(version, changes),
       ),
+      client.subscribe("chat.listed", ({ chat }) => {
+        this.#cameBack(chat.id);
+        this.chats.listed(chat);
+      }),
+      client.subscribe("chat.removed", ({ chatId }) => this.chats.removed(chatId)),
       this.agents.start(),
+      this.agents.state.subscribe(() => this.#onAgents()),
+      this.state.subscribe(() => this.#updateSeen()),
+      this.chats.state.subscribe(() => this.#updateSeen()),
+      this.#visibility.subscribe(() => this.#updateSeen()),
       client.onConnectionChange((connection) => this.#onConnection(connection)),
     ];
     this.#stop = () => {
@@ -245,14 +349,362 @@ export class WorkspaceStore {
     return this.#sessions.get(assetId) ?? null;
   }
 
-  /** The asset's chat, which reads itself from the core once something shows it. */
-  chat(assetId: string): ChatSession {
-    let chat = this.#chats.get(assetId);
-    if (!chat) {
-      chat = new ChatSession(assetId, this.client);
-      this.#chats.set(assetId, chat);
-    }
+  /** A chat, which reads itself from the core once something shows it. The window keeps the chats it showed last. */
+  chat(chatId: string): ChatSession {
+    let chat = this.#chats.get(chatId);
+    if (chat) return chat;
+    chat = new ChatSession(chatId, this.client);
+    this.#chats.set(chatId, chat);
+    this.#trimChats();
     return chat;
+  }
+
+  /** The chat the window shows. */
+  currentChat(): ChatSession {
+    return this.chat(this.state.get().chat.id);
+  }
+
+  /**
+   * Shows a chat in the window, at once with what the window has of it, then as the core has it now. An earlier chat
+   * brings its latest model forward: the tab that shows it, or a new tab that opens it. Showing the chat it shows
+   * again only goes back to it from the list.
+   */
+  openChat(chatId: string): void {
+    this.#gone.delete(chatId);
+    const { chat } = this.state.get();
+    if (chat.id === chatId) {
+      if (chat.list) this.#setChat({ ...chat, list: false });
+      return;
+    }
+    const session = this.#show(chatId);
+    void session.refresh();
+    this.#setChat({ id: chatId, list: false });
+    this.#bringForward(chatId);
+  }
+
+  /**
+   * Shows a new chat, which the window names itself and which starts with its first message. A new chat with nothing
+   * in it yet stays: asking again only goes back to it.
+   */
+  newChat(): void {
+    const { chat } = this.state.get();
+    if (this.#isNew(chat.id)) {
+      if (chat.list) this.#setChat({ ...chat, list: false });
+      return;
+    }
+    this.#startNewChat();
+  }
+
+  /** Shows the list of chats in the chat's place. */
+  showChatList(): void {
+    const { chat } = this.state.get();
+    void this.chats.load();
+    if (!chat.list) this.#setChat({ ...chat, list: true });
+  }
+
+  /** Opens the field that renames a chat, in its row while the list shows, or in the title of the chat that shows. */
+  startRename(chatId: string, name: string): void {
+    this.renaming.set({ chatId, name });
+  }
+
+  /** Keeps the name typed for the chat being renamed. */
+  typeRename(name: string): void {
+    const renaming = this.renaming.get();
+    if (renaming.chatId !== null && renaming.name !== name) this.renaming.set({ ...renaming, name });
+  }
+
+  /** Closes the rename field, naming the chat with `name` unless it is null. */
+  endRename(name: string | null): void {
+    const { chatId } = this.renaming.get();
+    if (chatId === null) return;
+    this.renaming.set(NOT_RENAMING);
+    if (name !== null) void this.chats.rename(chatId, name);
+  }
+
+  /** The text typed in a chat's box and not sent yet. */
+  draft(chatId: string): string {
+    return this.drafts.get()[chatId] ?? "";
+  }
+
+  setDraft(chatId: string, text: string): void {
+    const { [chatId]: before, ...rest } = this.drafts.get();
+    if (before === text || (before === undefined && text === "")) return;
+    this.drafts.set(text === "" ? rest : { ...rest, [chatId]: text });
+  }
+
+  /**
+   * Moves text a tab kept for a comment without a pin into the box of the chat the window shows, after what was typed
+   * there, as where the agent chat takes the place of that field and the text came back with a view saved where it
+   * showed.
+   */
+  moveNoteToChat(session: AssetSession): void {
+    const { note } = session.state.get();
+    if (note === "") return;
+    const chatId = this.state.get().chat.id;
+    const typed = this.draft(chatId);
+    this.setDraft(chatId, typed.trim() === "" ? note : `${typed}\n\n${note}`);
+    session.setNoteText("");
+  }
+
+  /**
+   * Puts text that did not reach a chat back in its box, before what was typed there since. Once the person can't go
+   * back to the chat, as when another window deleted it meanwhile or when it was a new chat this text would have
+   * started, the text goes to the box of the chat the window shows.
+   */
+  returnDraft(chatId: string, text: string): void {
+    if (text === "") return;
+    const shown = this.state.get().chat.id;
+    const lost = this.#gone.has(chatId) || (chatId !== shown && this.#isNew(chatId));
+    const target = lost ? shown : chatId;
+    const typed = this.draft(target);
+    this.setDraft(target, typed.trim() === "" ? text : `${text}\n\n${typed}`);
+  }
+
+  /** The answers started for one of the agent's requests in a chat. */
+  answersOf(chatId: string, itemId: string): Readonly<Record<string, string>> {
+    return this.answers.get()[chatId]?.[itemId] ?? NO_REQUEST_ANSWERS;
+  }
+
+  /**
+   * Keeps a started answer to one of the agent's questions until it is sent. A secret one, such as a password, stays
+   * out of the window's saved session.
+   */
+  setAnswer(chatId: string, itemId: string, questionId: string, value: string, secret = false): void {
+    const key = answerKey(chatId, itemId, questionId);
+    if (secret) this.#secretAnswers.add(key);
+    else this.#secretAnswers.delete(key);
+    const { [chatId]: chat = NO_ANSWERS, ...rest } = this.answers.get();
+    if (chat[itemId]?.[questionId] === value) return;
+    this.answers.set({ ...rest, [chatId]: { ...chat, [itemId]: { ...chat[itemId], [questionId]: value } } });
+  }
+
+  /** Drops the answers started for one of the agent's requests in a chat, as once they were sent. */
+  forgetAnswers(chatId: string, itemId: string): void {
+    const all = this.answers.get();
+    const chat = all[chatId];
+    if (!chat || !(itemId in chat)) return;
+    const { [itemId]: _sent, ...kept } = chat;
+    const { [chatId]: _chat, ...rest } = all;
+    const prefix = answerKey(chatId, itemId, "");
+    for (const key of [...this.#secretAnswers]) if (key.startsWith(prefix)) this.#secretAnswers.delete(key);
+    this.answers.set(Object.keys(kept).length > 0 ? { ...rest, [chatId]: kept } : rest);
+  }
+
+  /** Calls the listener whenever text typed in the window's chats changes: in a box, an answer or a chat's name. */
+  subscribeTyped(listener: () => void): () => void {
+    const stops = [
+      this.drafts.subscribe(listener),
+      this.answers.subscribe(listener),
+      this.renaming.subscribe(listener),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }
+
+  /**
+   * The chat a restored window showed and the text typed in its chats, from the window's saved session. It applies once,
+   * before the person chose a chat or typed in one. A chat being renamed other than the one that shows is renamed in
+   * the list.
+   */
+  restoreChat({
+    chat,
+    newChat,
+    drafts,
+    answers,
+    renaming,
+  }: Pick<WindowTabs, "chat" | "newChat" | "drafts" | "answers" | "renaming">): void {
+    if (this.#chatRestored) return;
+    this.#chatRestored = true;
+    const current = this.state.get().chat;
+    const typed =
+      Object.keys(this.drafts.get()).length > 0 ||
+      Object.keys(this.answers.get()).length > 0 ||
+      this.renaming.get().chatId !== null;
+    if (typed || !this.#isNew(current.id)) return;
+    if (drafts) this.drafts.set({ ...drafts });
+    if (answers) this.answers.set({ ...answers });
+    if (newChat !== undefined && newChat !== chat && drafts?.[newChat] !== undefined) {
+      this.#named.add(newChat);
+      this.#fresh = newChat;
+    } else if (chat && drafts?.[chat] !== undefined) {
+      this.#fresh = chat;
+    }
+    const id = chat ?? current.id;
+    this.#setChat({ id, list: renaming !== undefined && renaming.chatId !== id });
+    if (renaming) this.renaming.set({ ...renaming });
+  }
+
+  /** The window's chat and the text typed in its chats, for the window's saved session. */
+  savedChat(): Pick<WindowTabs, "chat" | "newChat" | "drafts" | "answers" | "renaming"> {
+    const id = this.state.get().chat.id;
+    const drafts = latest(
+      Object.entries(this.drafts.get()).filter(([, text]) => text.length <= MAX_DRAFT_CHARS),
+      id,
+    );
+    const answers = latest(
+      Object.entries(this.answers.get()).flatMap(([chatId, chat]) => {
+        const shown = this.#shownAnswers(chatId, chat);
+        return shown ? [[chatId, shown] as const] : [];
+      }),
+      id,
+    );
+    const { chatId, name } = this.renaming.get();
+    const fresh = this.#fresh;
+    const keepsFresh =
+      fresh !== null && fresh !== id && drafts.some(([draft]) => draft === fresh) && this.#isNew(fresh);
+    return {
+      chat: id,
+      ...(keepsFresh ? { newChat: fresh } : {}),
+      ...(drafts.length === 0 ? {} : { drafts: Object.fromEntries(drafts) }),
+      ...(answers.length === 0 ? {} : { answers: Object.fromEntries(answers) }),
+      ...(chatId === null ? {} : { renaming: { chatId, name: name.slice(0, 200) } }),
+    };
+  }
+
+  /** The started answers of a chat that its saved session keeps: all but the empty and secret ones, or null. */
+  #shownAnswers(chatId: string, chat: ChatAnswers): ChatAnswers | null {
+    const kept: Record<string, Record<string, string>> = {};
+    for (const [itemId, questions] of Object.entries(chat)) {
+      for (const [questionId, value] of Object.entries(questions)) {
+        if (value === "" || this.#secretAnswers.has(answerKey(chatId, itemId, questionId))) continue;
+        kept[itemId] = { ...kept[itemId], [questionId]: value };
+      }
+    }
+    return Object.keys(kept).length > 0 ? kept : null;
+  }
+
+  /**
+   * Shows a chat or the list. A rename field closes as the list opens or closes, and one in the title as another
+   * chat shows.
+   */
+  #setChat(next: WindowChat): void {
+    const before = this.state.get().chat;
+    this.state.patch({ chat: next });
+    const { chatId } = this.renaming.get();
+    if (chatId !== null && (before.list !== next.list || (!next.list && chatId !== next.id))) {
+      this.renaming.set(NOT_RENAMING);
+    }
+  }
+
+  /** Whether the chat has nothing yet, so the core has none: one the window named, or one it read empty. */
+  #isNew(chatId: string): boolean {
+    if (this.chats.summary(chatId) !== null) return false;
+    const session = this.#chats.get(chatId);
+    if (!session) return true;
+    return session.isEmpty() && (this.#named.has(chatId) || session.state.get().chat !== null);
+  }
+
+  #name(): string {
+    const id = newChatId();
+    this.#named.add(id);
+    this.#fresh = id;
+    return id;
+  }
+
+  /** Shows a new chat: the one the window named last while the core has nothing of it, with its text, or another. */
+  #startNewChat(list = false): void {
+    const fresh = this.#fresh;
+    const id = fresh !== null && this.#isNew(fresh) ? fresh : this.#name();
+    const session = this.#show(id);
+    const provider = this.agents.state.get().providers?.[0]?.provider;
+    if (provider) session.showNew(provider);
+    this.#setChat({ id, list });
+  }
+
+  /** Takes the chat as the one shown last, so the window keeps what it read of it longest. */
+  #show(chatId: string): ChatSession {
+    const session = this.chat(chatId);
+    this.#chats.delete(chatId);
+    this.#chats.set(chatId, session);
+    return session;
+  }
+
+  /** Forgets the chats the window showed longest ago, beyond the few it keeps, but never one it shows or sends to. */
+  #trimChats(): void {
+    const current = this.state.get().chat.id;
+    for (const [chatId, session] of this.#chats) {
+      if (this.#chats.size <= KEPT_CHATS) return;
+      if (chatId !== current && !session.busy()) this.#chats.delete(chatId);
+    }
+  }
+
+  /** Brings the chat's latest model forward: the tab that shows it, or a new tab, quietly when the file is gone. */
+  #bringForward(chatId: string): void {
+    const path = this.chats.summary(chatId)?.models[0]?.path;
+    if (!path) return;
+    const shown = [...this.#sessions.values()].find((session) => session.state.get().summary.path === path);
+    if (shown) {
+      this.activate(shown.assetId);
+      return;
+    }
+    if (this.#bringing.has(path)) return;
+    this.#bringing.add(path);
+    void this.client
+      .execute("asset.open", { path })
+      .catch(() => undefined)
+      .finally(() => this.#bringing.delete(path));
+  }
+
+  /**
+   * A chat left the list for good. The window forgets it; when it showed it, it shows a new chat with its text. What was
+   * typed in a chat another window deleted stays until that window's Undo ended, so that it comes back with the chat.
+   */
+  #chatGone(chatId: string, elsewhere: boolean): void {
+    this.#gone.add(chatId);
+    const shown = this.state.get().chat.id === chatId;
+    const text = shown ? this.draft(chatId) : "";
+    if (shown) this.setDraft(chatId, "");
+    this.#leaving.get(chatId)?.();
+    this.#leaving.delete(chatId);
+    const forget = () => this.#forgetTyped(chatId);
+    if (elsewhere) this.#leaving.set(chatId, this.#setTimer(LEAVING_MS, forget));
+    else forget();
+    if (this.renaming.get().chatId === chatId) this.renaming.set(NOT_RENAMING);
+    this.#chats.delete(chatId);
+    if (!shown) return;
+    this.#startNewChat(this.state.get().chat.list);
+    if (text !== "") this.returnDraft(chatId, text);
+  }
+
+  /** A chat came back into the list, as when another window's Undo brought it back: it keeps what was typed in it. */
+  #cameBack(chatId: string): void {
+    this.#gone.delete(chatId);
+    this.#leaving.get(chatId)?.();
+    this.#leaving.delete(chatId);
+  }
+
+  #forgetTyped(chatId: string): void {
+    this.#leaving.delete(chatId);
+    this.setDraft(chatId, "");
+    this.#forgetChatAnswers(chatId);
+  }
+
+  #forgetChatAnswers(chatId: string): void {
+    const { [chatId]: gone, ...rest } = this.answers.get();
+    if (!gone) return;
+    const prefix = `${chatId}\u0000`;
+    for (const key of [...this.#secretAnswers]) if (key.startsWith(prefix)) this.#secretAnswers.delete(key);
+    this.answers.set(rest);
+  }
+
+  /** Once the core reports an agent, reads the list of chats and shows a new chat as new without asking. */
+  #onAgents(): void {
+    const provider = this.agents.state.get().providers?.[0]?.provider;
+    if (!provider) return;
+    void this.chats.load();
+    const current = this.state.get().chat.id;
+    if (this.#named.has(current)) this.chat(current).showNew(provider);
+  }
+
+  /**
+   * Tells the core the person sees the window's chat once it finished, stopped or asked something they did not see.
+   * The chat panel shows the conversation only beside an open model.
+   */
+  #updateSeen(): void {
+    const { chat, chatOpen } = this.state.get();
+    if (!chatOpen || chat.list || !this.#visibility.visible() || this.activeSession() === null) return;
+    if (this.chats.summary(chat.id)?.unread && !this.chats.state.get().deleted[chat.id]) this.chats.seen(chat.id);
   }
 
   openSettings(page: SettingsPage): void {
@@ -279,7 +731,10 @@ export class WorkspaceStore {
     if (connection === "connected" && previous !== "connected") void this.resync();
   }
 
-  /** Reads everything again after the connection to the core comes back, since events may have been missed. */
+  /**
+   * Reads everything again after the connection to the core comes back, since events may have been missed. Other chats
+   * the window keeps read themselves again when they show.
+   */
   async resync(): Promise<void> {
     await this.loadSettings();
     await this.agents.load();
@@ -288,7 +743,11 @@ export class WorkspaceStore {
         if (!(await session.refresh())) this.#removeAsset(session.assetId);
       }),
     );
-    await Promise.all([...this.#chats.values()].map((chat) => chat.reload()));
+    const shown = this.state.get().chat.id;
+    for (const [chatId, chat] of this.#chats) if (chatId !== shown) chat.markStale();
+    const current = this.#chats.get(shown);
+    const unsent = this.#named.has(shown) && (current?.isEmpty() ?? true);
+    await Promise.all([unsent ? undefined : current?.reload(), this.chats.reload()]);
   }
 
   /** An asset took over an earlier review. A relink nobody asked for gets a toast that names the earlier file. */
@@ -305,12 +764,11 @@ export class WorkspaceStore {
   }
 
   /**
-   * Forgets the summaries and chats of every asset the core announced. Call it when the window may reach a new core,
-   * which numbers its assets from a1 again, so a new tab never starts with another asset's name or chat.
+   * Forgets the summaries of every asset the core announced. Call it when the window may reach a new core, which numbers
+   * its assets from a1 again, so a new tab never starts with another asset's name.
    */
   forgetSummaries(): void {
     this.#summaries.clear();
-    this.#chats.clear();
   }
 
   activate(id: string): void {
@@ -358,7 +816,6 @@ export class WorkspaceStore {
     const state = session?.viewState() ?? null;
     session?.dispose();
     this.#sessions.delete(assetId);
-    this.#chats.delete(assetId);
     this.#openedFrom.delete(assetId);
     this.#removeTab(assetId);
     return state;
@@ -374,7 +831,6 @@ export class WorkspaceStore {
   }
 
   #removeAsset(assetId: string): void {
-    this.#chats.delete(assetId);
     const session = this.#sessions.get(assetId);
     if (session) {
       void session.reportState();
@@ -1008,6 +1464,7 @@ export class WorkspaceStore {
   dispose(): void {
     this.#stop?.();
     this.#cancelToast?.();
+    this.chats.dispose();
     for (const session of this.#sessions.values()) session.dispose();
     this.#sessions.clear();
     this.#openings.clear();

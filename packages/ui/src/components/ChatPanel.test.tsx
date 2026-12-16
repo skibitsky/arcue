@@ -9,9 +9,11 @@ import type {
 } from "@arcue/protocol";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { FakeChatSeed } from "../../dev/fake-core";
 import { STONE_RESONATOR_PATH } from "../../dev/sample-data";
-import { flush, NOW, setup, TestViewport } from "../test-helpers";
+import { flush, holdCommand, NOW, setup, TestViewport } from "../test-helpers";
 import { Workspace } from "./Workspace";
 
 const CODEX: AgentStatus = {
@@ -60,7 +62,7 @@ async function renderStone(options: Parameters<typeof setup>[0] = {}) {
   const session = context.store.activeSession();
   if (!session) throw new Error("No active session.");
   const chat = await screen.findByRole("complementary", { name: "Agent chat" });
-  return { ...context, session, chat };
+  return { ...context, session, chat, chatId: context.store.state.get().chat.id };
 }
 
 /** Answers `chat.send` as the core does, with `answer`, and keeps what each send asked for. */
@@ -92,14 +94,14 @@ const failedReply: ChatItem = {
 
 describe("ChatPanel", () => {
   it("leaves the queued comments to a follow-up queued while the agent works, and queues it once while the keys are held", async () => {
-    const { client, session, chat } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, session, chat, chatId } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const queue: { id: string; text: string }[] = [];
     const sends = answerSends(client, (send) => {
       queue.push({ id: `q${queue.length}`, text: send.text });
-      client.simulateChat(session.assetId, [{ type: "state", ...WORKING, queue: [...queue] }]);
+      client.simulateChat(chatId, [{ type: "state", ...WORKING, queue: [...queue] }]);
       return { delivered: "queue" };
     });
-    act(() => client.simulateChat(session.assetId, [{ type: "state", ...WORKING }]));
+    act(() => client.simulateChat(chatId, [{ type: "state", ...WORKING }]));
     await act(() => flush());
     const comments = session.state.get().review?.queue.length ?? 0;
     expect(comments).toBeGreaterThan(1);
@@ -146,7 +148,7 @@ describe("ChatPanel", () => {
   });
 
   it("adds the note as one comment however fast Copy prompt is pressed again before an agent is set up", async () => {
-    const { session, chat } = await renderStone({
+    const { session, chat, chatId, store } = await renderStone({
       agents: [CODEX],
       settings: { coordinates: "y-up", agents: { codex: { connected: false } } },
     });
@@ -161,13 +163,13 @@ describe("ChatPanel", () => {
     const comments = session.state.get().review?.comments ?? [];
     expect(comments).toHaveLength(before + 1);
     expect(comments.filter((comment) => comment.text === "Make it taller")).toHaveLength(1);
-    expect(session.state.get().chatDraft).toBe("");
+    expect(store.draft(chatId)).toBe("");
   });
 
   it("lets the person send again after a usage limit once the plan has room, or once they try again", async () => {
     const resetsAt = Date.now() + 5 * 24 * 3_600_000;
     const full = { ...CODEX, usage: { windows: [{ minutes: 10080, usedPercent: 100, resetsAt }] } };
-    const { client, session, chat } = await renderStone({ agents: [full], settings: CONNECTED });
+    const { client, chat, chatId } = await renderStone({ agents: [full], settings: CONNECTED });
     const limited = (id: string): ChatChange => ({
       type: "item",
       item: {
@@ -178,7 +180,7 @@ describe("ChatPanel", () => {
         problem: { code: "limit", message: "You've hit your usage limit.", resetsAt },
       },
     });
-    act(() => client.simulateChat(session.assetId, [limited("n1")]));
+    act(() => client.simulateChat(chatId, [limited("n1")]));
     await act(() => flush());
     const user = userEvent.setup();
     const box = within(chat).getByRole("textbox", { name: "Message to Codex" });
@@ -193,7 +195,7 @@ describe("ChatPanel", () => {
     expect(send().disabled).toBe(false);
 
     act(() => client.simulateAgent(full));
-    act(() => client.simulateChat(session.assetId, [limited("n2")]));
+    act(() => client.simulateChat(chatId, [limited("n2")]));
     await act(() => flush());
     expect(send().disabled).toBe(true);
     await user.click(within(chat).getByRole("button", { name: "Try again" }));
@@ -203,13 +205,13 @@ describe("ChatPanel", () => {
   });
 
   it("says that Retry after a failed reply takes the comments waiting to be sent, and shows them going", async () => {
-    const { client, session, chat } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const { client, session, chat, chatId } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     const sends = answerSends(client, () => ({ delivered: "turn" }));
     await act(async () => {
       for (const commentId of session.state.get().review?.queue ?? []) {
         await client.execute("comment.delete", { assetId: session.assetId, commentId });
       }
-      client.simulateChat(session.assetId, [{ type: "item", item: failedReply }]);
+      client.simulateChat(chatId, [{ type: "item", item: failedReply }]);
       await flush();
     });
     expect(within(chat).getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -225,10 +227,107 @@ describe("ChatPanel", () => {
     expect(within(chat).queryByRole("list", { name: "Comments to send" })).toBeNull();
   });
 
-  it("marks the chosen option of the agent's question as pressed", async () => {
-    const { client, session, chat } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+  it("keeps an answer typed for the agent's question while another chat shows, and drops it once answered", async () => {
+    const { client, chat, chatId, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
     act(() =>
-      client.simulateChat(session.assetId, [
+      client.simulateChat(chatId, [
+        { type: "state", ...WORKING, status: "waiting" },
+        {
+          type: "item",
+          item: {
+            kind: "request",
+            id: "r1",
+            request: "question",
+            title: "Which color?",
+            detail: null,
+            always: false,
+            questions: [{ id: "color", question: "Which color?", options: [], other: false, secret: false }],
+            state: "pending",
+          },
+        },
+      ]),
+    );
+    await act(() => flush());
+    const user = userEvent.setup();
+    await user.type(within(chat).getByRole("textbox", { name: "Answer" }), "Moss green");
+    act(() => store.newChat());
+    expect(within(chat).queryByRole("textbox", { name: "Answer" })).toBeNull();
+    act(() => store.openChat(chatId));
+    await act(() => flush());
+    expect((within(chat).getByRole("textbox", { name: "Answer" }) as HTMLInputElement).value).toBe("Moss green");
+
+    await user.click(within(chat).getByRole("button", { name: "Answer" }));
+    await act(() => flush());
+    expect(client.calls.filter((call) => call.name === "chat.answer").map((call) => call.input)).toEqual([
+      { chatId, itemId: "r1", answer: { type: "answers", answers: { color: "Moss green" } } },
+    ]);
+    expect(store.answers.get()).toEqual({});
+  });
+
+  it("puts a message that could not reach a chat another window deleted meanwhile in the box of the chat that shows", async () => {
+    const earlier = "chat_01kc0000000000000000000011";
+    const { client, chat, store } = await renderStone({
+      agents: [CODEX],
+      settings: CONNECTED,
+      chats: [
+        {
+          id: earlier,
+          title: "Longer arms",
+          preview: "Make the arms longer",
+          models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+          updatedAt: NOW.getTime(),
+        },
+      ],
+    });
+    await act(async () => {
+      store.openChat(earlier);
+      await flush();
+    });
+    const user = userEvent.setup();
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "And the legs");
+    const sends = holdCommand(client, "chat.send");
+    await user.keyboard("{Enter}");
+    expect(sends).toHaveLength(1);
+    await act(async () => {
+      await client.execute("chat.delete", { chatId: earlier });
+      await flush();
+    });
+    const shown = store.state.get().chat.id;
+    expect(shown).not.toBe(earlier);
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "Typed since");
+    await act(async () => {
+      sends[0]?.refuse(new Error("This chat was deleted."));
+      await flush();
+    });
+    expect(store.draft(shown)).toBe("And the legs\n\nTyped since");
+    expect(store.draft(earlier)).toBe("");
+  });
+
+  it("puts the first message of a new chat that could not start in the box of the chat that shows by then", async () => {
+    const { client, chat, store } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    const first = store.state.get().chat.id;
+    const user = userEvent.setup();
+    await user.type(within(chat).getByRole("textbox", { name: "Message to Codex" }), "Make the arms longer");
+    const sends = holdCommand(client, "chat.send");
+    await user.keyboard("{Enter}");
+    await user.click(within(chat).getByRole("button", { name: "New chat" }));
+    const second = store.state.get().chat.id;
+    expect(second).not.toBe(first);
+    await act(async () => {
+      sends[0]?.refuse(new Error("ChatGPT is busy."));
+      await flush();
+    });
+    expect(store.draft(second)).toBe("Make the arms longer");
+    expect(store.draft(first)).toBe("");
+    expect((within(chat).getByRole("textbox", { name: "Message to Codex" }) as HTMLTextAreaElement).value).toBe(
+      "Make the arms longer",
+    );
+  });
+
+  it("marks the chosen option of the agent's question as pressed", async () => {
+    const { client, chat, chatId } = await renderStone({ agents: [CODEX], settings: CONNECTED });
+    act(() =>
+      client.simulateChat(chatId, [
         { type: "state", ...WORKING, status: "waiting" },
         {
           type: "item",
@@ -318,5 +417,142 @@ describe("ChatPanel", () => {
     const { chat } = await renderStone({ agents: [{ ...CODEX, windowsSandbox: "needed" }] });
     expect(within(chat).queryByText(/Windows asks once/)).toBeNull();
     expect(within(chat).getByRole("button", { name: /Continue with/ })).toBeTruthy();
+  });
+});
+
+/** The part of a React fiber that tells which component it is, whether it rendered, and what it holds. */
+interface Fiber {
+  type: unknown;
+  flags: number;
+  child: Fiber | null;
+  sibling: Fiber | null;
+}
+
+/** React's mark on a fiber that rendered in the commit that made it. */
+const PERFORMED_WORK = 1;
+
+/**
+ * Counts the renders of each component in `container` by its name, read from React's fibers as each commit ends: a
+ * fiber rendered when it was made for this commit and is marked as having done work.
+ */
+function renderCounter(container: HTMLElement) {
+  const counts = new Map<string, number>();
+  let before = new WeakSet<Fiber>();
+  const committed = () => {
+    const key = Object.keys(container).find((name) => name.startsWith("__reactContainer$"));
+    const root = key === undefined ? undefined : (Reflect.get(container, key) as { stateNode: { current: Fiber } });
+    if (!root) return;
+    const now = new WeakSet<Fiber>();
+    const stack: Fiber[] = [root.stateNode.current];
+    for (let fiber = stack.pop(); fiber !== undefined; fiber = stack.pop()) {
+      now.add(fiber);
+      const rendered = !before.has(fiber) && (fiber.flags & PERFORMED_WORK) !== 0;
+      if (rendered && typeof fiber.type === "function") {
+        counts.set(fiber.type.name, (counts.get(fiber.type.name) ?? 0) + 1);
+      }
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+    before = now;
+  };
+  const of = (names: readonly string[]) => Object.fromEntries(names.map((name) => [name, counts.get(name) ?? 0]));
+  return { committed, of, reset: () => counts.clear() };
+}
+
+describe("ChatPanel renders", () => {
+  const seed = (n: number, overrides: Partial<FakeChatSeed> = {}): FakeChatSeed => ({
+    id: `chat_01kc${String(n).padStart(22, "0")}`,
+    title: `Chat ${n}`,
+    preview: `Message ${n}`,
+    models: [{ name: "StoneResonator.fbx", path: STONE_RESONATOR_PATH }],
+    updatedAt: NOW.getTime() - n * 60_000,
+    ...overrides,
+  });
+  const NAMES = ["ChatPanel", "ChatList", "ChatRow", "Conversation", "Composer", "BackButton", "Item"];
+  const NONE = Object.fromEntries(NAMES.map((name) => [name, 0]));
+
+  it("renders only what changed as a reply streams, the person types and another chat changes", async () => {
+    const working = seed(1, {
+      status: "working",
+      items: [{ kind: "user", id: "u1", text: "Hi", comments: [], delivery: "turn" }],
+    });
+    const chats = [working, ...Array.from({ length: 119 }, (_, index) => seed(index + 2))];
+    const { store, client } = setup({ agents: [CODEX], settings: CONNECTED, chats });
+    const container = document.body.appendChild(document.createElement("div"));
+    const renders = renderCounter(container);
+    render(
+      <Profiler id="workspace" onRender={renders.committed}>
+        <Workspace
+          store={store}
+          createViewport={(viewportOptions) => new TestViewport(viewportOptions)}
+          samples={[]}
+          now={() => NOW}
+        />
+      </Profiler>,
+      { container },
+    );
+    await act(async () => {
+      await client.execute("asset.open", { path: STONE_RESONATOR_PATH, clip: "Armature|Charge", frame: 34 });
+      await flush(10);
+    });
+    await act(async () => {
+      store.openChat(working.id);
+      await flush(10);
+    });
+    await act(async () => {
+      store.showChatList();
+      await flush(5);
+    });
+    while (store.chats.state.get().all.next !== null) {
+      await act(async () => {
+        await store.chats.loadMore();
+        await flush(2);
+      });
+    }
+    expect(container.querySelectorAll(".chat-rows > li")).toHaveLength(chats.length);
+    const chat = store.chat(working.id);
+    let version = chat.state.get().chat?.version ?? 0;
+    const stream = async () => {
+      for (let index = 0; index < 10; index++) {
+        await act(async () => chat.apply(++version, [{ type: "append", itemId: "a1", text: "word " }]));
+      }
+    };
+
+    renders.reset();
+    await stream();
+    expect(renders.of(["ChatList", "ChatRow"])).toEqual({ ChatList: 0, ChatRow: 0 });
+
+    await act(async () => {
+      client.simulateChat(seed(5).id, [{ type: "state", ...WORKING }]);
+      await flush(2);
+    });
+    renders.reset();
+    await act(async () => {
+      client.simulateChat(seed(5).id, [{ type: "state", ...WORKING, status: "idle", startedAt: null }]);
+      await flush(2);
+    });
+    expect(renders.of(["ChatList", "ChatRow"])).toEqual({ ChatList: 1, ChatRow: 1 });
+
+    await act(async () => {
+      store.openChat(working.id);
+      await flush(5);
+    });
+    renders.reset();
+    await stream();
+    expect(renders.of(NAMES)).toEqual({ ...NONE, ChatPanel: 10, Conversation: 10, Item: 10 });
+
+    renders.reset();
+    const box = screen.getByRole("textbox", { name: "Message to Codex" });
+    for (const text of ["M", "Ma", "Mak", "Make"]) {
+      await act(async () => fireEvent.change(box, { target: { value: text } }));
+    }
+    expect(renders.of(NAMES)).toEqual({ ...NONE, Composer: 4 });
+
+    renders.reset();
+    await act(async () => {
+      client.simulateChat(seed(6).id, [{ type: "state", ...WORKING }]);
+      await flush(2);
+    });
+    expect(renders.of(NAMES)).toEqual(NONE);
   });
 });

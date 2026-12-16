@@ -13,6 +13,7 @@ import { AgentPicker, useMinute } from "./AgentMenu";
 import { AgentSetup, asksWindows, DownloadButton, SigningIn } from "./AgentSetup";
 import { ChangeHistory } from "./ChangeHistory";
 import { CommentChip, Fold, Item, type ItemContext, useElapsed } from "./ChatItems";
+import { ChatList, listedName, MAX_CHAT_NAME, NameField } from "./ChatList";
 import { foldTurns } from "./chat-turns";
 import { fitHeight, IconButton, Tip } from "./controls";
 import type { IconName } from "./Icon";
@@ -41,24 +42,26 @@ type Blocker =
   | { kind: "failed" };
 
 /**
- * The chat with an agent about the open model: until an agent is set up, what it would do and how to connect it;
- * then the conversation, what waits, and the box to write in.
+ * The window's agent chat beside its tabs: until an agent is set up, what it would do and how to connect it; then one
+ * chat at a time, with its conversation, what waits, and the box to write in, or the list of chats in its place.
  */
 export function ChatPanel({
   store,
   session,
-  chat,
   toggle,
   now: clock,
 }: {
   store: WorkspaceStore;
-  session: AssetSession;
-  chat: ChatSession;
+  /** The asset on screen, which a message goes with; null on a tab without a model. */
+  session: AssetSession | null;
   /** The button that hides the chat, the header's last. */
   toggle: ReactNode;
   now: () => Date;
 }) {
   const agents = store.agents;
+  const chatId = useSelect(store.state, (view) => view.chat.id);
+  const listShown = useSelect(store.state, (view) => view.chat.list);
+  const chat = useMemo(() => store.chat(chatId), [store, chatId]);
   const [history, setHistory] = useState(false);
   useEffect(() => {
     void chat.load();
@@ -74,6 +77,15 @@ export function ChatPanel({
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
   const setup = status !== null && (!connected || status.state === "missing" || asksWindows(status, connected));
+  const list = listShown && !setup && status !== null;
+  const showsHistory = history && !list;
+  const renaming = useSelect(store.renaming, (state) => state.chatId === chatId) && !list;
+  const viewKey = `${chatId}:${listShown}`;
+  const [shownKey, setShownKey] = useState(viewKey);
+  if (shownKey !== viewKey) {
+    setShownKey(viewKey);
+    setHistory(false);
+  }
   const limit = useMemo(() => trailingLimit(state), [state]);
   const [triedAgain, setTriedAgain] = useState<string | null>(null);
   const [boxFocus, setBoxFocus] = useState(0);
@@ -87,11 +99,19 @@ export function ChatPanel({
   const working = !setup && status !== null && state !== null && state.status !== "idle";
   const loading = agentsUnknown || (status !== null && !setup && !conversationShown(state));
   const name = status?.name ?? "The agent";
-  const title = history ? "Comment history" : setup || !state ? "Agent chat" : chatTitle(state);
+  const summary = useSelect(store.chats.state, () => store.chats.summary(chatId));
+  const renamed = useSelect(store.chats.state, (view) => view.renamed[chatId]);
+  const exists = useSelect(chat.state, () => !chat.isEmpty()) || summary !== null;
+  const named = renamed ?? summary?.title ?? state?.title ?? null;
+  const chatName = named ?? (state ? firstLine(state) : null) ?? (summary ? listedName(summary) : null);
+  const title = showsHistory ? "Comment history" : setup || status === null ? "Agent chat" : (chatName ?? "New chat");
   const agentName = useCallback(
     (id: AgentProviderId) => agentStatus(agents.state.get(), id)?.name ?? agentInfo(id).account,
     [agents],
   );
+  const pane = list ? "list" : "chat";
+  const entered = useRef<{ pane: string; from: string | null }>({ pane, from: null });
+  if (entered.current.pane !== pane) entered.current = { pane, from: list ? "is-from-left" : "is-from-right" };
 
   const lastStopped = useMemo(() => {
     const last = state?.items.at(-1);
@@ -103,15 +123,14 @@ export function ChatPanel({
 
   const copying = useRef(false);
   const copyPrompt = useCallback(async () => {
-    if (copying.current) return;
+    if (!session || copying.current) return;
     copying.current = true;
     try {
-      const text = session.state.get().chatDraft;
+      const text = store.draft(chatId);
       if (text.trim() !== "") {
-        session.setChatDraft("");
+        store.setDraft(chatId, "");
         if (!(await session.addTextComment(text))) {
-          const typed = session.state.get().chatDraft;
-          session.setChatDraft(typed.trim() === "" ? text : `${text}\n\n${typed}`);
+          store.returnDraft(chatId, text);
           return;
         }
       }
@@ -119,7 +138,7 @@ export function ChatPanel({
     } finally {
       copying.current = false;
     }
-  }, [session]);
+  }, [store, session, chatId]);
 
   const context = useMemo<ItemContext>(
     () => ({
@@ -127,133 +146,238 @@ export function ChatPanel({
       company: provider ? agentInfo(provider).company : "",
       program: provider ? agentInfo(provider).program : "",
       retry: () => {
+        if (!session) return;
         const review = session.state.get().review;
         const comments = review ? queuedComments(review).map((comment) => comment.id) : [];
-        void chat.send("Continue", "now", comments);
+        void chat.send(session.assetId, "Continue", "now", comments);
       },
       restart: () => {
         const last = chat.state.get().chat?.items.findLast((item) => item.kind === "user");
-        void chat.clear().then(() => {
-          if (chat.state.get().error !== null || last?.kind !== "user") return;
-          if (session.state.get().chatDraft.trim() === "") session.setChatDraft(last.text);
-        });
+        store.newChat();
+        const next = store.state.get().chat.id;
+        if (last?.kind === "user" && store.draft(next).trim() === "") store.setDraft(next, last.text);
       },
+      store,
     }),
-    [chat, session, name, provider],
+    [store, chat, session, name, provider],
   );
 
   return (
     <aside className="chat-column" aria-label="Agent chat">
       <div className="chat-head">
-        <ChatTitle key={chat.assetId} title={title} named={state === null ? undefined : state.title} />
-        <IconButton
-          small
-          icon="commentHistory"
-          label="Comment history"
-          className="chat-head-btn"
-          pressed={history}
-          onClick={() => setHistory(!history)}
-        />
-        {!history && !setup && state && state.items.length > 0 ? (
-          <IconButton
-            small
-            icon="newChat"
-            label="New chat"
-            className="chat-head-btn"
-            disabled={state.status !== "idle"}
-            onClick={() => void chat.clear()}
-          />
+        {list ? (
+          <span className="chat-title">Chats</span>
+        ) : (
+          <>
+            {!setup && status !== null ? <BackButton store={store} chatId={chatId} exists={exists} /> : null}
+            {renaming && !showsHistory ? (
+              <TitleField store={store} name={chatName ?? ""} />
+            ) : (
+              <ChatTitle
+                key={chatId}
+                title={title}
+                named={state === null ? undefined : (renamed ?? state.title)}
+                isNew={!showsHistory && !setup && status !== null && chatName === null}
+                onRename={
+                  !showsHistory && !setup && status !== null && exists
+                    ? () => store.startRename(chatId, (chatName ?? "").slice(0, MAX_CHAT_NAME))
+                    : null
+                }
+              />
+            )}
+            <IconButton
+              small
+              icon="commentHistory"
+              label="Comment history"
+              className="chat-head-btn"
+              pressed={showsHistory}
+              onClick={() => setHistory(!history)}
+            />
+          </>
+        )}
+        {!setup && status !== null ? (
+          <IconButton small icon="newChat" label="New chat" className="chat-head-btn" onClick={() => store.newChat()} />
         ) : null}
         {toggle}
       </div>
-      {history ? (
-        <div className="chat-history">
-          <ChangeHistory session={session} now={clock} agentName={agentName} />
-        </div>
-      ) : setup ? (
-        <AgentSetup
-          agents={agents}
-          status={status}
-          connected={connected}
-          adopting={settings?.agents?.[status.provider]?.connected === undefined}
-        />
-      ) : (
-        <Conversation
-          state={state}
-          chat={chat}
-          session={session}
-          name={name}
-          blocker={blocker}
-          starting={status?.state === "starting"}
-          context={context}
-        />
-      )}
-      <div className="panel-foot chat-foot">
-        {!setup && state ? (
-          <Queue chat={chat} session={session} queue={state.queue} paused={state.paused} carrier={carrierOf(state)} />
-        ) : null}
-        {status && blocker ? (
-          <BlockerBanner
-            store={store}
+      <div className={entered.current.from ? `chat-pane ${entered.current.from}` : "chat-pane"} key={pane}>
+        {list ? (
+          <ChatList store={store} now={clock} />
+        ) : showsHistory ? (
+          <div className="chat-history">
+            {session ? <ChangeHistory session={session} now={clock} agentName={agentName} /> : <NoModel />}
+          </div>
+        ) : setup ? (
+          <AgentSetup
+            agents={agents}
             status={status}
-            blocker={blocker}
-            now={now}
-            copyPrompt={copyPrompt}
-            tryAgain={() => {
-              if (limit) setTriedAgain(limit.id);
-              setBoxFocus((count) => count + 1);
-            }}
+            connected={connected}
+            adopting={settings?.agents?.[status.provider]?.connected === undefined}
           />
-        ) : status && !setup ? (
-          <NearlyNote status={status} now={now} />
-        ) : null}
-        <ChatError chat={chat} />
-        <Composer
-          store={store}
-          session={session}
-          chat={chat}
-          working={working}
-          status={status}
-          settings={settings}
-          copy={setup || (status === null && !agentsUnknown)}
-          loading={loading}
-          blocked={blocker !== null}
-          copyPrompt={copyPrompt}
-          focusRequest={boxFocus}
-        />
+        ) : session ? (
+          <Conversation
+            key={chatId}
+            state={state}
+            chat={chat}
+            session={session}
+            name={name}
+            blocker={blocker}
+            starting={status?.state === "starting"}
+            context={context}
+          />
+        ) : (
+          <NoModel />
+        )}
+        {list || !session ? null : (
+          <div className="panel-foot chat-foot">
+            {!setup && state ? (
+              <Queue
+                chat={chat}
+                session={session}
+                queue={state.queue}
+                paused={state.paused}
+                carrier={carrierOf(state)}
+              />
+            ) : null}
+            {status && blocker ? (
+              <BlockerBanner
+                store={store}
+                status={status}
+                blocker={blocker}
+                now={now}
+                copyPrompt={copyPrompt}
+                tryAgain={() => {
+                  if (limit) setTriedAgain(limit.id);
+                  setBoxFocus((count) => count + 1);
+                }}
+              />
+            ) : status && !setup ? (
+              <NearlyNote status={status} now={now} />
+            ) : null}
+            <ChatError chat={chat} />
+            <Composer
+              store={store}
+              session={session}
+              chat={chat}
+              working={working}
+              status={status}
+              settings={settings}
+              copy={setup || (status === null && !agentsUnknown)}
+              loading={loading}
+              blocked={blocker !== null}
+              copyPrompt={copyPrompt}
+              focusRequest={boxFocus}
+            />
+          </div>
+        )}
       </div>
     </aside>
   );
 }
 
-/** The chat's name: its first message's first line. */
+function NoModel() {
+  return <p className="chat-none">Open a model to chat about it.</p>;
+}
+
 /**
- * The chat's name in its header. A name the agent gives while the chat shows comes in with a short reveal; one the chat
- * had when it loaded shows as it is. `named` is undefined until the chat loaded.
+ * Goes to the list of chats. A dot on it says another chat needs the person: sand while one waits for an answer, white
+ * once one finished unread. Before the first chat there is none.
  */
-function ChatTitle({ title, named }: { title: string; named: string | null | undefined }) {
+const BackButton = memo(function BackButton({
+  store,
+  chatId,
+  exists,
+}: {
+  store: WorkspaceStore;
+  chatId: string;
+  exists: boolean;
+}) {
+  const attention = useSelect(store.chats.state, () => store.chats.attention(chatId));
+  const any = useSelect(store.chats.state, (view) => view.all.chats.length > 0 || view.all.failed);
+  if (!exists && !any) return null;
+  const label =
+    attention === "waiting" ? "Chats, one waiting for you" : attention === "unread" ? "Chats, one finished" : "Chats";
+  return (
+    <Tip label="Chats">
+      <button
+        type="button"
+        className="ibtn ibtn-sm chat-head-btn chat-back"
+        aria-label={label}
+        onClick={() => store.showChatList()}
+      >
+        <Icon name="chevronLeft" />
+        {attention ? <span className={`chat-back-dot is-${attention}`} /> : null}
+      </button>
+    </Tip>
+  );
+});
+
+/**
+ * The chat's name in its header, which a click renames once the chat has begun. A name the agent gives while the chat
+ * shows comes in with a short reveal; one the chat had when it loaded, or the person gave it, shows as it is. `named`
+ * is undefined until the chat loaded.
+ */
+function ChatTitle({
+  title,
+  named,
+  isNew,
+  onRename,
+}: {
+  title: string;
+  named: string | null | undefined;
+  isNew: boolean;
+  onRename: (() => void) | null;
+}) {
   const before = useRef(named);
+  const lastTitle = useRef(title);
   const [revealed, setRevealed] = useState<string | null>(null);
   useEffect(() => {
-    if (before.current === null && typeof named === "string") setRevealed(named);
+    if (before.current === null && typeof named === "string" && lastTitle.current !== named) setRevealed(named);
     before.current = named;
   }, [named]);
+  useEffect(() => {
+    lastTitle.current = title;
+  });
+  const classes = ["chat-title", revealed === title ? "is-named" : "", isNew ? "is-new" : ""].filter(Boolean).join(" ");
+  if (!onRename) {
+    return (
+      <span key={title} className={classes} title={title}>
+        {title}
+      </span>
+    );
+  }
   return (
-    <span key={title} className={revealed === title ? "chat-title is-named" : "chat-title"} title={title}>
+    <button
+      key={title}
+      type="button"
+      className={`${classes} chat-title-btn`}
+      title={title}
+      aria-label={`Rename ${title}`}
+      onClick={onRename}
+    >
       {title}
+    </button>
+  );
+}
+
+/** The field that renames the chat in its header. Enter or a click elsewhere names it; Escape leaves it as it was. */
+function TitleField({ store, name }: { store: WorkspaceStore; name: string }) {
+  return (
+    <span className="chat-title chat-title-edit">
+      <NameField store={store} name={name} label="Chat name" />
     </span>
   );
 }
 
-function chatTitle(state: ChatState): string {
-  if (state.title) return state.title;
+/** The first line of the chat's first message, which names it until it has a name. */
+function firstLine(state: ChatState): string | null {
   for (const item of state.items) {
     if (item.kind !== "user") continue;
     const line = item.text.trim().split("\n")[0]?.trim();
     if (line) return line;
     if (item.comments.length > 0) return item.comments.length === 1 ? "1 comment" : `${item.comments.length} comments`;
   }
-  return "Agent chat";
+  return null;
 }
 
 function blockerOf(state: AgentStatus["state"], limitResetsAt: number | null, now: number): Blocker | null {
@@ -486,7 +610,7 @@ function Conversation({
     >
       <div className="chat-content" ref={contentRef}>
         {entries.length === 0 ? (
-          <p className="chat-empty">{name} sees this model and the comments you send with a message.</p>
+          <p className="chat-empty">{name} sees the model you have open and the comments you send with a message.</p>
         ) : null}
         {more ? <EarlierSkeleton /> : null}
         <ol className="chat-items" aria-label="Conversation">
@@ -831,7 +955,8 @@ const Composer = memo(function Composer({
   /** Counts the times the banner above asked to focus the box to write in, as once the person may send again. */
   focusRequest: number;
 }) {
-  const text = useSelect(session.state, (view) => view.chatDraft);
+  const chatId = chat.chatId;
+  const text = useSelect(store.drafts, (drafts) => drafts[chatId] ?? "");
   const review = useSelect(session.state, (view) => view.review);
   const sending = useSelect(chat.state, (view) => view.sending);
   const frozen = useSelect(chat.state, (view) => view.chat?.frozen ?? null);
@@ -857,18 +982,17 @@ const Composer = memo(function Composer({
 
   const send = async (when: "now" | "queue") => {
     if (!canSend || chat.busy() || !(await session.saveOpenEdit())) return;
-    const sent = session.state.get().chatDraft;
+    const sent = store.draft(chatId);
     if (sent.trim() === "" && drafts.length === 0) return;
     fieldRef.current?.focus();
-    session.setChatDraft("");
+    store.setDraft(chatId, "");
     const taken = await chat.send(
+      session.assetId,
       sent,
       when,
       drafts.map((comment) => comment.id),
     );
-    if (taken) return;
-    const typed = session.state.get().chatDraft;
-    session.setChatDraft(typed.trim() === "" ? sent : `${sent}\n\n${typed}`);
+    if (!taken) store.returnDraft(chatId, sent);
   };
   const promptKey = useRef<() => void>(() => undefined);
   useLayoutEffect(() => {
@@ -999,7 +1123,7 @@ const Composer = memo(function Composer({
         disabled={loading || frozen !== null}
         aria-label={copy ? "Note for the prompt" : `Message to ${name}`}
         maxLength={MAX_MESSAGE_CHARS}
-        onChange={(event) => session.setChatDraft(event.target.value)}
+        onChange={(event) => store.setDraft(chatId, event.target.value)}
         onFocus={() => {
           if (!copy && status) void store.agents.check(status.provider);
         }}

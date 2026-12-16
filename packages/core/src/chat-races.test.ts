@@ -1,257 +1,301 @@
-import { CodexProvider } from "@arcue/agents";
-import { FakeCodex, FakeRpcError } from "@arcue/agents/testing";
-import type { ChatState } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import type { AgentHost } from "./platform";
-import { HERO_REVIEW, heroFiles, openAsset, pinComment, startTestCore, type TestCore } from "./test-support";
-
-interface ChatTest extends TestCore {
-  assetId: string;
-  fakes: FakeCodex[];
-  fake(): FakeCodex;
-  state(assetId?: string): Promise<ChatState>;
-  settle(): Promise<void>;
-}
-
-async function setup(prepare?: (fake: FakeCodex) => void): Promise<ChatTest> {
-  const fakes: FakeCodex[] = [];
-  const agents: AgentHost = {
-    createProviders: ({ clock, log }) => [
-      new CodexProvider({
-        clock,
-        log,
-        clientVersion: "0.2.0",
-        start: async () => {
-          const fake = new FakeCodex();
-          fake.signedIn = true;
-          prepare?.(fake);
-          fakes.push(fake);
-          return { channel: fake.channel };
-        },
-      }),
-    ],
-  };
-  const settings = { "/app-data/settings.json": JSON.stringify({ agents: { codex: { connected: true } } }) };
-  const test = await startTestCore({ ...heroFiles(), ...settings }, { agents });
-  const assetId = await openAsset(test);
-  const settle = async () => {
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-    await test.core.idle();
-    for (let index = 0; index < 30; index++) await Promise.resolve();
-  };
-  return {
-    ...test,
-    assetId,
-    fakes,
-    fake: () => {
-      const last = fakes.at(-1);
-      if (!last) throw new Error("Codex has not started.");
-      return last;
-    },
-    state: (id = assetId) => test.window.client.query("chat.get", { assetId: id }),
-    settle,
-  };
-}
-
-async function untilIdleOf(test: ChatTest, assetId: string): Promise<ChatState> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    await test.settle();
-    test.clock.advance(100);
-    const state = await test.state(assetId);
-    if (state.status === "idle" && !state.loading) return state;
-  }
-  throw new Error("The chat did not go idle.");
-}
+import { newChatId, pump, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
+import { openAsset, pinComment } from "./test-support";
 
 describe("chat races", () => {
-  it("keeps a message that was still on its way to Codex when the model closed, as one to send again", async () => {
+  it("sends a message that was still on its way to Codex when its model closed", async () => {
     let release: (() => void) | null = null;
-    const test = await setup((fake) =>
-      fake.handle(
-        "thread/start",
-        () =>
-          new Promise((resolve) => {
-            release = () => resolve({ thread: { id: "thread-9", turns: [] }, sandbox: { type: "workspaceWrite" } });
-          }),
-      ),
-    );
-    const { assetId } = test;
-    await expect(
-      test.window.client.execute("chat.send", { assetId, text: "Go", itemId: "arcue:user:go" }),
-    ).resolves.toEqual({ delivered: "turn" });
+    const test = await setupChat({
+      prepare: (fake) =>
+        fake.handle(
+          "thread/start",
+          () =>
+            new Promise((resolve) => {
+              release = () => resolve({ thread: { id: "thread-9", turns: [] }, sandbox: { type: "workspaceWrite" } });
+            }),
+        ),
+    });
+    await expect(test.send("Go", { itemId: "arcue:user:go" })).resolves.toEqual({ delivered: "turn" });
     for (let attempt = 0; attempt < 20 && release === null; attempt++) await test.settle();
     expect(release).not.toBeNull();
-    await test.window.client.execute("asset.close", { assetId });
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
     (release as unknown as () => void)();
-    await test.settle();
-    expect(test.fake().keptCalls("turn/start")).toHaveLength(0);
-
-    const saved = JSON.parse(await test.platform.readText(`${HERO_REVIEW}/chat.json`));
-    const reopened = await openAsset(test);
-    const state = await untilIdleOf(test, reopened);
-    expect({ saved: { running: saved.running, queue: saved.queue }, items: state.items }).toMatchObject({
-      saved: { queue: [{ itemId: "arcue:user:go" }] },
-      items: [{ kind: "user", id: "arcue:user:go", failed: expect.any(String) }],
-    });
+    const state = await test.untilIdle();
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(1);
+    expect(state.items.find((item) => item.id === "arcue:user:go")).not.toHaveProperty("failed");
   });
 
-  it("keeps saving a chat opened again while the closed chat's message was still on its way to Codex", async () => {
-    let release: (() => void) | null = null;
-    const test = await setup((fake) =>
-      fake.handle(
-        "thread/start",
-        () =>
-          new Promise((resolve) => {
-            release = () => resolve({ thread: { id: "thread-9", turns: [] }, sandbox: { type: "workspaceWrite" } });
-          }),
-      ),
-    );
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Go", itemId: "arcue:user:go" });
-    for (let attempt = 0; attempt < 20 && release === null; attempt++) await test.settle();
-    expect(release).not.toBeNull();
-    await test.window.client.execute("asset.close", { assetId });
+  it("keeps a message that was still on its way to Codex when Arcue quit, as one to send again", async () => {
+    const test = await setupChat({
+      prepare: (fake) => fake.handle("thread/start", () => new Promise(() => undefined)),
+    });
+    await expect(test.send("Go", { itemId: "arcue:user:go" })).resolves.toEqual({ delivered: "turn" });
     await test.settle();
-    const reopened = await openAsset(test);
-    expect((await untilIdleOf(test, reopened)).items).toMatchObject([
-      { id: "arcue:user:go", failed: expect.any(String) },
+    const later = await restartChat(test);
+    expect(storedChat(test.sql(), test.chatId)?.head.queue).toMatchObject([{ itemId: "arcue:user:go" }]);
+    expect((await later.state()).items).toMatchObject([
+      { kind: "user", id: "arcue:user:go", failed: "Arcue closed while it sent this message to ChatGPT." },
     ]);
-    (release as unknown as () => void)();
-    await test.settle();
-    await test.window.client.execute("chat.unqueue", { assetId: reopened, id: "arcue:user:go" });
-    await test.settle();
-    expect((await test.state(reopened)).frozen).toBeNull();
-    await expect(test.platform.exists(`${HERO_REVIEW}/chat.json`)).resolves.toBe(false);
   });
 
   it("shows a message once when Codex never took it into the turn it steered, and the next turn carries it", async () => {
     let finish: () => void = () => undefined;
-    const test = await setup((fake) => {
-      fake.steerArrives = false;
-      fake.onEphemeralTurn = () => undefined;
-      fake.onTurn = (turn) => {
-        finish = () => turn.complete();
-      };
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.steerArrives = false;
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          finish = () => turn.complete();
+        };
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    expect(
-      await test.window.client.execute("chat.send", { assetId, text: "Also the tail", itemId: "arcue:user:tail" }),
-    ).toEqual({ delivered: "steer" });
+    expect(await test.send("Also the tail", { itemId: "arcue:user:tail" })).toEqual({ delivered: "steer" });
     finish();
     await test.settle();
     expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
-    const users = (await test.state()).items.filter((item) => item.kind === "user").map((item) => item.text);
-    expect(users).toEqual(["Start", "Also the tail"]);
+    expect(userTexts((await test.state()).items)).toEqual(["Start", "Also the tail"]);
   });
 
-  it("names a new chat started while the earlier chat's name was still coming", async () => {
+  it("names each chat when their names come late and out of order", async () => {
     const namings: (() => void)[] = [];
-    const test = await setup((fake) => {
-      fake.onEphemeralTurn = (turn) => {
-        namings.push(() => {
-          turn.item({ type: "agentMessage", id: `${turn.turnId}-name`, text: "A name" });
-          turn.complete();
-        });
-      };
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = (turn) => {
+          const name = namings.length === 0 ? "First" : "Second";
+          namings.push(() => {
+            turn.item({ type: "agentMessage", id: `${turn.turnId}-name`, text: name });
+            turn.complete();
+          });
+        };
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "One" });
-    await untilIdleOf(test, assetId);
-    await test.window.client.execute("chat.clear", { assetId });
-    await test.window.client.execute("chat.send", { assetId, text: "Two" });
-    await untilIdleOf(test, assetId);
-    for (const name of namings.splice(0)) name();
+    await test.send("One");
+    await test.untilIdle();
+    const other = newChatId();
+    await test.send("Two", { chatId: other });
+    await test.untilIdle(other);
+    for (const name of namings.splice(0).reverse()) name();
     await test.settle();
-    for (const name of namings.splice(0)) name();
-    await test.settle();
-    expect((await test.state()).title).toBe("A name");
+    expect((await test.state()).title).toBe("First");
+    expect((await test.state(other)).title).toBe("Second");
+    const { chats } = await test.window.client.query("chat.list", {});
+    expect(chats.map((chat) => chat.title)).toEqual(["Second", "First"]);
   });
 });
 
-describe("clearing the chat", () => {
-  it("starts the next conversation afresh after a queued message was removed while the chat was cleared", async () => {
-    const test = await setup((fake) => {
-      fake.onEphemeralTurn = () => undefined;
-    });
-    const { assetId } = test;
+describe("deleting a chat", () => {
+  it("keeps the waiting messages of a chat deleted while one was being removed, and brings them back with it", async () => {
     let hold = true;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          if (!hold) turn.complete();
+        };
+      },
+    });
+    await test.send("Start");
     await test.settle();
-    test.fake().onTurn = (turn) => {
-      if (!hold) turn.complete();
-    };
-    await untilIdleOf(test, assetId);
-    await test.window.client.execute("chat.send", { assetId, text: "Again" });
-    await test.settle();
-    await test.window.client.execute("chat.send", { assetId, text: "Later", when: "queue" });
-    await test.window.client.execute("chat.stop", { assetId });
+    await test.send("Later", { when: "queue" });
+    await test.send("Much later", { when: "queue" });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
     await test.settle();
     hold = false;
     const [queued] = (await test.state()).queue;
-    const clearing = test.window.client.execute("chat.clear", { assetId });
-    for (let index = 0; index < 10; index++) await Promise.resolve();
-    await test.window.client.execute("chat.unqueue", { assetId, id: queued?.id ?? "" });
-    await clearing;
+    const deleting = test.window.client.execute("chat.delete", { chatId: test.chatId });
+    const removing = test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: queued?.id ?? "" });
+    await deleting;
+    await removing.catch(() => undefined);
     await test.settle();
-    expect((await test.state()).items).toEqual([]);
-    await test.window.client.execute("asset.close", { assetId });
-    await test.settle();
-    const reopened = await openAsset(test);
-    const state = await untilIdleOf(test, reopened);
-    await test.window.client.execute("chat.send", { assetId: reopened, text: "Fresh start" });
-    await untilIdleOf(test, reopened);
-    expect({ items: state.items.length, resumed: test.fake().keptCalls("thread/resume").length }).toEqual({
-      items: 0,
-      resumed: 0,
-    });
+    await expect(test.send("After")).rejects.toThrow("This chat was deleted.");
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    const later = await restartChat(test);
+    const state = await later.state();
+    expect(userTexts(state.items)).toEqual(["Start"]);
+    expect(state.queue.map((entry) => entry.text)).toContain("Much later");
+    expect(state).toMatchObject({ status: "idle", paused: true });
   });
 });
 
-describe("clearing the chat while a message waits", () => {
-  it("keeps a message whose comments were already sent as a round, to send in the new conversation", async () => {
-    let refuse = true;
-    const test = await setup((fake) => {
-      fake.refuseTurn = () => (refuse ? new FakeRpcError(-32600, "refused") : null);
+describe("deleting a chat while a round saves", () => {
+  it("keeps the comments of a message whose chat was deleted, then restored, while its round saved", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onEphemeralTurn = () => undefined) });
+    await test.window.client.execute("agent.check", { provider: "codex" });
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    let release: (() => void) | null = null;
+    test.platform.beforeWrite = (path) => {
+      if (!path.includes("/rounds/") || release !== null) return;
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    await test.send("Fix", { itemId: "arcue:user:fix" });
+    for (let attempt = 0; attempt < 200 && release === null; attempt++) await Promise.resolve();
+    expect(release).not.toBeNull();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    (release as unknown as () => void)();
+    await test.settle();
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    await test.settle();
+    const review = await test.window.client.query("review.get", { assetId: test.assetId });
+    expect(review.comments.map((comment) => [comment.id, comment.status])).toEqual([[commentId, "sent"]]);
+    expect((await test.state()).items).toMatchObject([
+      { id: "arcue:user:fix", text: "Fix", comments: [commentId], round: 1, failed: expect.any(String) },
+    ]);
+    await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:fix" });
+    const after = await test.untilIdle();
+    expect(after.items.find((item) => item.id === "arcue:user:fix")).toMatchObject({
+      comments: [commentId],
+      round: 1,
     });
+    expect(after.items.find((item) => item.id === "arcue:user:fix")).not.toHaveProperty("failed");
+    const sent = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
+    expect(JSON.stringify(sent.input)).toContain("round-1");
+  });
+
+  it("keeps the comments of a message whose chat was deleted while its round saved, after a restart", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onEphemeralTurn = () => undefined) });
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    let release: (() => void) | null = null;
+    test.platform.beforeWrite = (path) => {
+      if (!path.includes("/rounds/") || release !== null) return;
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    await test.send("Fix", { itemId: "arcue:user:fix" });
+    for (let attempt = 0; attempt < 200 && release === null; attempt++) await test.settle();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    (release as unknown as () => void)();
+    await test.settle();
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    const later = await restartChat(test);
+    expect((await later.state()).items).toMatchObject([
+      { id: "arcue:user:fix", comments: [commentId], round: 1, failed: expect.any(String) },
+    ]);
+  });
+});
+
+describe("a chat let go of while it opened its conversation", () => {
+  it("opens the conversation again only once the late one closed, and goes on with it", async () => {
+    const resumed = Promise.withResolvers<void>();
+    let hold = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method) => {
+          if (method !== "thread/resume" || !hold) return undefined;
+          hold = false;
+          return resumed.promise;
+        };
+      },
+    });
+    await test.send("One");
+    await test.untilIdle();
+    const later = await restartChat(test);
+    hold = true;
+    await later.send("Two", { itemId: "arcue:user:two" });
+    for (let attempt = 0; attempt < 50 && hold; attempt++) await test.settle();
+    expect(hold).toBe(false);
+    await later.window.client.execute("chat.delete", { chatId: test.chatId });
+    await later.window.client.execute("chat.restore", { chatId: test.chatId });
+    expect((await later.state()).items.at(-1)).toMatchObject({ id: "arcue:user:two", failed: expect.any(String) });
+    const resuming = later.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:two" });
+    await pump(test);
+    expect(test.fake().keptCalls("thread/resume")).toHaveLength(1);
+    resumed.resolve();
+    await resuming;
+    const state = await later.untilIdle();
+    expect({ frozen: state.frozen, texts: userTexts(state.items), last: state.items.at(-1) }).toEqual({
+      frozen: null,
+      texts: ["One", "Two"],
+      last: expect.objectContaining({ kind: "turn", outcome: "completed" }),
+    });
+    expect(state.items.find((item) => item.id === "arcue:user:two")).not.toHaveProperty("failed");
+    const methods = test
+      .fake()
+      .sent.flatMap((message) => (typeof message.method === "string" ? [message.method] : []))
+      .filter((method) => method.startsWith("thread/"));
+    expect(methods.filter((method) => method !== "thread/start")).toEqual([
+      "thread/resume",
+      "thread/unsubscribe",
+      "thread/resume",
+    ]);
+  });
+});
+
+describe("closing the model while a round saves", () => {
+  it("sends the comments of a message whose model closed while its round was saving", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onEphemeralTurn = () => undefined) });
     const { assetId } = test;
-    await test.core.client.execute("comment.create", pinComment(assetId, "The thumb bends outward."));
-    await test.window.client.execute("chat.send", { assetId, text: "Fix", itemId: "arcue:user:fix" });
-    await untilIdleOf(test, assetId);
-    await expect(test.window.client.execute("chat.unqueue", { assetId, id: "arcue:user:fix" })).rejects.toThrow(
-      "already saved as sent",
-    );
-    await test.window.client.execute("chat.clear", { assetId });
-    const cleared = await test.state();
-    expect(cleared.items).toMatchObject([{ id: "arcue:user:fix", round: 1, failed: expect.any(String) }]);
-    expect(cleared.paused).toBe(true);
-    refuse = false;
-    await test.window.client.execute("chat.resume", { assetId, itemId: "arcue:user:fix" });
-    await untilIdleOf(test, assetId);
-    const starts = test.fake().keptCalls("turn/start");
-    expect(starts.at(-1)?.params).toMatchObject({ clientUserMessageId: "arcue:round-1" });
-    expect(test.fake().keptCalls("thread/start")).toHaveLength(2);
-    const review = await test.window.client.query("review.get", { assetId });
-    expect(review.rounds.map((round) => round.number)).toEqual([1]);
+    await test.window.client.execute("agent.check", { provider: "codex" });
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(assetId));
+    let release: (() => void) | null = null;
+    test.platform.beforeWrite = (path) => {
+      if (!path.includes("/rounds/") || release !== null) return;
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    await test.send("Fix", { itemId: "arcue:user:fix" });
+    for (let attempt = 0; attempt < 200 && release === null; attempt++) await Promise.resolve();
+    expect(release).not.toBeNull();
+    const closing = test.window.client.execute("asset.close", { assetId });
+    for (let index = 0; index < 5; index++) await Promise.resolve();
+    (release as unknown as () => void)();
+    await closing;
+    const state = await test.untilIdle();
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(1);
+    expect(state.items.find((item) => item.id === "arcue:user:fix")).toMatchObject({
+      comments: [commentId],
+      round: 1,
+    });
+    expect(state.items.find((item) => item.id === "arcue:user:fix")).not.toHaveProperty("failed");
+    const reopened = await openAsset(test);
+    const review = await test.window.client.query("review.get", { assetId: reopened });
+    expect(review.rounds.map((round) => round.comments.length)).toEqual([1]);
+  });
+
+  it("says why a message with only comments could not go when its model closed before it did", async () => {
+    const test = await setupChat({ prepare: (fake) => (fake.onTurn = () => undefined) });
+    await test.send("Start");
+    await test.settle();
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("", { when: "queue" });
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.window.client.execute("chat.stop", { chatId: test.chatId });
+    await test.settle();
+    await test.window.client.execute("chat.resume", { chatId: test.chatId });
+    await test.settle();
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(1);
+    expect((await test.state()).items.at(-1)).toMatchObject({
+      kind: "user",
+      text: "",
+      failed: "Hero.fbx closed before this message went. Open it to send its comments.",
+    });
   });
 });
 
 describe("the queue", () => {
   it("never starts a turn for a queued message left with no text and no comments", async () => {
     const finishes: (() => void)[] = [];
-    const test = await setup((fake) => {
-      fake.onEphemeralTurn = () => undefined;
-      fake.onTurn = (turn) => {
-        finishes.push(() => turn.complete());
-      };
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.onTurn = (turn) => {
+          finishes.push(() => turn.complete());
+        };
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("chat.send", { assetId, text: "Start" });
+    await test.send("Start");
     await test.settle();
-    await test.core.client.execute("comment.create", pinComment(assetId));
-    await test.window.client.execute("chat.send", { assetId, text: "Also the tail", when: "queue" });
-    await test.window.client.execute("chat.send", { assetId, text: "", when: "queue" });
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("Also the tail", { when: "queue" });
+    await test.send("", { when: "queue" });
     for (let index = 0; index < 6; index++) {
       finishes.shift()?.();
       await test.settle();
@@ -264,42 +308,72 @@ describe("the queue", () => {
       .map((call) => (call.params as { input: { text?: string }[] }).input[0]?.text ?? null);
     expect(firstTexts).toEqual(["Start", "Also the tail"]);
     const state = await test.state();
-    expect({ queue: state.queue, users: state.items.filter((item) => item.kind === "user").length }).toEqual({
+    expect({ queue: state.queue, users: userTexts(state.items) }).toEqual({
       queue: [],
-      users: 2,
+      users: ["Start", "Also the tail"],
     });
   });
-});
 
-describe("closing the model while a round saves", () => {
-  it("keeps the comments of a message whose model closed while its round was saving", async () => {
-    const test = await setup((fake) => {
-      fake.onEphemeralTurn = () => undefined;
+  it("sends a message with its text when another chat took the model's comments at the same moment", async () => {
+    const held: (() => void)[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method, params) => {
+          if (method !== "thread/start" || params.ephemeral === true) return undefined;
+          const { promise, resolve } = Promise.withResolvers<void>();
+          held.push(resolve);
+          return promise;
+        };
+      },
     });
-    const { assetId } = test;
-    await test.window.client.execute("agent.check", { provider: "codex" });
-    await test.settle();
-    await test.core.client.execute("comment.create", pinComment(assetId));
-    let release: (() => void) | null = null;
-    test.platform.beforeWrite = (path) => {
-      if (!path.includes("/rounds/") || release !== null) return;
-      return new Promise<void>((resolve) => {
-        release = resolve;
-      });
-    };
-    await test.window.client.execute("chat.send", { assetId, text: "Fix", itemId: "arcue:user:fix" });
-    for (let attempt = 0; attempt < 200 && release === null; attempt++) await Promise.resolve();
-    expect(release).not.toBeNull();
-    const closing = test.window.client.execute("asset.close", { assetId });
-    for (let index = 0; index < 5; index++) await Promise.resolve();
-    (release as unknown as () => void)();
-    await closing;
-    await test.settle();
-    expect(test.fake().keptCalls("turn/start")).toHaveLength(0);
-    const reopened = await openAsset(test);
-    const state = await untilIdleOf(test, reopened);
-    const review = await test.window.client.query("review.get", { assetId: reopened });
-    expect(review.rounds.map((round) => round.comments.length)).toEqual([1]);
-    expect(state.items.find((item) => item.id === "arcue:user:fix")).toMatchObject({ failed: expect.any(String) });
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(test.assetId));
+    const other = newChatId();
+    const first = test.send("Fix the thumb");
+    const second = test.send("Fix the tail", { chatId: other });
+    for (let attempt = 0; attempt < 50 && held.length < 2; attempt++) await test.settle();
+    expect(held).toHaveLength(2);
+    for (const release of held) release();
+    expect([await first, await second]).toEqual([{ delivered: "turn" }, { delivered: "turn" }]);
+    const users = [await test.untilIdle(), await test.untilIdle(other)].map((state) =>
+      state.items.find((item) => item.kind === "user"),
+    );
+    for (const user of users) expect(user).not.toHaveProperty("failed");
+    expect(users.map((user) => (user?.kind === "user" ? user.comments : null)).sort()).toEqual([[], [commentId]]);
+    expect(test.fake().keptCalls("turn/start")).toHaveLength(2);
+  });
+
+  it("keeps a message with no text whose comments another chat sent first, with why, and sends no turn for it", async () => {
+    const opened = Promise.withResolvers<void>();
+    let held = false;
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onEphemeralTurn = () => undefined;
+        fake.beforeAnswer = (method, params) => {
+          if (method !== "thread/start" || params.ephemeral === true || held) return undefined;
+          held = true;
+          return opened.promise;
+        };
+      },
+    });
+    await test.core.client.execute("comment.create", pinComment(test.assetId));
+    await test.send("", { itemId: "arcue:user:only-comments" });
+    for (let attempt = 0; attempt < 50 && !held; attempt++) await test.settle();
+    expect(held).toBe(true);
+    const other = newChatId();
+    await test.send("Fix the thumb", { chatId: other });
+    await test.untilIdle(other);
+    opened.resolve();
+    const state = await test.untilIdle();
+    expect(state.items).toMatchObject([
+      { id: "arcue:user:only-comments", comments: [], failed: "Write a message or add comments to send." },
+    ]);
+    const otherState = await test.untilIdle(other);
+    expect(otherState.items[0]).toMatchObject({ text: "Fix the thumb", round: 1 });
+    const started = test
+      .fake()
+      .keptCalls("turn/start")
+      .map((call) => (call.params as { threadId: string }).threadId);
+    expect(started).toHaveLength(1);
   });
 });

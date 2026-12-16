@@ -1,4 +1,4 @@
-import type { ChatStatus, ConnectionState } from "@arcue/protocol";
+import type { ConnectionState } from "@arcue/protocol";
 import type { CreateViewport } from "@arcue/viewport";
 import { Tooltip } from "radix-ui";
 import type { ReactNode } from "react";
@@ -7,8 +7,7 @@ import { handleCopyKey, handleShortcut, isChatKey } from "../shortcuts";
 import { watchSlowness } from "../slowness";
 import { keepSpinnersInStep } from "../spinners";
 import type { AssetSession } from "../store/asset-session";
-import { type ChatSession, type ChatView, EMPTY_CHAT_VIEW } from "../store/chat";
-import { Store, useSelect } from "../store/observable";
+import { useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { ChatPanel } from "./ChatPanel";
 import { CommentsPanel } from "./CommentsPanel";
@@ -113,9 +112,7 @@ export function Workspace(props: WorkspaceProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [store, agents]);
 
-  const toggle = agents ? (
-    <ChatToggle store={store} assetId={activeAsset?.assetId ?? null} open={chatOpen} focus={toggleFocus} />
-  ) : null;
+  const toggle = agents ? <ChatToggle store={store} open={chatOpen} focus={toggleFocus} /> : null;
   const end =
     titleBarEnd || (toggle && !chatOpen) ? (
       <>
@@ -170,26 +167,7 @@ export function Workspace(props: WorkspaceProps) {
               />
             ) : null}
           </div>
-          {toggle && chatOpen ? (
-            activeAsset ? (
-              <ChatPanel
-                key={activeAsset.assetId}
-                store={store}
-                session={activeAsset}
-                chat={store.chat(activeAsset.assetId)}
-                toggle={toggle}
-                now={now}
-              />
-            ) : (
-              <aside className="chat-column" aria-label="Agent chat">
-                <div className="chat-head">
-                  <span className="chat-title">Agent chat</span>
-                  {toggle}
-                </div>
-                <p className="chat-none">Open a model to chat about it.</p>
-              </aside>
-            )
-          ) : null}
+          {toggle && chatOpen ? <ChatPanel store={store} session={activeAsset} toggle={toggle} now={now} /> : null}
         </div>
         <ToastView store={store} />
         <CopySheet store={store} />
@@ -201,27 +179,21 @@ export function Workspace(props: WorkspaceProps) {
 
 /**
  * Shows or hides the agent chat. It is the last button of the tabs row: in the chat's header while the chat shows, at the
- * title bar's end while it is hidden. It carries the mark of the visible model's chat: a spinner while the agent works,
- * a dot while it waits for the person.
+ * title bar's end while it is hidden. It carries the mark of the window's chat: a spinner while the agent works, a dot
+ * while it waits for the person. Until the window read the chat, as while it stays hidden after a restart, the list
+ * tells.
  */
-function ChatToggle({
-  store,
-  assetId,
-  open,
-  focus,
-}: {
-  store: WorkspaceStore;
-  assetId: string | null;
-  open: boolean;
-  focus: { current: boolean };
-}) {
+function ChatToggle({ store, open, focus }: { store: WorkspaceStore; open: boolean; focus: { current: boolean } }) {
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!focus.current) return;
     focus.current = false;
     ref.current?.focus();
   }, [focus]);
-  const status = useChatStatus(assetId === null ? null : store.chat(assetId));
+  const chatId = useSelect(store.state, (state) => state.chat.id);
+  const read = useSelect(store.chat(chatId).state, (view) => view.chat?.status ?? null);
+  const listed = useSelect(store.chats.state, () => store.chats.summary(chatId)?.status ?? null);
+  const status = read ?? listed ?? "idle";
   const label =
     status === "waiting" ? "Agent chat, waiting for you" : status === "working" ? "Agent chat, working" : "Agent chat";
   return (
@@ -244,12 +216,6 @@ function ChatToggle({
       </button>
     </Tip>
   );
-}
-
-const IDLE_CHAT = new Store<ChatView>(EMPTY_CHAT_VIEW);
-
-function useChatStatus(chat: ChatSession | null): ChatStatus {
-  return useSelect(chat?.state ?? IDLE_CHAT, (view) => view.chat?.status ?? "idle");
 }
 
 function AssetView({
@@ -277,8 +243,8 @@ function AssetView({
   const rootRef = useRef<HTMLElement>(null);
   const hasNote = useSelect(session.state, (view) => view.note !== "");
   useEffect(() => {
-    if (agentChat && hasNote) session.moveNoteToChat();
-  }, [agentChat, hasNote, session]);
+    if (agentChat && hasNote) store.moveNoteToChat(session);
+  }, [agentChat, hasNote, session, store]);
   useEffect(() => {
     if (!active) return;
     let spaceUsed = false;

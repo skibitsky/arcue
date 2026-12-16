@@ -112,9 +112,12 @@ export const agentStatusSchema = z.object({
 
 const itemIdSchema = z.string().min(1);
 
+/** The id of a chat: "chat_" and a lowercase ULID. A window picks it for a new chat, which starts with its first message. */
+export const chatIdSchema = z.string().regex(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
+
 /**
- * The version of the chat files in a review folder. A build that adds a chat item kind or a field raises it, so that an
- * older build leaves a newer chat as it is instead of dropping what it can't read.
+ * The version of a chat's head and blocks in Arcue's database. A build that adds a chat item kind or a field raises it,
+ * so that an older build leaves a newer chat as it is instead of dropping what it can't read.
  */
 export const CHAT_FORMAT = 2;
 
@@ -225,6 +228,31 @@ export const chatStateSchema = z.object({
   frozen: z.string().nullable().default(null),
 });
 
+/** A model a chat worked on, as the list of chats names it. */
+export const chatModelSchema = z.object({
+  /** The model's file name, such as "Hero.fbx". */
+  name: z.string(),
+  /** The model's absolute path where Arcue last saw it, which opens it again. */
+  path: z.string(),
+});
+
+/** A chat as the list of chats shows it, without its conversation. */
+export const chatSummarySchema = z.object({
+  id: chatIdSchema,
+  /** The chat's name, the person's or the one the agent gave it; null until it has one. */
+  title: z.string().nullable(),
+  /** The start of the chat's first message, which the list shows until the chat has a name. */
+  preview: z.string(),
+  provider: agentProviderIdSchema,
+  status: chatStatusSchema,
+  /** True when the agent finished, stopped or asked something since a window last showed the chat. */
+  unread: z.boolean(),
+  /** The models the chat worked on, the latest first. */
+  models: z.array(chatModelSchema),
+  /** When the chat last changed: a message, the agent's reply or the end of its turn, in milliseconds since the Unix epoch. */
+  updatedAt: z.number(),
+});
+
 /** One change to a chat, as the core sends them in order. */
 export const chatChangeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("item"), item: chatItemSchema }),
@@ -263,6 +291,8 @@ export type ChatStatus = z.output<typeof chatStatusSchema>;
 export type ChatState = z.output<typeof chatStateSchema>;
 export type ChatChange = z.output<typeof chatChangeSchema>;
 export type ChatAnswer = z.output<typeof chatAnswerSchema>;
+export type ChatModel = z.output<typeof chatModelSchema>;
+export type ChatSummary = z.output<typeof chatSummarySchema>;
 
 /**
  * The model and effort an agent uses: the person's choices while the agent offers them, else its defaults. The effort is

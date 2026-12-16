@@ -41,6 +41,48 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
       CREATE INDEX asset_path ON asset (path);
     `),
+  (db) =>
+    db.exec(`
+      CREATE TABLE chat (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project (id),
+        title TEXT,
+        preview TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        agent_thread TEXT,
+        status TEXT NOT NULL CHECK (status IN ('idle', 'working', 'waiting')),
+        driver TEXT,
+        driven_at INTEGER,
+        needed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        read_at INTEGER,
+        deleted_at INTEGER,
+        revision INTEGER NOT NULL,
+        changed INTEGER NOT NULL,
+        changed_by TEXT,
+        head TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX chat_list ON chat (project_id, updated_at DESC, id DESC) WHERE deleted_at IS NULL;
+      CREATE INDEX chat_changed ON chat (changed);
+      CREATE INDEX chat_driven ON chat (driven_at) WHERE driver IS NOT NULL;
+      CREATE TABLE chat_block (
+        chat_id TEXT NOT NULL REFERENCES chat (id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        items TEXT NOT NULL,
+        PRIMARY KEY (chat_id, seq)
+      ) STRICT;
+      CREATE TABLE chat_model (
+        chat_id TEXT NOT NULL REFERENCES chat (id) ON DELETE CASCADE,
+        asset_id TEXT NOT NULL,
+        first_at INTEGER NOT NULL,
+        last_at INTEGER NOT NULL,
+        briefed_version TEXT,
+        PRIMARY KEY (chat_id, asset_id)
+      ) STRICT;
+      CREATE INDEX chat_model_asset ON chat_model (asset_id, last_at DESC);
+    `),
 ];
 
 /** Why a database takes no writes, as a write that it refuses says to the person. */
@@ -96,6 +138,7 @@ export class ArcueDatabase {
    * does one whose backup or migration failed, which stays on the schema before the migration that failed.
    */
   static open(db: Database, options: DatabaseOptions): ArcueDatabase {
+    db.exec("PRAGMA foreign_keys = ON");
     const warn = (message: string) => (options.warn ?? options.log)(message);
     const migrations = options.migrations ?? MIGRATIONS;
     const latest = migrations.length;

@@ -139,7 +139,7 @@ describe("ArcueDatabase", () => {
 
   it("backs up a database that holds a schema before each migration, keeping the newest backups", () => {
     const path = newFile();
-    ArcueDatabase.open(openTestDatabase(path), options).close();
+    ArcueDatabase.open(openTestDatabase(path), { ...options, migrations: migrationsAdding() }).close();
     const logged: string[] = [];
     const open = (...added: string[]) =>
       ArcueDatabase.open(openTestDatabase(path), {
@@ -176,7 +176,7 @@ describe("ArcueDatabase", () => {
     const raw = openTestDatabase(path);
     raw.exec("CREATE TABLE notes (text TEXT)");
     raw.close();
-    const db = ArcueDatabase.open(openTestDatabase(path), options);
+    const db = ArcueDatabase.open(openTestDatabase(path), { ...options, migrations: migrationsAdding() });
     expect(testBackups(path)).toEqual(["arcue-schema-0-backup.db"]);
     expect(tables(db)).toEqual(["asset", "notes", "project"]);
     db.close();
@@ -184,7 +184,7 @@ describe("ArcueDatabase", () => {
 
   it("leaves the schema before a migration that throws, and opens read only", () => {
     const path = newFile();
-    ArcueDatabase.open(openTestDatabase(path), options).close();
+    ArcueDatabase.open(openTestDatabase(path), { ...options, migrations: migrationsAdding() }).close();
     const warned: string[] = [];
     const migrations: Migration[] = [
       ...migrationsAdding("chat"),
@@ -216,7 +216,7 @@ describe("ArcueDatabase", () => {
 
   it("changes no schema it could not back up, and opens read only", () => {
     const path = newFile();
-    ArcueDatabase.open(openTestDatabase(path), options).close();
+    ArcueDatabase.open(openTestDatabase(path), { ...options, migrations: migrationsAdding() }).close();
     const raw = openTestDatabase(path);
     const failing: Database = {
       ...raw,
@@ -276,7 +276,7 @@ describe("starting the database", () => {
 
   it("backs up and migrates once when two cores start together", async () => {
     const path = newFile();
-    ArcueDatabase.open(openTestDatabase(path), options).close();
+    ArcueDatabase.open(openTestDatabase(path), { ...options, migrations: migrationsAdding() }).close();
     const { platform, counts } = platformOn(path);
     let migrated = 0;
     const migrations: Migration[] = [
@@ -299,7 +299,7 @@ describe("starting the database", () => {
 
   it("reads the schema once it holds the lock, so a core that waited on another core's migration does no backup", async () => {
     const path = newFile();
-    ArcueDatabase.open(openTestDatabase(path), options).close();
+    ArcueDatabase.open(openTestDatabase(path), { ...options, migrations: migrationsAdding() }).close();
     const { platform, counts } = platformOn(path);
     const migrations = migrationsAdding("chat");
     const unlock = await platform.lock(platform.appDataDir, DATABASE_LOCK);
@@ -325,13 +325,13 @@ describe("starting the database", () => {
     const older = startDatabase(platform, {
       log: () => undefined,
       warn: (message) => warned.push(message),
-      migrations: migrationsAdding("chat"),
+      migrations: [...MIGRATIONS, (next) => next.exec("CREATE TABLE later (id TEXT) STRICT")],
     });
     await Promise.resolve();
     clock.advance(1000);
     const db = await older;
     expect(db?.readOnly).toBe("Another Arcue was updating its data as this one started. Restart Arcue to use it.");
-    expect(db?.get("PRAGMA user_version")).toEqual({ user_version: 1 });
+    expect(db?.get("PRAGMA user_version")).toEqual({ user_version: MIGRATIONS.length });
     expect(counts.backups).toBe(0);
     expect(warned[0]).toMatch(/^Arcue's database opens without its lock: /);
     db?.close();

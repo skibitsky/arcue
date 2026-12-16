@@ -222,7 +222,7 @@ describe.skipIf(process.platform === "win32")("updating the desktop app", () => 
         if (!asset) return null;
         return (await relaunchedCore.client.query("viewState.get", { assetId: asset.assetId })) as ViewState | null;
       };
-      await expect.poll(reopened, { timeout: 30_000 }).toMatchObject({ clip: "Armature|Walk", frame: 14, chat: NOTE });
+      await expect.poll(reopened, { timeout: 30_000 }).toMatchObject({ clip: "Armature|Walk", frame: 14 });
 
       const shown = await relaunchedWindow();
       try {
