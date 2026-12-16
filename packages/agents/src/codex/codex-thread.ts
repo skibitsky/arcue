@@ -100,6 +100,11 @@ export class CodexThread implements AgentThread {
   readonly #givenBack = new WeakSet<AgentInput>();
   /** The chat ids of summaries Codex started in the running turn and has not finished. */
   readonly #compacting = new Set<string>();
+  /**
+   * Steps shown as running only because Codex started them, with how they looked as it started them, until it completes
+   * them. One it never completes, as after a retry, ends as it started rather than as a step that didn't finish.
+   */
+  readonly #startedOnly = new Map<string, ChatItem>();
   #turnId: string | null = null;
   /** When the running turn started, on the host's clock. */
   #turnStartedAt: number | null = null;
@@ -387,8 +392,14 @@ export class CodexThread implements AgentThread {
         if (raw.type === "fileChange") this.#changes.set(raw.id, changedPaths(raw));
         const item = chatItemOf(raw, this.#tools);
         if (!item) return;
-        const running = method === "item/started" && item.kind === "step" && item.state === "done";
-        this.#emit({ type: "item", item: running ? { ...item, id, state: "running" } : { ...item, id } });
+        const shown = { ...item, id };
+        this.#startedOnly.delete(id);
+        if (method === "item/started" && shown.kind === "step" && shown.state === "done") {
+          this.#startedOnly.set(id, shown);
+          this.#emit({ type: "item", item: { ...shown, state: "running" } });
+          return;
+        }
+        this.#emit({ type: "item", item: shown });
         return;
       }
       case "item/agentMessage/delta": {
@@ -599,6 +610,8 @@ export class CodexThread implements AgentThread {
       this.#emit({ type: "item", item: compaction(id, outcome === "completed" ? "done" : "stopped") });
     }
     this.#compacting.clear();
+    for (const item of this.#startedOnly.values()) this.#emit({ type: "item", item });
+    this.#startedOnly.clear();
     const unsent = this.#echoesTags ? [...this.#steers.values()] : [];
     for (const input of unsent) this.#givenBack.add(input);
     this.#steers.clear();
