@@ -304,8 +304,11 @@ export class ChatService {
   readonly #tools: ToolServer | null;
   readonly #settingsPath: string;
   readonly #trace: ChatTrace;
-  /** Numbers the batches of changes of every chat, so a chat that opens again goes on from where windows are. */
-  #version = 0;
+  /**
+   * The version of each chat this core let go of, so its batches of changes go on from where windows are when it opens
+   * again: each chat numbers its own, one after another.
+   */
+  readonly #versions = new Map<string, number>();
   /** The chats whose write waits for the end of the moment, so the changes of one moment are one write. */
   readonly #writing = new Set<Chat>();
   #flushing: Promise<void> | null = null;
@@ -333,7 +336,7 @@ export class ChatService {
    */
   get(chatId: string): ChatState {
     let chat = this.#current(chatId, false, true);
-    if (chat === null) return this.#empty();
+    if (chat === null) return this.#empty(chatId);
     if (chat.logged.size > KEPT_ITEMS && !chat.following && chat.frozen === null && this.#settled(chat)) {
       chat = this.#reload(chat);
     }
@@ -702,7 +705,7 @@ export class ChatService {
       serial: new Serial(),
       tasks: 0,
       state: {
-        version: this.#version,
+        version: this.#versions.get(chatId) ?? 0,
         provider: provider.id,
         status: "idle",
         startedAt: null,
@@ -759,23 +762,23 @@ export class ChatService {
     };
   }
 
-  #empty(): ChatState {
+  /** An empty new chat, as a chat id no chat has shows; with `why`, one that takes no messages, which says why. */
+  #empty(chatId: string, why: string | null = this.#store?.readOnly ?? null): ChatState {
     const provider = this.#options.providers[0];
     if (!provider) throw new ArcueError("unavailable", UNAVAILABLE);
-    const readOnly = this.#store?.readOnly ?? null;
     return {
-      version: this.#version,
+      version: this.#versions.get(chatId) ?? 0,
       provider: provider.id,
       status: "idle",
       startedAt: null,
-      items: readOnly === null ? [] : [frozenNotice(readOnly, "warning")],
+      items: why === null ? [] : [frozenNotice(why, "warning")],
       queue: [],
       paused: false,
       loading: false,
       retrying: null,
       title: null,
       earlier: null,
-      frozen: readOnly,
+      frozen: why,
     };
   }
 
@@ -1671,9 +1674,9 @@ export class ChatService {
     if (chat.buffered.length === 0 || chat.closed) return;
     const changes = chat.buffered;
     chat.buffered = [];
-    this.#version++;
-    chat.state = { ...chat.state, version: this.#version };
-    this.#options.changed(chat.id, this.#version, changes);
+    const version = chat.state.version + 1;
+    chat.state = { ...chat.state, version };
+    this.#options.changed(chat.id, version, changes);
   }
 
   /**
@@ -1896,6 +1899,7 @@ export class ChatService {
       this.#write(chat, true);
     }
     this.#flush(chat);
+    this.#versions.set(chat.id, chat.state.version);
     chat.closed = true;
     chat.ended.resolve();
     this.#writing.delete(chat);
