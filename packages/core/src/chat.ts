@@ -530,11 +530,12 @@ export class ChatService {
     if (removed) this.#options.removed(chatId);
   }
 
+  /** Brings a deleted chat back into the list, and windows that show it see it take messages again. */
   restore(chatId: string): void {
     const store = this.#writableStore();
     if (!store.restore(chatId)) return;
     const chat = this.#chats.get(chatId);
-    if (chat) chat.deleted = false;
+    if (chat) this.#undeleted(chat);
     this.#announce(store, chatId);
   }
 
@@ -657,16 +658,28 @@ export class ChatService {
       this.#release(chat, true);
       return null;
     }
-    if (!check.deleted) chat.deleted = false;
-    if (check.title !== null && check.title !== chat.state.title) {
-      chat.stopNaming?.();
-      chat.state = { ...chat.state, title: check.title };
-      this.#push(chat, { type: "title", title: check.title });
+    const held = !check.deleted && chat.deleted ? this.#undeleted(chat) : chat;
+    if (check.title !== null && check.title !== held.state.title) {
+      held.stopNaming?.();
+      held.state = { ...held.state, title: check.title };
+      this.#push(held, { type: "title", title: check.title });
     }
-    if (!this.#outdated(chat, check, reopen)) return chat;
-    if (this.#settled(chat)) return this.#reload(chat);
-    if (check.revision !== chat.revision) this.#conflict(chat);
-    return chat;
+    if (!this.#outdated(held, check, reopen)) return held;
+    if (this.#settled(held)) return this.#reload(held);
+    if (check.revision !== held.revision) this.#conflict(held);
+    return held;
+  }
+
+  /**
+   * A chat this core held as deleted came back: it opens again, so that it takes messages, once nothing of it runs,
+   * which the next look finds.
+   */
+  #undeleted(chat: Chat): Chat {
+    if (chat.frozen !== DELETED) {
+      chat.deleted = false;
+      return chat;
+    }
+    return this.#settled(chat) ? this.#reload(chat) : chat;
   }
 
   /** Whether another core changed the chat since this one read it, as far as this one shows it. */
@@ -861,6 +874,7 @@ export class ChatService {
     chat.queue = head.queue.map((entry) => ({ ...entry, id: this.#id("queued") }));
     const driver = record.driver;
     const following =
+      !chat.deleted &&
       record.status !== "idle" &&
       driver !== null &&
       driver !== store.core &&
@@ -886,6 +900,10 @@ export class ChatService {
       paused: chat.queue.length > 0,
     };
     chat.state = { ...chat.state, items: [...chat.state.items, ...this.#unsent(chat)] };
+    if (chat.deleted) {
+      this.#freeze(chat, DELETED, "info");
+      return chat;
+    }
     if (store.readOnly !== null) {
       this.#freeze(chat, store.readOnly);
       return chat;

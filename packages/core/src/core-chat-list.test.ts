@@ -124,6 +124,47 @@ describe("chats by id", () => {
     expect(test.fake().calls("thread/resume").at(-1)?.params).toMatchObject({ threadId: "thread-1" });
   });
 
+  it("shows a deleted chat as deleted, taking no messages, also after a restart, until it comes back", async () => {
+    const deleted = "This chat was deleted.";
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    await test.settle();
+    expect(await test.state()).toMatchObject({ frozen: deleted });
+    const later = await restartChat(test);
+    const resets: (string | null)[] = [];
+    later.window.client.subscribe("chat.changed", ({ chatId, changes }) => {
+      for (const change of changes)
+        if (chatId === test.chatId && change.type === "reset") resets.push(change.state.frozen);
+    });
+    const state = await later.state();
+    expect(userTexts(state.items)).toEqual(["One"]);
+    expect(state).toMatchObject({ frozen: deleted, status: "idle" });
+    expect(state.items.at(-1)).toMatchObject({ kind: "notice", text: deleted });
+    await expect(later.send("Two")).rejects.toMatchObject({ code: "conflict", message: deleted });
+    await later.window.client.execute("chat.restore", { chatId: test.chatId });
+    expect(resets).toEqual([null]);
+    expect((await later.state()).frozen).toBeNull();
+    await later.send("Two");
+    expect(userTexts((await later.untilIdle()).items)).toEqual(["One", "Two"]);
+  });
+
+  it("opens a chat it shows as deleted again once another core brings it back", async () => {
+    const test = await setupChat();
+    await test.send("One");
+    await test.untilIdle();
+    await test.window.client.execute("chat.delete", { chatId: test.chatId });
+    const second = await secondChatCore(test);
+    expect((await second.state()).frozen).toBe("This chat was deleted.");
+    await test.window.client.execute("chat.restore", { chatId: test.chatId });
+    await pump(test, 1_000, 3);
+    await test.settle();
+    expect((await second.state()).frozen).toBeNull();
+    await second.send("Two");
+    expect(userTexts((await second.untilIdle()).items)).toEqual(["One", "Two"]);
+  });
+
   it("marks a chat unread when the agent finishes, stops, fails or asks, until a window shows it", async () => {
     let script: TurnScript | null = null;
     const test = await setupChat({
