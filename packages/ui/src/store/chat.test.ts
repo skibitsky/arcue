@@ -212,6 +212,7 @@ describe("AgentsStore", () => {
           installable: false,
           bundled: false,
           ownSignIn: false,
+          windowsSandbox: null,
         },
       ],
     });

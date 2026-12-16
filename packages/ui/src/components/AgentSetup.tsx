@@ -7,15 +7,18 @@ import { Icon } from "./Icon";
 
 /**
  * What the chat shows until an agent is set up: what it does, and a card to connect each agent. While `adopting`, the
- * core takes a sign-in the agent's other apps share by itself once the agent reports one.
+ * core takes a sign-in the agent's other apps share by itself once the agent reports one. Once `connected`, the card
+ * asks for what Windows needs to allow, if anything.
  */
 export function AgentSetup({
   agents,
   status,
+  connected,
   adopting,
 }: {
   agents: AgentsStore;
   status: AgentStatus | null;
+  connected: boolean;
   adopting: boolean;
 }) {
   return (
@@ -23,7 +26,13 @@ export function AgentSetup({
       <div className="chat-setup">
         <h2 className="chat-setup-title">Chat with an agent about this model</h2>
         <p className="chat-setup-sub">It sees your comments, the frame and the camera, and can save new versions.</p>
-        {status ? <SetupCard agents={agents} status={status} adopting={adopting} /> : null}
+        {status ? (
+          connected && status.windowsSandbox !== null ? (
+            <WindowsSandbox agents={agents} status={status} />
+          ) : (
+            <SetupCard agents={agents} status={status} adopting={adopting} />
+          )
+        ) : null}
         {COMING_AGENTS.map((agent) => (
           <div key={agent.name} className="chat-card chat-later">
             <div className="chat-card-head">
@@ -100,6 +109,67 @@ function SetupCard({ agents, status, adopting }: { agents: AgentsStore; status: 
       >
         Continue with {info.account}
       </button>
+    </section>
+  );
+}
+
+/** The agent's one-time Windows sandbox setup, in which Windows asks the person to allow it. */
+function WindowsSandbox({ agents, status }: { agents: AgentsStore; status: AgentStatus }) {
+  const { provider, name } = status;
+  const info = agentInfo(provider);
+  const why = (
+    <p className="chat-card-text chat-faint">
+      Windows asks once, so {name} can change files only in your model's folder.
+    </p>
+  );
+  const notNow = (label: string) => (
+    <button type="button" className="chat-btn is-quiet" onClick={() => void agents.skipWindowsSandbox(provider)}>
+      {label}
+    </button>
+  );
+  return (
+    <section className="chat-card" aria-label={name} aria-busy={status.windowsSandbox === "running"}>
+      <div className="chat-card-head">
+        <b>{name}</b>
+        <span className="chat-faint">{info.company}</span>
+      </div>
+      {status.windowsSandbox === "running" ? (
+        <>
+          <div className="chat-wait" role="status">
+            <span className="chat-spin" />
+            Click Yes in the Windows prompt
+          </div>
+          {why}
+          <div className="chat-btns">{notNow("Cancel")}</div>
+        </>
+      ) : status.windowsSandbox === "failed" ? (
+        <>
+          <p className="chat-alert-line" role="alert">
+            <Icon name="alert" />
+            <span>Windows didn't finish setting it up.</span>
+          </p>
+          {why}
+          <div className="chat-btns">
+            <button type="button" className="chat-btn" onClick={() => void agents.setUpWindowsSandbox(provider)}>
+              <Icon name="refresh" />
+              Try again
+            </button>
+            {notNow("Not now")}
+          </div>
+        </>
+      ) : (
+        <>
+          {why}
+          <button
+            type="button"
+            className="chat-primary is-wide"
+            onClick={() => void agents.setUpWindowsSandbox(provider)}
+          >
+            Continue
+          </button>
+          <div className="chat-btns">{notNow("Not now")}</div>
+        </>
+      )}
     </section>
   );
 }

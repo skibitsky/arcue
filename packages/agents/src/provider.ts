@@ -182,6 +182,13 @@ export interface AgentProvider {
   signIn(): Promise<string>;
   cancelSignIn(): Promise<void>;
   signOut(): Promise<void>;
+  /**
+   * Starts the agent's one-time Windows sandbox setup, in which Windows asks the person to allow it; `status` follows it.
+   * Rejects with `AgentProblemError` when the agent could not start it.
+   */
+  setUpWindowsSandbox(): Promise<void>;
+  /** Goes on without the Windows sandbox until Arcue starts again, as when Windows doesn't allow it. */
+  skipWindowsSandbox(): void;
   /** Ends the program and starts it again, also after repeated crashes made the provider give up. */
   restart(): Promise<AgentStatus>;
   /**

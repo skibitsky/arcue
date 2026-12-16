@@ -911,6 +911,20 @@ export class FakeCoreClient implements CoreClient {
         ...(args.effort === undefined ? {} : { effort: args.effort ?? undefined }),
       });
     },
+    "agent.setUpWindowsSandbox": (args) => {
+      const status = this.#agents.find((entry) => entry.provider === args.provider);
+      if (!status) return noAgents();
+      this.simulateAgent({ ...status, windowsSandbox: "running" });
+      setTimeout(() => {
+        const now = this.#agents.find((entry) => entry.provider === args.provider);
+        if (now?.windowsSandbox === "running") this.simulateAgent({ ...now, windowsSandbox: null });
+      }, 1500);
+    },
+    "agent.skipWindowsSandbox": (args) => {
+      const status = this.#agents.find((entry) => entry.provider === args.provider);
+      if (!status) return noAgents();
+      this.simulateAgent({ ...status, windowsSandbox: null });
+    },
     "agent.install": () => noAgents(),
     "agent.restart": () => noAgents(),
     "chat.send": () => noAgents(),
