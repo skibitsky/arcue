@@ -545,6 +545,29 @@ describe("chat", () => {
     expect(records[4]).toMatchObject({ outcome: "completed", steps: 1, stopped: 1 });
   });
 
+  it("logs and counts a step once when Codex reports it finished as it starts and again as it completes", async () => {
+    const lines: string[] = [];
+    const test = await setup({
+      log: (line) => lines.push(line),
+      prepare: (fake) =>
+        (fake.onTurn = (turn) => {
+          const image = { type: "imageView", id: "v1", path: "/work/hands.png" };
+          turn.item(image, "started");
+          turn.item(image, "completed");
+          turn.complete();
+        }),
+    });
+    await test.window.client.execute("chat.send", { assetId: test.assetId, text: "Look" });
+    await untilIdle(test);
+    const records = lines
+      .filter((line) => line.startsWith("chat-trace "))
+      .map((line) => JSON.parse(line.slice("chat-trace ".length)) as Record<string, unknown>);
+    expect(records.filter((record) => record.event === "step")).toEqual([
+      expect.objectContaining({ state: "done", title: "Looked at hands.png" }),
+    ]);
+    expect(records.at(-1)).toMatchObject({ event: "turn", steps: 1 });
+  });
+
   it("gathers streamed text, so windows get a few updates a second however fast it comes", async () => {
     const test = await setup({
       prepare: (fake) => {

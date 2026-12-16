@@ -63,7 +63,7 @@ import { Projector } from "./render/projector";
 import { SkeletonOverlay } from "./render/skeleton-overlay";
 import { createRenderer, extentOf, Stage, type StageExtent } from "./render/stage";
 import { cameraEye } from "./render/view-camera";
-import { renderScreenshot } from "./screenshot";
+import { pngBytes, renderScreenshot } from "./screenshot";
 import type {
   CommentOverlay,
   Heatmap,
@@ -1125,9 +1125,9 @@ export class ThreeViewport implements Viewport {
       this.tintDirty = true;
       this.renderNow();
     }
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) throw new ArcueError("internal", "The browser could not encode the screenshot.");
-    return new Uint8Array(await blob.arrayBuffer());
+    const png = pngBytes(canvas);
+    if (!png) throw new ArcueError("internal", "The browser could not encode the screenshot.");
+    return png;
   }
 
   private requestRender(): void {
