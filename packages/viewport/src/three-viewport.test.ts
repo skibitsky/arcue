@@ -33,6 +33,7 @@ const fake = vi.hoisted(() => {
     pendingReads: [] as (() => void)[],
     failNextRender: false,
     renderer: {
+      domElement: { height: 300 },
       capabilities: { getMaxAnisotropy: () => 1 },
       ratio: 1,
       width: 1,
@@ -528,6 +529,66 @@ describe("playback", () => {
 });
 
 describe("screenshots", () => {
+  it.each(["visible", "hidden"] as const)(
+    "restores the live pose and keeps pin order when capturing a %s window",
+    async (visibility) => {
+      const scene = stripScene();
+      await view.setScene(scene);
+      view.setClip(BEND);
+      view.setTime(0.5);
+      runFrames();
+      const model = models.at(-1);
+      if (!model) throw new Error("Missing model");
+      const original = model.worlds.slice();
+      const fills: { color: string; opacity: number }[] = [];
+      const context: Partial<CanvasRenderingContext2D> = {
+        save() {},
+        restore() {},
+        fillRect() {},
+        translate() {},
+        scale() {},
+        drawImage() {},
+        createRadialGradient: () => ({ addColorStop() {} }),
+        beginPath() {},
+        arc() {},
+        stroke() {},
+        globalAlpha: 1,
+        fillStyle: "",
+        fill() {
+          fills.push({ color: String(this.fillStyle), opacity: this.globalAlpha ?? 0 });
+        },
+      };
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValueOnce(context as CanvasRenderingContext2D);
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+      const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+      const dataUrl = vi
+        .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+        .mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+      const read = vi.spyOn(fake.IdPass.prototype, "read");
+      fake.deferReads = true;
+      const shot = view.screenshot({
+        width: 100,
+        height: 100,
+        time: { kind: "frame", clip: BEND, frame: 0 },
+        overlays: [
+          { id: "c1", number: 1, state: "sent", anchor: surface(0), selected: false },
+          { id: "c2", number: 2, state: "draft", anchor: region(scene, [1]), selected: false },
+        ],
+      });
+      expect(model.worlds).toEqual(original);
+      expect(read).toHaveBeenCalledTimes(visibility === "hidden" ? 1 : 0);
+      expect(fake.pendingReads).toHaveLength(visibility === "visible" ? 1 : 0);
+      expect(encode).not.toHaveBeenCalled();
+      await view.setScene(stripScene());
+      await resolveReads();
+      await shot;
+      expect(encode).toHaveBeenCalledTimes(visibility === "visible" ? 1 : 0);
+      expect(dataUrl).toHaveBeenCalledTimes(visibility === "hidden" ? 1 : 0);
+      expect(fills.map((pin) => pin.opacity)).toEqual([1, 0.42]);
+      expect(fills[0]?.color).not.toBe(fills[1]?.color);
+    },
+  );
+
   it("uses the existing high-DPI buffer when the screenshot fits, then restores the full viewport", async () => {
     await view.setScene(stripScene());
     runFrames();

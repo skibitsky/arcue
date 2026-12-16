@@ -51,7 +51,14 @@ import {
   splitPaneAt,
 } from "./pane-tree";
 import type { ResolvedAnchor } from "./render/anchor-points";
-import { anchorPoint, facesCamera, regionRadius, resolveAnchor, triangleCorners } from "./render/anchor-points";
+import {
+  anchorPoint,
+  facesCamera,
+  pinVisibility,
+  regionRadius,
+  resolveAnchor,
+  triangleCorners,
+} from "./render/anchor-points";
 import type { GhostPose } from "./render/ghosts";
 import { GhostLayer } from "./render/ghosts";
 import type { IdSample } from "./render/id-pass";
@@ -1109,8 +1116,9 @@ export class ThreeViewport implements Viewport {
     }
     const still = this.stillGhosts(options);
     this.ensurePose();
+    const liveGhosts = this.shownGhosts;
     const neutral = options.neutral === true ? model : null;
-    let canvas: HTMLCanvasElement;
+    let canvas: Promise<HTMLCanvasElement>;
     try {
       if (neutral) this.showNeutral(neutral, true);
       this.poseGhostLayers(still.clip, still.frames);
@@ -1130,7 +1138,6 @@ export class ThreeViewport implements Viewport {
         pose: time,
         overlays: model ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
         paintTint: (entries) => this.paintTint(entries, null, new Set()),
-        judgeVisible: (resolved, point, depth, sample) => this.judgeVisible(resolved, point, depth, sample),
         labels: (project) => {
           const points = this.ghosts?.labelPoints(project) ?? [];
           return still.frames
@@ -1144,13 +1151,12 @@ export class ThreeViewport implements Viewport {
       });
     } finally {
       if (neutral) this.showNeutral(neutral, false);
-      if (model) model.applyPose(this.clip, this.shownTime());
-      this.ghostKey = "";
-      this.poseDirty = true;
+      if (model && time) model.applyPose(this.clip, this.shownTime());
+      this.poseGhostLayers(this.clip, liveGhosts);
       this.tintDirty = true;
       this.renderNow();
     }
-    const png = await pngBytes(canvas);
+    const png = await pngBytes(await canvas);
     if (!png) throw new ArcueError("internal", "The browser could not encode the screenshot.");
     return png;
   }
@@ -1659,15 +1665,8 @@ export class ThreeViewport implements Viewport {
   }
 
   private judgeVisible(resolved: ResolvedAnchor, point: Vector3, depth: number, sample: IdSample): boolean {
-    if (sample.mesh < 0) return true;
     const size = this.model ? extentOf(this.model.scene.bounds).size : 1;
-    let tolerance = Math.max(depth * 0.005, size * 0.002);
-    if (sample.mesh === resolved.runtime.index) {
-      if (resolved.kind === "surface" && sample.triangle === resolved.triangle) return true;
-      if (resolved.kind === "region" && resolved.triangleSet.has(sample.triangle)) return true;
-    }
-    if (resolved.kind === "region") tolerance = Math.max(tolerance, regionRadius(resolved, point));
-    return sample.depth >= depth - tolerance;
+    return pinVisibility(resolved, point, depth, size)(sample);
   }
 
   private onPointerDown(event: PointerEvent): void {
