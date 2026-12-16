@@ -1125,7 +1125,7 @@ export class ThreeViewport implements Viewport {
       this.tintDirty = true;
       this.renderNow();
     }
-    const png = pngBytes(canvas);
+    const png = await pngBytes(canvas);
     if (!png) throw new ArcueError("internal", "The browser could not encode the screenshot.");
     return png;
   }
