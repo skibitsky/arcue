@@ -21,6 +21,7 @@ import type { AgentProviderId, Unsubscribe } from "@arcue/protocol";
 import { ARCUE_GUIDE, writeSkill } from "./agent-guide";
 import { NodeBlenderHost } from "./blender";
 import { codexPlatform, type Fetch, installCodex, installedCodex } from "./codex-install";
+import { SESSION_VARIABLES } from "./session-env";
 
 export interface NodeAgentHostOptions {
   /** Arcue's version, which agents add to their requests. */
@@ -55,9 +56,6 @@ export interface AgentCommand {
 const SHELL_TIMEOUT_MS = 5000;
 const STOP_GRACE_MS = 3000;
 const STDERR_CHARS = 8000;
-
-/** Variables that name the agent session that started Arcue, which an agent Arcue starts is not part of. */
-const SESSION_VARIABLES = ["ARCUE_VIEW", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
 
 const TRIPLES: Record<string, string> = {
   "linux-x64": "x86_64-unknown-linux-musl",
@@ -161,7 +159,8 @@ export class NodeAgentHost implements AgentHost {
         const command = withPlatformOptions(await codexCommand(found, path), process.platform);
         this.#log(`Starting ${provider}: ${command.command} ${command.args.join(" ")}`);
         const env: NodeJS.ProcessEnv = { ...this.#env, PATH: path, ...(home ? { CODEX_HOME: home } : {}) };
-        for (const name of [...SESSION_VARIABLES, "ELECTRON_RUN_AS_NODE", ...command.unset]) delete env[name];
+        for (const name of [...SESSION_VARIABLES, "CLAUDECODE", "ELECTRON_RUN_AS_NODE", ...command.unset])
+          delete env[name];
         return { channel: await spawnChannel(command, { ...env, ...command.env }), bundled: managed.includes(found) };
       } catch (error) {
         failure =

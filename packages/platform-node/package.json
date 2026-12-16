@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./import-worker": "./src/import-worker.ts",
+    "./session-env": "./src/session-env.ts",
     "./test": "./src/test-cores.ts"
   },
   "scripts": {
