@@ -23,6 +23,8 @@ export interface PeerOptions {
   requestTimeout?: { ms: number; setTimer: SetTimer };
   /** Receives errors thrown by event and close listeners. By default they surface as unhandled rejections. */
   onListenerError?: ListenerErrorHandler;
+  /** Hears of a message that is no envelope, which the peer drops, as when a channel lost what was sent. */
+  onUnreadable?: (message: unknown) => void;
 }
 
 /** One side of a two-way channel: either side can send requests and events. */
@@ -127,7 +129,11 @@ export function createPeer(endpoint: MessageEndpoint, options: PeerOptions = {})
   };
 
   unlisten = endpoint.listen((message) => {
-    if (closed || !isEnvelope(message)) return;
+    if (closed) return;
+    if (!isEnvelope(message)) {
+      options.onUnreadable?.(message);
+      return;
+    }
     if (message.type === "request") {
       respond(message);
     } else if (message.type === "response") {

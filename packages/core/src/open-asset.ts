@@ -157,6 +157,17 @@ export class OpenAsset {
     return this.closed || this.closing !== null;
   }
 
+  /**
+   * The version on screen when the agent started on the person's latest message. It stays held while the agent writes
+   * the file several times, so a comparison shows the change as a whole.
+   */
+  #baseline: string | null = null;
+
+  /** Holds the version on screen as the one a comparison starts from, until the next call. */
+  holdVersion(): void {
+    this.#baseline = this.version;
+  }
+
   get summary(): AssetSummary {
     const summary: AssetSummary = {
       assetId: this.id,
@@ -170,6 +181,7 @@ export class OpenAsset {
     if (this.held.size > 0) {
       summary.earlierVersions = [...this.held.keys()].reverse();
       summary.exportedAt = Object.fromEntries(this.#exportedAt);
+      if (this.#baseline !== null && this.held.has(this.#baseline)) summary.baseline = this.#baseline;
     }
     return summary;
   }
@@ -186,7 +198,7 @@ export class OpenAsset {
       this.held.set(this.version, this.scene);
       for (const id of this.held.keys()) {
         if (this.held.size <= HELD_VERSIONS) break;
-        this.held.delete(id);
+        if (id !== this.#baseline) this.held.delete(id);
       }
     }
     this.held.delete(version);

@@ -29,7 +29,7 @@ import { ManualClock } from "./manual-clock";
 import type { MemoryPlatformOptions } from "./memory-platform";
 import { MemoryPlatform } from "./memory-platform";
 import { joinPath } from "./paths";
-import type { ImportWorker, Platform, Unlock } from "./platform";
+import type { AgentHost, ImportWorker, Platform, Unlock } from "./platform";
 import { REVIEWS_LOCK, SETTINGS_LOCK } from "./review-store";
 import { BROKEN_SETTINGS_FILE } from "./settings";
 
@@ -358,6 +358,7 @@ export class RecordingPlatform extends MemoryPlatform {
       lock: (folder, name) => this.#lock(actor, folder, name),
       startImportWorker: () => (importers ? inProcessWorker(importers) : this.startImportWorker()),
       writeClipboard: (text) => this.writeClipboard(text),
+      agents: this.agents,
     };
   }
 
@@ -545,7 +546,7 @@ const testClockTime = (ms: number) => new Date(ms).toISOString().slice(11, 16);
  */
 export async function startTestCore(
   files: Record<string, string | Uint8Array>,
-  options: { clipboard?: boolean; core?: Partial<ArcueCoreOptions>; lockTimeoutMs?: number } = {},
+  options: { clipboard?: boolean; core?: Partial<ArcueCoreOptions>; lockTimeoutMs?: number; agents?: AgentHost } = {},
 ): Promise<TestCore> {
   const clock = new ManualClock(Date.UTC(2026, 9, 8, 14, 2));
   const platform = new RecordingPlatform({
@@ -554,6 +555,7 @@ export async function startTestCore(
     importers: [fakeImporter],
     clipboard: options.clipboard ? "available" : "unavailable",
     ...(options.lockTimeoutMs === undefined ? {} : { lockTimeoutMs: options.lockTimeoutMs }),
+    ...(options.agents ? { agents: options.agents } : {}),
   });
   onTestFinished(() => expect(unlockedWrites(platform)).toEqual([]));
   const errors: unknown[] = [];

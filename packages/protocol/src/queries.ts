@@ -1,5 +1,6 @@
 import type { SceneDescription } from "@arcue/scene";
 import { z } from "zod";
+import { agentStatusSchema, chatItemSchema, chatStateSchema } from "./agents";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
 import type { QueryDefinition } from "./definitions";
@@ -61,6 +62,23 @@ export const materialSlotsSchema = z.object({
 });
 
 export const queries = {
+  "agent.status": query({
+    description:
+      "Where each agent this host runs stands: installed, signed in, its usage and any problem. Empty where agents don't run, as in a browser.",
+    input: z.object({}),
+    output: z.object({ providers: z.array(agentStatusSchema) }),
+  }),
+  "chat.get": query({
+    description: "The asset's agent chat, with its latest part of the conversation.",
+    input: z.object(assetRef),
+    output: chatStateSchema,
+  }),
+  "chat.earlier": query({
+    description:
+      "The part of the asset's agent chat before a cursor that chat.get or an earlier page gave as `earlier`, oldest first, with the cursor of the part before it, or null at the start. A cursor from a conversation the chat no longer has reads nothing.",
+    input: z.object({ ...assetRef, before: z.string() }),
+    output: z.object({ items: z.array(chatItemSchema), earlier: z.string().nullable() }),
+  }),
   "asset.list": query({
     description: "List the open assets.",
     input: z.object({}),

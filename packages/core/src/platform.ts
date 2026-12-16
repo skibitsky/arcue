@@ -1,3 +1,4 @@
+import type { AgentProvider, ToolServer } from "@arcue/agents";
 import type { MessageEndpoint } from "@arcue/protocol";
 
 /** A "symlink" entry is a symbolic link, or on Windows a junction, reported as itself and never followed. */
@@ -33,6 +34,17 @@ export type Unlock = () => Promise<void>;
 export interface ImportWorker {
   endpoint: MessageEndpoint;
   terminate(): void;
+}
+
+/** Runs agents' programs on this computer. */
+export interface AgentHost {
+  /**
+   * Creates the agents this host runs, one of each kind, the first the one a new chat uses. The core calls it once and
+   * disposes them with itself.
+   */
+  createProviders(context: { clock: Clock; log(message: string): void }): AgentProvider[];
+  /** Arcue's own tools, which chats give their agent, or null when this host has none to give. */
+  readonly tools?: ToolServer | null;
 }
 
 /**
@@ -93,4 +105,6 @@ export interface Platform {
   startImportWorker(): ImportWorker;
   /** Rejects when the host cannot reach the clipboard; the window then writes the text itself. */
   writeClipboard(text: string): Promise<void>;
+  /** Runs agents, on hosts that can, such as the desktop app. Without it the person cannot chat with an agent. */
+  readonly agents?: AgentHost;
 }

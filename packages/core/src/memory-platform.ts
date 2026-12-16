@@ -2,7 +2,16 @@ import { ArcueError, createMemoryChannel, serveImportWorker } from "@arcue/proto
 import type { Importer } from "@arcue/scene";
 import { ManualClock } from "./manual-clock";
 import { dirname, findGitRoot, joinPath, normalizePath, pathInside } from "./paths";
-import type { Clock, DirectoryEntry, FileChange, FileStat, ImportWorker, Platform, Unlock } from "./platform";
+import type {
+  AgentHost,
+  Clock,
+  DirectoryEntry,
+  FileChange,
+  FileStat,
+  ImportWorker,
+  Platform,
+  Unlock,
+} from "./platform";
 
 type Entry =
   | { kind: "file"; data: Uint8Array; modifiedMs: number }
@@ -45,6 +54,8 @@ export interface MemoryPlatformOptions {
    * when it becomes first in line. Unset, a waiter waits forever and no timer is set.
    */
   lockTimeoutMs?: number;
+  /** Runs agents. Without it, as in the web host, the person cannot chat with an agent. */
+  agents?: AgentHost;
 }
 
 const encoder = new TextEncoder();
@@ -67,6 +78,7 @@ export class MemoryPlatform implements Platform {
   readonly #startImportWorker: (() => ImportWorker) | undefined;
   readonly #locks = new Map<string, LockQueue>();
   readonly #lockTimeoutMs: number | undefined;
+  readonly agents: AgentHost | undefined;
 
   constructor(options: MemoryPlatformOptions = {}) {
     this.clock = options.clock ?? new ManualClock();
@@ -75,6 +87,7 @@ export class MemoryPlatform implements Platform {
     this.#importers = options.importers ?? [];
     this.#startImportWorker = options.startImportWorker;
     this.#lockTimeoutMs = options.lockTimeoutMs;
+    this.agents = options.agents;
     for (const [path, data] of Object.entries(options.files ?? {})) this.#write(this.#resolve(path, true), data);
     for (const [path, target] of Object.entries(options.symlinks ?? {})) this.#link(path, target);
   }

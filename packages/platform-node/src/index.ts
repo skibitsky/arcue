@@ -1,5 +1,9 @@
+export type { AgentCommand, NodeAgentHostOptions } from "./agent-process";
+export { codexCommand, findCodex, NodeAgentHost } from "./agent-process";
 export type { BridgeServer, BridgeServerOptions } from "./bridge-server";
 export { startBridgeServer } from "./bridge-server";
+export { type Fetch, installCodex, installedCodex } from "./codex-install";
+export { CODEX_RELEASE } from "./codex-release";
 export type { BlockingCore, CoreConnection } from "./core-connection";
 export { blockingCore, connectToCore, readBridgeInfo, runningCore } from "./core-connection";
 export type { FileLockOptions, ReleaseLock } from "./file-lock";

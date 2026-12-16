@@ -8,10 +8,26 @@ describe("protocolJsonSchemas", () => {
 
   it("covers every command and query except internal ones", () => {
     const internal = [
+      "agent.cancelSignIn",
+      "agent.check",
+      "agent.configure",
+      "agent.connect",
+      "agent.install",
+      "agent.restart",
+      "agent.setUpWindowsSandbox",
+      "agent.signOut",
+      "agent.skipWindowsSandbox",
       "asset.rename",
+      "chat.answer",
+      "chat.clear",
+      "chat.resume",
+      "chat.send",
+      "chat.stop",
+      "chat.unqueue",
       "view.moveAsset",
       "view.releaseAsset",
       "view.reportFocus",
+      "view.reportSlow",
       "view.reportState",
       "view.showAsset",
     ];

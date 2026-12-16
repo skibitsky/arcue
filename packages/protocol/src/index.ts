@@ -230,8 +230,8 @@ export {
 } from "./review";
 export type { RoundComment, RoundData } from "./round";
 export { roundCommentSchema, roundDataSchema } from "./round";
-export type { CoordinateConvention, Settings } from "./settings";
-export { coordinateConventionSchema, settingsSchema } from "./settings";
+export type { AgentSettings, CoordinateConvention, Settings } from "./settings";
+export { agentSettingsSchema, coordinateConventionSchema, settingsSchema } from "./settings";
 export { binaryFrameCodec } from "./transport/binary-codec";
 export type { EmitterPortLike, MessageEndpoint, PortLike, Transfer } from "./transport/endpoint";
 export { emitterEndpoint, portEndpoint } from "./transport/endpoint";
