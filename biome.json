@@ -18,6 +18,9 @@
     "enabled": true,
     "rules": {
       "preset": "recommended",
+      "complexity": {
+        "noImportantStyles": "error"
+      },
       "suspicious": {
         "noExplicitAny": "error"
       },
@@ -28,6 +31,16 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["packages/ui/src/accessibility.css"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noImportantStyles": "off"
+          }
+        }
+      }
+    },
     {
       "includes": ["packages/core/src/**", "!**/*.test.*"],
       "linter": {

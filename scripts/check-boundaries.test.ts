@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,26 +24,32 @@ describe("browser globals", () => {
   });
 });
 
-describe("core time", () => {
-  it("lets Biome catch bare timers and their aliases while allowing tests and local bindings", () => {
+describe("Biome", () => {
+  it("rejects bare timers and style overrides only where forbidden", () => {
     const cwd = mkdtempSync(join(tmpdir(), "arcue-boundaries-"));
     onTestFinished(() => rmSync(cwd, { force: true, recursive: true }));
     copyFileSync(new URL("../biome.json", import.meta.url), join(cwd, "biome.json"));
     mkdirSync(join(cwd, "packages/core/src"), { recursive: true });
-    const lint = (name: string, text: string) => {
-      const file = `packages/core/src/${name}`;
+    mkdirSync(join(cwd, "packages/ui/src"), { recursive: true });
+    const lint = (file: string, text: string) => {
       writeFileSync(join(cwd, file), text);
       const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
       return spawnSync(process.execPath, [biome, "lint", "--vcs-enabled=false", file], { cwd, encoding: "utf8" });
     };
     const timers = "setTimeout(callback, 1); const timer = setInterval; timer(callback, 1);";
-    const result = lint("clock.ts", timers);
+    const result = lint("packages/core/src/clock.ts", timers);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("noRestrictedGlobals");
-    expect(lint("clock.test.ts", timers).status).toBe(0);
-    expect(lint("local.ts", "function use(setTimeout) { setTimeout(); }").status).toBe(0);
+    expect(lint("packages/core/src/clock.test.ts", timers).status).toBe(0);
+    expect(lint("packages/core/src/local.ts", "function use(setTimeout) { setTimeout(); }").status).toBe(0);
+    const override = ".panel { display: grid !important; }";
+    expect(lint("packages/ui/src/workspace.css", override).stderr).toContain("noImportantStyles");
+    expect(lint("packages/ui/src/accessibility.css", override).status).toBe(0);
+    expect(violations("packages/ui/src/accessibility.css", override)).toHaveLength(1);
   });
+});
 
+describe("core time", () => {
   it.each([
     "Date.now()",
     "globalThis.Date['now']()",
@@ -111,5 +117,54 @@ describe("UI colors", () => {
     const css =
       '#abc { color: currentColor; background: color-mix(in srgb, var(--text) 20%, transparent); fill: url(#abc); content: "#aaa"; }';
     expect(violations("packages/ui/src/label.css", css)).toEqual([]);
+  });
+});
+
+describe("accessibility overrides", () => {
+  const file = "packages/ui/src/accessibility.css";
+  const css = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+
+  it("requires the hidden and reduced-motion rules and nothing else", () => {
+    expect(violations(file, css)).toEqual([]);
+    expect(violations(file, css.replace("[hidden]", ".panel"))).toHaveLength(1);
+    expect(violations(file, css.replace("::after", "::marker"))).toHaveLength(1);
+    expect(violations(file, css.replace(": reduce", ": no-preference"))).toHaveLength(1);
+    expect(violations(file, css.replace("animation: none !important", "animation: none"))).toHaveLength(1);
+    expect(violations(file, css.replace("display: none", "display: grid"))).toHaveLength(1);
+    expect(violations(file, `${css}\n.tab { opacity: 0.3 !important; }`)).toHaveLength(1);
+  });
+});
+
+describe("suppression directives", () => {
+  it.each([
+    ["src/main.ts", "// @ts-ignore"],
+    ["src/main.tsx", "/* @ts-expect-error */"],
+    ["src/main.ts", "// @ts-nocheck"],
+    ["src/main.ts", "// biome-ignore-all lint: reason"],
+    ["src/main.js", "/* eslint-disable-next-line */"],
+    ["src/main.css", "/* biome-ignore lint/complexity/noImportantStyles: reason */"],
+    ["src/page.html", "<!-- biome-ignore lint: reason -->"],
+    ["tools/generate.py", "x = f() # type: ignore[assignment]"],
+    ["tools/generate.py", "from module import unused # noqa: F401"],
+    ["src/lib.rs", "#[allow(dead_code)]"],
+    ["src/worker.c", '#pragma clang diagnostic ignored "-Wunused-function"'],
+    [".github/workflows/package.yml", "          # shellcheck disable=SC2086"],
+    ["apps/desktop/packaging/arcue", "# shellcheck disable=SC2086"],
+  ])("rejects a directive at its source line in %s", (file, directive) => {
+    expect(violations(file, `\n${directive}\n`)).toEqual([expect.stringContaining(`${file}:2:`)]);
+  });
+
+  it.each([
+    ["src/main.ts", 'const example = "// @ts-ignore"; // An example of biome-ignore'],
+    ["src/main.ts", "const test = `/* eslint-disable */`;"],
+    ["src/main.css", '.label::after { content: "/* biome-ignore */"; }'],
+    ["src/worker.c", 'const char *name = "NOLINT";'],
+    ["tools/generate.py", 'print("# noqa: F401")'],
+    ["tools/generate.py", '"""\n# type: ignore\n"""'],
+    [".github/workflows/sample.yml", '  run: echo "# shellcheck disable=SC2086"'],
+    ["script.sh", "# shellcheck shell=bash"],
+    ["guide.md", "Example\n# shellcheck disable=SC2086\n// @ts-ignore"],
+  ])("leaves examples and other comments alone in %s", (file, text) => {
+    expect(violations(file, text)).toEqual([]);
   });
 });

@@ -62,6 +62,29 @@ function globalName(name: string | undefined): string {
   return name?.replace(/^(globalThis|window|global|self)\./, "") ?? "";
 }
 
+const ACCESSIBILITY = "packages/ui/src/accessibility.css";
+
+function styleRules(css: string): string {
+  let rules = "";
+  transform({
+    filename: ACCESSIBILITY,
+    code: Buffer.from(css),
+    visitor: {
+      StyleSheet(sheet) {
+        rules = JSON.stringify(sheet.rules, (key, value: unknown) => (key === "loc" ? undefined : value));
+      },
+    },
+  });
+  return rules;
+}
+
+const REQUIRED_OVERRIDES = styleRules(`
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+`);
+
 function rawColors(file: string, css: string): string[] {
   if (!file.startsWith("packages/ui/src/") || file === "packages/ui/src/tokens.css" || /\/icons?(\/|\.css$)/.test(file))
     return [];
@@ -86,14 +109,58 @@ function rawColors(file: string, css: string): string[] {
   return [...lines].map((at) => `${file}:${at}: Use a color from tokens.css in this rule.`);
 }
 
+const DIRECTIVE =
+  /^[\s*/]*(?:biome-ignore(?:-all|-start|-end)?|@ts-(?:ignore|expect-error|nocheck)|eslint-disable(?:-line|-next-line)?|tslint:disable(?:-line|-next-line)?|prettier-ignore|(?:istanbul|c8|v8)\s+ignore|NOLINT(?:NEXTLINE|BEGIN|END)?)\b/im;
+
+function nonScriptSuppressions(file: string, text: string): number[] {
+  const found: number[] = [];
+  if (/\.(css|jsonc|c|h)$/.test(file)) {
+    const comments = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*([\s\S]*?)\*\/|\/\/([^\n]*)/g;
+    for (const match of text.matchAll(comments)) {
+      if (DIRECTIVE.test(match[1] ?? match[2] ?? "")) found.push(match.index);
+    }
+  }
+  if (file.endsWith(".py")) {
+    const comments = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#([^\n]*)/g;
+    for (const match of text.matchAll(comments)) {
+      if (/^\s*(noqa\b|type:\s*ignore\b)/i.test(match[1] ?? "")) found.push(match.index);
+    }
+  }
+  if (file.endsWith(".html")) {
+    for (const match of text.matchAll(/<!--([\s\S]*?)-->/g)) {
+      if (DIRECTIVE.test(match[1] ?? "")) found.push(match.index);
+    }
+  }
+  if (/\.(sh|ya?ml)$|\/arcue$/.test(file)) {
+    for (const match of text.matchAll(/^[ \t]*#[ \t]*shellcheck[ \t]+[^\n]*?\bdisable\s*=/gm)) {
+      found.push(match.index);
+    }
+  }
+  if (/\.[ch]$/.test(file)) {
+    const disabled = /^[ \t]*#[ \t]*pragma\s+(?:(?:GCC|clang)\s+diagnostic\s+ignored|warning\s*\(\s*disable)/gm;
+    for (const match of text.matchAll(disabled)) found.push(match.index);
+  }
+  if (file.endsWith(".rs")) {
+    for (const match of text.matchAll(/^[ \t]*#!?\[allow\s*\(/gm)) found.push(match.index);
+  }
+  return found;
+}
+
 export function violations(file: string, text: string): string[] {
-  if (file.endsWith(".css")) return rawColors(file, text);
   const core = file.startsWith("packages/core/src/") && !file.includes(".test.");
   const problems: string[] = [];
   const report = (offset: number, message: string) => {
     const line = text.slice(0, offset).split("\n").length;
     problems.push(`${file}:${line}: ${message}`);
   };
+  const suppression = "Fix the cause instead of suppressing a check.";
+  if (!/\.[cm]?[jt]sx?$/.test(file)) {
+    for (const offset of nonScriptSuppressions(file, text)) report(offset, suppression);
+    if (file === ACCESSIBILITY && styleRules(text) !== REQUIRED_OVERRIDES)
+      report(0, "Keep exactly the hidden and reduced-motion overrides, including both pseudo-elements.");
+    if (file.endsWith(".css")) problems.push(...rawColors(file, text));
+    return problems;
+  }
   const checkImport = (node: ESTree.Argument | undefined | null) => {
     if (!node) return;
     const path = literal(node);
@@ -113,6 +180,7 @@ export function violations(file: string, text: string): string[] {
   };
   const result = parseSync(file, text, { preserveParens: false });
   for (const error of result.errors) report(error.labels[0]?.start ?? 0, error.message);
+  for (const comment of result.comments) if (DIRECTIVE.test(comment.value)) report(comment.start, suppression);
   new Visitor({
     TSAsExpression: checkCast,
     TSTypeAssertion: checkCast,
@@ -144,10 +212,19 @@ export function violations(file: string, text: string): string[] {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const files = globSync(["*.ts", "{apps,packages,scripts}/**/*.{ts,tsx,cts,mts,js,jsx,cjs,mjs,css}"], {
-    cwd: root,
-    exclude: ["**/{node_modules,vendor,wasm,dist,dist-local,dist-view,build,out,coverage,test-results}/**"],
-  });
+  const files = globSync(
+    [
+      "*.ts",
+      "{apps,packages,scripts,tools}/**/*.{ts,tsx,cts,mts,js,jsx,cjs,mjs,css,jsonc,html,c,h,py,sh,rs}",
+      "apps/desktop/packaging/arcue",
+      ".claude/hooks/*.sh",
+      ".github/**/*.{yaml,yml}",
+    ],
+    {
+      cwd: root,
+      exclude: ["**/{node_modules,vendor,wasm,dist,dist-local,dist-view,build,out,coverage,test-results}/**"],
+    },
+  );
   for (const path of files.sort()) {
     const file = path.replaceAll("\\", "/");
     for (const message of violations(file, readFileSync(join(root, file), "utf8"))) {
