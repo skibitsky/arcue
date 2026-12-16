@@ -55,6 +55,7 @@ export const modelListResult = z.looseObject({
       isDefault: z.boolean().optional(),
       supportedReasoningEfforts: z.array(z.looseObject({ reasoningEffort: z.string().min(1) })).catch([]),
       defaultReasoningEffort: z.string().min(1).nullish().catch(null),
+      inputModalities: z.array(z.string()).optional().catch(undefined),
     }),
   ),
 });

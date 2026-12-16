@@ -7,6 +7,7 @@ import type {
   AssetVersion,
   AssetWarning,
   Author,
+  Change,
   CommandArgs,
   CommandName,
   CommandOutput,
@@ -45,8 +46,9 @@ import {
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { AssetKeys } from "./asset-keys";
+import { changesFolder, changesNewestFirst } from "./change-log";
 import { blockedBy, type ChatAsset, ChatService, type SentRound } from "./chat";
-import { describeModel, describeView } from "./chat-context";
+import { describeHistory, describeScreen, names, sceneFacts } from "./chat-context";
 import { ChatStore } from "./chat-store";
 import { CommentIds, Ulids } from "./comment-ids";
 import {
@@ -77,6 +79,7 @@ import { exporterName, inspectMembers, inspectScene } from "./inspect";
 import { insideWithoutLinks } from "./links";
 import type { LostFile } from "./lost-files";
 import { findLostFiles, lostFiles, withMovedFiles } from "./lost-files";
+import { LOOK_SIZE, ModelLooks } from "./model-looks";
 import type { Retry, RetryKind, ShowAt } from "./open-asset";
 import { FIRST_RETRY_MS, findComment, LAST_RETRY_MS, OpenAsset, readRootFor } from "./open-asset";
 import { basename, dirname, joinPath, normalizePath, pathInside, relativePath } from "./paths";
@@ -171,6 +174,8 @@ const UI_TRACE_PREFIX = "ui-trace ";
 /** A window's answer this slow goes to the log. */
 const SLOW_WINDOW_MS = 1000;
 const VIEW_RELEASE_ASSET = "view.releaseAsset";
+/** How many changes back a chat looks for the version its agent last heard of, to say what made the changes since. */
+const HISTORY_CHANGES = 20;
 
 /** Where an asset shows: a window and its view, or with a null window the view whose page the core holds it for. */
 interface Place {
@@ -303,6 +308,7 @@ export class ArcueCore {
   #databaseFailed = false;
   readonly #history: VersionHistory;
   readonly #assetKeys: AssetKeys;
+  readonly #looks: ModelLooks;
   #nextAssetNumber = 1;
   /** How many times the core held an asset for a view's page, which gives each hold its place. */
   #holds = 0;
@@ -342,7 +348,11 @@ export class ArcueCore {
       options.platform,
       () => this.#database,
       (error) => this.#onError(error),
-      (key, to) => this.#chats.keyHandedOver(key, to),
+      {
+        by: () => this.#chatStore?.core ?? null,
+        moved: (key, path) => this.#chats.modelMoved(key, path),
+        handedOver: (from, to, chats) => this.#chats.keyHandedOver(from, to, chats),
+      },
     );
     this.#history = new VersionHistory(options.platform, {
       limits: () => keepLimits(this.#settings.current),
@@ -357,6 +367,12 @@ export class ArcueCore {
         this.#adoptSignIn(status);
       });
     }
+    this.#looks = new ModelLooks({
+      platform: options.platform,
+      database: () => this.#database,
+      agent: () => this.#lookAgent(),
+      log,
+    });
     this.#chats = new ChatService({
       platform: options.platform,
       store: () => this.#chatStore,
@@ -379,6 +395,14 @@ export class ArcueCore {
         }
         return null;
       },
+      openModels: () => {
+        const models = new Map<string, { name: string; path: string }>();
+        for (const asset of this.#assets.values()) {
+          if (!asset.ending) models.set(asset.path, { name: asset.name, path: asset.path });
+        }
+        return [...models.values()];
+      },
+      modelMoved: (model) => this.registry.emit("chat.model", { model }),
       sendRound: (assetId) => {
         const asset = this.#asset(assetId);
         return this.#inCompositionLine(asset, async () => {
@@ -461,6 +485,7 @@ export class ArcueCore {
    */
   dispose(): void {
     this.#chats.dispose();
+    this.#looks.dispose();
     this.#history.dispose();
     for (const provider of this.#providers.values()) provider.dispose();
     for (const asset of this.#assets.values()) {
@@ -500,6 +525,8 @@ export class ArcueCore {
   /** What a chat needs to know about an open asset, read as the chat asks for it. */
   #chatAsset(asset: OpenAsset): ChatAsset {
     const clock = this.#platform.clock;
+    const platform = this.#platform;
+    const looks = this.#looks;
     return {
       id: asset.id,
       path: asset.path,
@@ -515,13 +542,79 @@ export class ArcueCore {
         asset.session.review.comments.find((comment) => comment.id === commentId)?.text ?? null,
       startTurn: (cause, startedAt) => asset.startTurn(cause, startedAt),
       endTurn: (message) => asset.endTurn(message, clock.now()),
-      get summary() {
-        return asset.scene ? describeModel(asset.scene) : null;
+      get version() {
+        return asset.version;
       },
-      get view() {
-        return describeView(asset.scene, asset.viewState);
+      get facts() {
+        if (asset.scene === null || asset.version === null) return null;
+        const folder = dirname(asset.path);
+        const files = [...asset.loadedFiles]
+          .filter((path) => path !== asset.path)
+          .map((path) => relativePath(folder, path) ?? path)
+          .sort();
+        const openComments = asset.session.review.comments.filter((comment) => comment.status === "sent").length;
+        return { ...sceneFacts(asset.scene), files: names(files), openComments };
+      },
+      get screen() {
+        return describeScreen(asset, asset.scene, asset.viewState);
+      },
+      changesSince: async (version, chatId) => {
+        const since: Change[] = [];
+        try {
+          for await (const change of changesNewestFirst(platform, changesFolder(asset.session.location))) {
+            if (change.to === version) return describeHistory(since.reverse(), chatId);
+            since.push(change);
+            if (change.from === version) return describeHistory(since.reverse(), chatId);
+            if (since.length >= HISTORY_CHANGES) return null;
+          }
+        } catch (error) {
+          this.#log(`Arcue couldn't read the changes of ${asset.name}: ${String(error)}`);
+        }
+        return null;
+      },
+      get look() {
+        const key = asset.session.review.asset.key;
+        return key === undefined || asset.scene === null ? null : looks.look(key, asset.scene);
       },
     };
+  }
+
+  /**
+   * The agent that writes models' looks: the one new chats use, while the person set it up, it can chat and its plan's
+   * usage has not run out.
+   */
+  #lookAgent(): AgentProvider | null {
+    const [provider] = this.#providers.values();
+    if (!provider || this.#settings.current.agents?.[provider.id]?.connected !== true) return null;
+    const { status } = provider;
+    if (blockedBy(status, provider.name) !== null || usedUp(status, this.#platform.clock.now())) return null;
+    return provider;
+  }
+
+  /** Starts writing the look of an open model with a key in the background, while a window shows its version. */
+  #lookAt(asset: OpenAsset | undefined): void {
+    const key = asset?.session.review.asset.key;
+    if (!asset || key === undefined || asset.ending || !this.#windows.has(asset.window)) return;
+    const { scene, version } = asset;
+    if (scene === null || version === null) return;
+    this.#looks.want({
+      key,
+      name: asset.name,
+      scene,
+      screenshot: async (camera) => {
+        const shot = await this.registry.execute("view.screenshot", {
+          assetId: asset.id,
+          width: LOOK_SIZE,
+          height: LOOK_SIZE,
+          time: { kind: "none" },
+          camera,
+          ghosts: null,
+          neutral: true,
+          version,
+        });
+        return shot.png;
+      },
+    });
   }
 
   #registerHandlers(): void {
@@ -660,12 +753,23 @@ export class ArcueCore {
       registry.handleCommand("agent.restart", async (args) => {
         await this.#agent(args.provider, (provider) => provider.restart());
       }),
-      registry.handleQuery("chat.get", (args) => this.#chats.get(args.chatId)),
+      registry.handleQuery("chat.get", (args) => {
+        const state = this.#chats.get(args.chatId);
+        const key = state.model?.asset;
+        if (key !== undefined) {
+          const shown = [...this.#assets.values()].filter((asset) => asset.session.review.asset.key === key);
+          this.#lookAt(shown.find((asset) => this.#windows.has(asset.window)));
+        }
+        return state;
+      }),
       registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.chatId, args.before)),
       registry.handleQuery("chat.list", (args) => this.#chats.list(args)),
-      registry.handleCommand("chat.send", (args) =>
-        this.#chats.send(args.chatId, args.assetId, args.text, args.when, args.itemId),
-      ),
+      registry.handleCommand("chat.send", (args) => {
+        const { assetId } = args;
+        const look = () => this.#lookAt(assetId === null ? undefined : this.#assets.get(assetId));
+        look();
+        return this.#chats.send(args.chatId, assetId, args.text, args.when, args.itemId).finally(look);
+      }),
       registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.chatId)),
       registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.chatId, args.itemId)),
       registry.handleCommand("chat.unqueue", (args) => ({ queued: this.#chats.unqueue(args.chatId, args.id) })),
@@ -1248,11 +1352,17 @@ export class ArcueCore {
     const earlier = await this.#earlierReview(location, path, stat.size);
     const loaded = await loadReview(this.#platform, location);
     const id = `a${this.#nextAssetNumber++}`;
+    let shownKey = loaded.review.asset.key;
     const session = new ReviewSession(
       this.#platform,
       location,
       loaded,
-      (review) => this.registry.emit("review.changed", { assetId: id, review }),
+      (review) => {
+        this.registry.emit("review.changed", { assetId: id, review });
+        if (review.asset.key === shownKey || !asset.opened || this.#assets.get(id) !== asset) return;
+        shownKey = review.asset.key;
+        this.registry.emit("asset.updated", { asset: asset.summary });
+      },
       { adopted: (review, before) => this.#reanchorAdopted(asset, review, before) },
     );
     const asset = new OpenAsset(id, path, location, session);
@@ -2895,6 +3005,13 @@ function buffersIn(value: unknown): ArrayBuffer[] {
 function localClockTime(epochMs: number): string {
   const date = new Date(epochMs);
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Whether the agent's plan ran out of usage until a time still to come, or until a time it didn't say. */
+function usedUp(status: AgentStatus, now: number): boolean {
+  const until = (resetsAt: number | null) => resetsAt === null || resetsAt > now;
+  if (status.problem?.code === "limit" && until(status.problem.resetsAt)) return true;
+  return status.usage?.windows.some((window) => window.usedPercent >= 100 && until(window.resetsAt)) ?? false;
 }
 
 /** Where the agent stands once it runs: started again after it gave up, and downloaded when missing or outdated. */

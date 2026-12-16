@@ -1,5 +1,6 @@
 import type { ReviewFile } from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
+import { touchChatsOf } from "./chat-store";
 import { Ulids } from "./comment-ids";
 import type { ArcueDatabase } from "./database";
 import type { Database, Platform } from "./platform";
@@ -28,6 +29,16 @@ const ATTEMPTS = 3;
 /** How long a row says its review is being moved, unless the move records where it went sooner. */
 const MOVING_MS = 60_000;
 
+/** Hears when the record of a model with a key changes in a way the chats that name it show. */
+export interface KeyChanges {
+  /** The core the changes are marked with, as `ChatStore.core`; null before it has one. */
+  by(): string | null;
+  /** The model with the key is at `path` now, as after a rename or a move. */
+  moved(key: string, path: string): void;
+  /** The chats of keys handed over to `to`, as of a review a move replaced, by id, name `to` now. */
+  handedOver(from: readonly string[], to: string, chats: readonly string[]): void;
+}
+
 /**
  * Gives models permanent keys, "asset_" and a lowercase ULID, which their review.json keeps, and keeps the `asset`
  * table's record of where each model with a key was last seen. Rows are written only while the database takes writes;
@@ -44,20 +55,19 @@ export class AssetKeys {
   readonly #platform: Platform;
   readonly #database: () => ArcueDatabase | null;
   readonly #onError: (error: unknown) => void;
-  readonly #handedOver: (key: string, to: string) => void;
+  readonly #changes: KeyChanges | null;
   readonly #keys = new Ulids("asset_");
 
-  /** `handedOver` hears of each key handed over to another, once the database has it. */
   constructor(
     platform: Platform,
     database: () => ArcueDatabase | null,
     onError: (error: unknown) => void,
-    handedOver: (key: string, to: string) => void = () => undefined,
+    changes: KeyChanges | null = null,
   ) {
     this.#platform = platform;
     this.#database = database;
     this.#onError = onError;
-    this.#handedOver = handedOver;
+    this.#changes = changes;
   }
 
   /** The model's key. A model without one gets it now, saved in its review.json. */
@@ -230,18 +240,17 @@ export class AssetKeys {
    * Points the key's row at `to`, when it is still at `from`, or still missing for an undefined `from`, hands
    * `replaced`, the key of a review a move replaced at `to`, over to it unless that key's row names another place, and
    * drops the other rows at `to`, since the review there holds this key now, or with `adopt` hands their keys over to
-   * it. False when another core moved or added the key's row meanwhile. A write that fails is reported and counts as
-   * done, so it never holds up a review.
+   * it. The chats that name the key hear of a new path, and of keys handed over to it. False when another core moved or
+   * added the key's row meanwhile. A write that fails is reported and counts as done, so it never holds up a review.
    */
   #move(key: string, from: Spot | undefined, to: Spot, replaced?: string, adopt = false): boolean {
     const database = this.#writable();
     if (database === null) return true;
-    const handed: string[] = [];
-    let moved: boolean;
+    let done: { moved: boolean; handed: string[]; chats: string[] } | null;
     try {
-      moved = database.transaction((db) => {
+      done = database.transaction((db) => {
         const now = seenAt(db, key);
-        if (now === undefined ? from !== undefined : from === undefined || !sameSpot(now, from)) return false;
+        if (now === undefined ? from !== undefined : from === undefined || !sameSpot(now, from)) return null;
         const seenAtTime = this.#platform.clock.now();
         if (now === undefined) {
           db.run("INSERT INTO asset (id, path, root, seen_at) VALUES (?, ?, ?, ?)", [
@@ -258,7 +267,8 @@ export class AssetKeys {
             key,
           ]);
         }
-        if (replaced !== undefined) {
+        const handed: string[] = [];
+        if (replaced !== undefined && replaced !== key) {
           const place = seenAt(db, replaced);
           if (place === undefined || sameSpot(place, to)) {
             handOverKey(db, replaced, key);
@@ -278,14 +288,22 @@ export class AssetKeys {
           }
         }
         db.run("DELETE FROM asset WHERE path = ? AND root IS ? AND id != ?", [to.path, to.root, key]);
-        return true;
+        const moved = now !== undefined && now.path !== to.path;
+        const chats = moved || handed.length > 0 ? touchChatsOf(db, key, this.#changes?.by() ?? null) : [];
+        return { moved, handed, chats };
       });
     } catch (error) {
       this.#failed(database, error);
       return true;
     }
-    for (const old of handed) this.#handedOver(old, key);
-    return moved;
+    if (done === null) return false;
+    try {
+      if (done.moved) this.#changes?.moved(key, to.path);
+      if (done.handed.length > 0) this.#changes?.handedOver(done.handed, key, done.chats);
+    } catch (error) {
+      this.#onError(error);
+    }
+    return true;
   }
 
   /** Reports a write that failed, unless the database refused it because a newer build changed it, which it logged. */
@@ -303,13 +321,20 @@ export class AssetKeys {
  * Hands a key over to the key that took its model's place, in the caller's transaction, as when a review replaced an
  * untouched one that had a key of its own: the key's row goes, so it never names a place whose review holds another,
  * and the chats that worked on the model link to the kept key, a chat that linked to both keys once, from the first
- * time it worked on either to the last. Only a move that removed the key's review, or a new key for a model whose
- * place had no review any more, hands it over; a row left where another review with a key is now is dropped, as two
- * models never become one without that evidence.
+ * time it worked on either to the last, and `asset_alias` names the kept key for it, and for keys handed over to it
+ * before, so the chats' model lines that name it show the kept key. Only a move that removed the key's review, or a new
+ * key for a model whose place had no review any more, hands it over; a row left where another review with a key is now
+ * is dropped, as two models never become one without that evidence.
  */
 export function handOverKey(db: Database, key: string, to: string): void {
   if (key === to) return;
   db.run("DELETE FROM asset WHERE id = ?", [key]);
+  db.run("DELETE FROM asset_alias WHERE id = ?", [to]);
+  db.run("UPDATE asset_alias SET to_id = ? WHERE to_id = ?", [to, key]);
+  db.run("INSERT INTO asset_alias (id, to_id) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET to_id = excluded.to_id", [
+    key,
+    to,
+  ]);
   db.run(
     `INSERT INTO chat_model (chat_id, asset_id, first_at, last_at, briefed_version)
      SELECT chat_id, ?, first_at, last_at, briefed_version FROM chat_model WHERE asset_id = ?

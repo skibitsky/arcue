@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { basename, extname, isAbsolute, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -52,7 +52,7 @@ export interface ArcueMcpOptions {
   view: string;
   /** Keeps every tool to this core, which the server never starts, as for the agent chat inside Arcue. */
   core?: CoreKind;
-  /** Where relative paths start. */
+  /** Where relative paths start, for a server kept to no core; one kept to a core takes only absolute paths. */
   cwd: string;
   importWorkerEntry: string;
   /** Starts Arcue in the browser in the background, as `arcue serve --detach` does, or rejects saying why it did not. */
@@ -93,10 +93,20 @@ const VIEW_READY_MS = 30_000;
 const OLDER_CORE =
   "The Arcue that runs is older than this arcue command and cannot show models in a session's view. Restart it.";
 
-const pathInput = z
-  .string()
-  .min(1)
-  .describe("The model file, such as an FBX or .blend: absolute, or relative to the folder the server runs in.");
+/**
+ * A model file's path. A server kept to one core serves an agent chat in Arcue, whose folder changes from one message
+ * to the next, so it takes only absolute paths.
+ */
+function pathInputFor(kept: boolean) {
+  return z
+    .string()
+    .min(1)
+    .describe(
+      kept
+        ? "The model file's absolute path, such as an FBX or .blend, as Arcue's notes and list_models give it."
+        : "The model file, such as an FBX or .blend: absolute, or relative to the folder the server runs in.",
+    );
+}
 const clipInput = z
   .string()
   .min(1)
@@ -185,10 +195,15 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
     {
       instructions: [
         "Arcue is an app where people pin or paint comments on 3D models at a frame. These tools list the models open in Arcue, read a model's comments with their screenshots, send its queued comments as a round, show the model at a clip and frame, render screenshots, and resolve or reopen comments.",
-        `Paths are model files, absolute or relative to ${options.cwd}. A comment's vertex numbers count the file's own vertices, in the file's order.`,
+        options.core === undefined
+          ? `Paths are model files, absolute or relative to ${options.cwd}.`
+          : "Paths are model files' absolute paths, as Arcue's notes and list_models give them.",
+        "A comment's vertex numbers count the file's own vertices, in the file's order.",
       ].join(" "),
     },
   );
+
+  const pathInput = pathInputFor(options.core !== undefined);
 
   server.server.onclose = () => relay.dispose();
   /**
@@ -284,7 +299,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       _meta: { ui: { resourceUri: CARD_URI } },
     },
     async ({ path, json }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       let workerError: unknown = null;
       const inspection = await inspectFile(file, {
         importWorkerEntry: options.importWorkerEntry,
@@ -325,7 +340,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       _meta: { ui: { resourceUri: MCP_VIEW_URI } },
     },
     async ({ path, clip, frame, move, compare }, { mcpReq: { signal } }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       const here = showsViews();
       if (here) await relay.sweep();
       return withCore(
@@ -470,7 +485,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       _meta: { ui: { resourceUri: CARD_URI } },
     },
     async ({ path, status, comments, screenshots }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       return withCore(options, (core) =>
         withModel(core, file, options, leases, async (asset) => {
           const review = await core.client.query("review.get", { assetId: asset.assetId });
@@ -510,7 +525,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     async ({ path }, { mcpReq: { signal } }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       return withCore(options, (core) =>
         withModel(core, file, options, leases, async (asset) => {
           const empty = () =>
@@ -562,7 +577,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ path, comment }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       return withCore(options, (core) =>
         withModel(core, file, options, leases, async (asset) => {
           const review = await core.client.query("review.get", { assetId: asset.assetId });
@@ -590,7 +605,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     async ({ path, comment, text: message }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       return withCore(options, (core) =>
         withModel(core, file, options, leases, async (asset) => {
           await core.client.execute("comment.reopen", { assetId: asset.assetId, commentId: comment, text: message });
@@ -623,7 +638,7 @@ export function createArcueMcpServer(given: ArcueMcpOptions): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ path, comment, clip, frame, width, height, ghosts }, { mcpReq: { signal } }) => {
-      const file = await modelFile(options.cwd, path);
+      const file = await modelFile(options, path);
       return withCore(options, (core) =>
         leased(leases, core, file, true, async () => {
           const open = await openAsset(core, file);
@@ -693,8 +708,11 @@ export async function serveMcp(
   await closed;
 }
 
-async function modelFile(cwd: string, path: string): Promise<string> {
-  const given = resolve(cwd, path);
+async function modelFile(options: Pick<ArcueMcpOptions, "cwd" | "core">, path: string): Promise<string> {
+  if (options.core !== undefined && !isAbsolute(path)) {
+    throw new Error(`${path} is not an absolute path. Give the model's absolute path, as list_models gives it.`);
+  }
+  const given = resolve(options.cwd, path);
   const file = await stat(given).catch(() => null);
   if (!file?.isFile()) throw new Error(`${given} is not a file.`);
   if (!MODEL_FILE_EXTENSIONS.includes(extname(given).toLowerCase())) {

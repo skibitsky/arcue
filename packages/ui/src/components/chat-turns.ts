@@ -67,6 +67,23 @@ export function foldTurns(items: readonly ChatItem[]): ChatEntry[] {
   return entries;
 }
 
+/**
+ * The conversation without the model lines on the same model as the line before them, which say nothing new, as when a
+ * failed message between them went or moved: the same items when it has none.
+ */
+export function withoutRepeatedLines(items: readonly ChatItem[]): readonly ChatItem[] {
+  let on: string | null = null;
+  let repeated = false;
+  const shown = items.filter((item) => {
+    if (item.kind !== "model") return true;
+    const same = item.asset === on;
+    on = item.asset;
+    repeated ||= same;
+    return !same;
+  });
+  return repeated ? shown : items;
+}
+
 /** Whether two folds show the same: the same items, so a fold that did not change need not render again. */
 export function sameFold(a: ChatFold, b: ChatFold): boolean {
   return (
@@ -77,12 +94,16 @@ export function sameFold(a: ChatFold, b: ChatFold): boolean {
   );
 }
 
-/** Whether an item shows outside the folds: what the agent and the person said, what waits for them, and notices. */
+/**
+ * Whether an item shows outside the folds: what the agent and the person said, what waits for them, notices, and where
+ * the chat moved on to another model.
+ */
 function stays(item: ChatItem): boolean {
   switch (item.kind) {
     case "user":
     case "agent":
     case "notice":
+    case "model":
       return true;
     case "request":
       return item.state === "pending";

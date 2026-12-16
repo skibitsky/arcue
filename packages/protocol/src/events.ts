@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentStatusSchema, chatChangeSchema, chatIdSchema, chatSummarySchema } from "./agents";
+import { agentStatusSchema, chatChangeSchema, chatIdSchema, chatModelSchema, chatSummarySchema } from "./agents";
 import { assetIdSchema, assetSummarySchema } from "./assets";
 import { changeEntrySchema } from "./changes";
 import type { EventDefinition } from "./definitions";
@@ -26,6 +26,11 @@ export const events = {
     description:
       "A chat started, came back after chat.delete, or changed how the list of chats shows it: its name, status, unread mark, models or time. Replaces the list's chat with its id.",
     payload: z.object({ chat: chatSummarySchema }),
+  }),
+  "chat.model": event({
+    description:
+      "A model that chats worked on was renamed or moved. The list's rows and the chats' states that name its key take its new name and path.",
+    payload: z.object({ model: chatModelSchema }),
   }),
   "chat.removed": event({
     description: "A chat left the list of chats, as chat.delete takes it out.",

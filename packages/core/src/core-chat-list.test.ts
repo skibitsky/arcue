@@ -1,8 +1,9 @@
 import type { TurnScript } from "@arcue/agents/testing";
-import type { ChatSummary } from "@arcue/protocol";
+import type { ChatItem, ChatSummary } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import {
   type ChatTest,
+  modelLine,
   newChatId,
   pump,
   restartChat,
@@ -23,6 +24,7 @@ import {
   pinComment,
   startSecondCore,
 } from "./test-support";
+import { TURN_GRACE_MS } from "./version-history";
 
 function list(test: Pick<ChatTest, "window">, options: { before?: string; search?: string } = {}) {
   return test.window.client.query("chat.list", options);
@@ -51,7 +53,7 @@ describe("chats by id", () => {
         provider: "codex",
         status: "idle",
         unread: true,
-        models: [{ name: "Hero.fbx", path: HERO }],
+        models: [{ asset: await test.core.assetKey(test.assetId), name: "Hero.fbx", path: HERO }],
         updatedAt: expect.any(Number),
       },
     ]);
@@ -287,7 +289,7 @@ describe("chats by id", () => {
     expect(test.fake().keptCalls("thread/start")).toHaveLength(1);
   });
 
-  it("tells the agent about each model with the first message on it, and again once the model changed", async () => {
+  it("tells the agent about each model with the first message on it, and what changed in a new version", async () => {
     const rockSpec = { ...heroSpec, meshes: [{ name: "Rock", grid: 2 }] };
     const test = await setupChat({ files: { "/work/game/Assets/Art/Rock.fbx": fakeAsset(rockSpec) } });
     const { assetId: rock } = await test.window.client.execute("asset.open", {
@@ -302,25 +304,31 @@ describe("chats by id", () => {
       await test.send(text, { assetId });
       await test.untilIdle();
     }
+    test.clock.advance(TURN_GRACE_MS);
     await test.platform.writeFile(
       HERO,
-      fakeAsset({ ...heroSpec, meshes: [...heroSpec.meshes, { name: "Horn", grid: 1 }] }),
+      fakeAsset({ ...heroSpec, meshes: [...heroSpec.meshes, { name: "Horn", grid: 2 }] }),
     );
     await test.window.client.execute("asset.reload", { assetId: test.assetId });
     await test.settle();
     await test.send("After the export");
     await test.untilIdle();
-    const described = test
+    const contexts = test
       .fake()
       .keptCalls("turn/start")
-      .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "")
-      .map((context) => /"(\w+\.fbx)", as its file describes it:\nThe model has (\d) mesh/.exec(context)?.slice(1));
-    expect(described).toEqual([["Hero.fbx", "1"], ["Rock.fbx", "1"], undefined, ["Hero.fbx", "2"]]);
-    const about = test
-      .fake()
-      .keptCalls("turn/start")
-      .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "")
-      .map((context) => /The person sent this about "(\w+\.fbx)" \(([^)]+)\)\./.exec(context)?.slice(1));
+      .map((call) => (call.params as { input: { text?: string }[] }).input[1]?.text ?? "");
+    const described = contexts.map((context) =>
+      /"(\w+\.fbx)", as its file describes it:\nThe model has (\d) mesh/.exec(context)?.slice(1),
+    );
+    expect(described).toEqual([["Hero.fbx", "1"], ["Rock.fbx", "1"], undefined, undefined]);
+    expect(contexts[3]).toMatch(
+      /\n"Hero.fbx" changed since version [0-9a-f]{7}, which you last heard of:\nMeshes: 2 \(was 1\); added "Horn"\.\nTriangles: 10 \(was 8\)\.\nIt was changed outside Arcue, as by an export\.\n/,
+    );
+    const lines = (await test.state()).items.filter((item) => item.kind === "model");
+    expect(lines.map((line) => (line.kind === "model" ? line.name : ""))).toEqual(["Hero.fbx", "Rock.fbx", "Hero.fbx"]);
+    const about = contexts.map((context) =>
+      /The person is looking at "(\w+\.fbx)" \("([^"]+)"\)/.exec(context)?.slice(1),
+    );
     expect(about).toEqual([
       ["Hero.fbx", HERO],
       ["Rock.fbx", "/work/game/Assets/Art/Rock.fbx"],
@@ -378,12 +386,29 @@ describe("a chat on models in two folders", () => {
     await test.untilIdle();
     const fake = test.fake();
     expect(fake.keptCalls("thread/start").map((call) => (call.params as { cwd?: string }).cwd)).toEqual(["/work/game"]);
-    expect(fake.calls("thread/resume").map((call) => call.params)).toEqual([
-      expect.objectContaining({ threadId: "thread-1", cwd: "/work/props" }),
-      expect.objectContaining({ threadId: "thread-1", cwd: "/work/game" }),
+    expect(fake.calls("thread/resume")).toEqual([]);
+    expect(fake.turns.map(({ threadId, cwd, sandbox }) => ({ threadId, cwd, sandbox }))).toEqual([
+      { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
+      { threadId: "thread-1", cwd: "/work/props", sandbox: expect.objectContaining({ writableRoots: [] }) },
+      { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
     ]);
     const shown = await test.state();
     expect(userTexts(shown.items)).toEqual(["On the hero", "On the rock", "On the hero again"]);
+  });
+
+  it("lets the agent change only the folder of the model each message is on, not a downloads folder it worked in", async () => {
+    const ROCK = "/home/artist/Downloads/Rock.fbx";
+    const test = await setupChat({ files: { [ROCK]: fakeAsset(heroSpec) } });
+    const { assetId: rock } = await test.window.client.execute("asset.open", { path: ROCK });
+    await test.settle();
+    await test.send("On the rock", { assetId: rock });
+    await test.untilIdle();
+    await test.send("On the hero");
+    await test.untilIdle();
+    expect(test.fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/home/artist/Downloads", sandbox: expect.objectContaining({ writableRoots: [] }) },
+      { cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
+    ]);
   });
 });
 
@@ -437,17 +462,20 @@ describe("a model's key handed over", () => {
         },
       ].sort((a, b) => a.chat_id.localeCompare(b.chat_id)),
     );
-    const striker = { name: "Striker.fbx", path: STRIKER };
+    const striker = { asset: original, name: "Striker.fbx", path: STRIKER };
     expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
       [both, [striker]],
       [test.chatId, [striker]],
     ]);
+    expect((await test.state(both)).model).toEqual(striker);
+    expect((await test.state()).model).toEqual(striker);
     expect((await list(test, { search: "Striker" })).chats.map((chat) => chat.id)).toEqual([both, test.chatId]);
 
     test.clock.advance(1_000);
     await test.send("After the relink", { assetId: fresh });
     await test.untilIdle();
     expect(linked().filter((row) => row.asset_id === replaced)).toEqual([]);
+    expect((await test.state()).items.filter((item) => item.kind === "model")).toHaveLength(1);
     expect(test.errors).toEqual([]);
   });
 });
@@ -459,7 +487,7 @@ describe("a chat's models when their keys change", () => {
     await test.untilIdle();
     const before = await test.core.assetKey(test.assetId);
     const hero = { name: "Hero.fbx", path: HERO };
-    expect((await list(test)).chats[0]?.models).toEqual([hero]);
+    expect((await list(test)).chats[0]?.models).toEqual([{ asset: before, ...hero }]);
     await test.window.client.execute("asset.close", { assetId: test.assetId });
     await test.settle();
     await test.platform.remove(HERO_REVIEW);
@@ -471,8 +499,8 @@ describe("a chat's models when their keys change", () => {
     const key = await test.core.assetKey(assetId);
     expect(key).not.toBe(before);
     expect((await list(test)).chats.map((chat) => [chat.id, chat.models])).toEqual([
-      [other, [hero]],
-      [test.chatId, [hero]],
+      [other, [{ asset: key, ...hero }]],
+      [test.chatId, [{ asset: key, ...hero }]],
     ]);
     expect((await list(test, { search: "Hero" })).chats.map((chat) => chat.id)).toEqual([other, test.chatId]);
 
@@ -484,6 +512,50 @@ describe("a chat's models when their keys change", () => {
       .all("SELECT DISTINCT asset_id FROM chat_model")
       .map((row) => row.asset_id);
     expect(keys).toEqual([key]);
+    expect(test.errors).toEqual([]);
+  });
+
+  it("shows a chat's model lines by the key its model took, in both cores and after a restart, without a second line", async () => {
+    const test = await setupChat();
+    await test.send("Fix the knee", { itemId: "arcue:user:knee" });
+    await test.untilIdle();
+    const before = await test.core.assetKey(test.assetId);
+    const second = await secondChatCore(test);
+    expect((await second.state()).items[0]).toEqual(modelLine("arcue:user:knee", before));
+    await test.window.client.execute("asset.close", { assetId: test.assetId });
+    await test.settle();
+    await test.platform.remove(HERO_REVIEW);
+    const assetId = await openAsset(test, HERO);
+    const seen = test.changes.length;
+    const key = await test.core.assetKey(assetId);
+    expect(key).not.toBe(before);
+
+    const lineKeys = (items: readonly ChatItem[]) =>
+      items.flatMap((item) => (item.kind === "model" ? [item.asset] : []));
+    const reset = test.changes.slice(seen).find((change) => change.type === "reset");
+    expect(reset?.type === "reset" ? lineKeys(reset.state.items) : null).toEqual([key]);
+    const state = await test.state();
+    expect(lineKeys(state.items)).toEqual([key]);
+    expect(state.items.find((item) => item.kind === "user")).toMatchObject({ asset: key });
+    expect(state.model).toEqual({ asset: key, name: "Hero.fbx", path: HERO });
+    await test.settle();
+    expect(storedChat(test.sql(), test.chatId)?.head.asset).toBe(key);
+    await pump(test);
+    expect(lineKeys((await second.state()).items)).toEqual([key]);
+    expect((await second.state()).model?.asset).toBe(key);
+
+    test.clock.advance(1_000);
+    await test.send("Back on it", { assetId });
+    await test.untilIdle();
+    expect(lineKeys((await test.state()).items)).toEqual([key]);
+    const later = await restartChat(test);
+    const restarted = await later.state();
+    expect(lineKeys(restarted.items)).toEqual([key]);
+    expect(restarted.items.filter((item) => item.kind === "user").map((item) => item.asset)).toEqual([key, key]);
+    expect(restarted.model).toEqual({ asset: key, name: "Hero.fbx", path: HERO });
+    await later.send("After a restart");
+    await later.untilIdle();
+    expect(lineKeys((await later.state()).items)).toEqual([key]);
     expect(test.errors).toEqual([]);
   });
 

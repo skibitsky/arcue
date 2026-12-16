@@ -8,9 +8,12 @@ export type ToolTitles = Readonly<Record<string, Readonly<Record<string, string>
 const CONTEXT_OPEN = "<arcue-review>\n";
 const CONTEXT_CLOSE = "\n</arcue-review>";
 
-/** Wraps the text Arcue adds to a message, so reading the conversation back can leave it out. */
+/**
+ * Wraps the text Arcue adds to a message, so reading the conversation back can leave it out. A closing tag inside the
+ * text is escaped, so nothing in it, such as a name from a model file, can end the block early.
+ */
 export function wrapContext(context: string): string {
-  return `${CONTEXT_OPEN}${context}${CONTEXT_CLOSE}`;
+  return `${CONTEXT_OPEN}${context.replace(/<\/(arcue-review)/gi, "<\\/$1")}${CONTEXT_CLOSE}`;
 }
 
 function isContext(text: string): boolean {

@@ -231,6 +231,8 @@ export class OpenAsset {
       version: this.version,
       error: this.error,
     };
+    const key = this.session.review.asset.key;
+    if (key !== undefined) summary.key = key;
     if (this.composition !== null) summary.composition = this.composition;
     if (this.held.size > 0) {
       summary.earlierVersions = [...this.held.keys()].reverse();

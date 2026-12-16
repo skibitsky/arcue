@@ -7,13 +7,13 @@ vi.mock("./chat-context", async (original) => {
   const actual = await original<typeof import("./chat-context")>();
   return {
     ...actual,
-    describeModel: (...args: Parameters<typeof actual.describeModel>) => {
+    sceneFacts: (...args: Parameters<typeof actual.sceneFacts>) => {
       described.models++;
-      return actual.describeModel(...args);
+      return actual.sceneFacts(...args);
     },
-    describeView: (...args: Parameters<typeof actual.describeView>) => {
+    describeScreen: (...args: Parameters<typeof actual.describeScreen>) => {
       described.views++;
-      return actual.describeView(...args);
+      return actual.describeScreen(...args);
     },
   };
 });

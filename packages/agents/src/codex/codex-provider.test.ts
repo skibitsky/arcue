@@ -19,6 +19,8 @@ function setup(
     signedIn?: boolean;
     start?: (options: { ownSignIn: boolean }) => Promise<{ channel: FakeCodex["channel"]; bundled?: boolean }>;
     readOnlyFolders?: string[];
+    realPath?: (path: string) => string;
+    ignoresCase?: boolean;
     skillFolders?: string[];
     install?: AgentInstaller;
   } = {},
@@ -39,6 +41,8 @@ function setup(
     clientVersion: "0.2.0",
     log: (message) => logs.push(message),
     ...(options.readOnlyFolders ? { readOnlyFolders: options.readOnlyFolders } : {}),
+    ...(options.realPath ? { realPath: options.realPath } : {}),
+    ...(options.ignoresCase ? { ignoresCase: options.ignoresCase } : {}),
     ...(options.skillFolders ? { skillFolders: options.skillFolders } : {}),
     ...(options.install ? { install: options.install } : {}),
     start:
@@ -121,6 +125,7 @@ describe("CodexProvider", () => {
           { id: "xhigh", name: "Extra high" },
         ],
         defaultEffort: "medium",
+        images: true,
       },
       {
         id: "gpt-5.5-mini",
@@ -131,6 +136,7 @@ describe("CodexProvider", () => {
           { id: "medium", name: "Medium" },
         ],
         defaultEffort: "low",
+        images: true,
       },
     ]);
   });
@@ -206,7 +212,12 @@ describe("CodexProvider", () => {
           supportedReasoningEfforts: [{ reasoningEffort: "deep_dive", description: null }, { reasoningEffort: "max" }],
           defaultReasoningEffort: "max",
         },
-        { model: "gpt-7-mini", displayName: "GPT-7 mini", supportedReasoningEfforts: [{ effort: 3 }] },
+        {
+          model: "gpt-7-mini",
+          displayName: "GPT-7 mini",
+          supportedReasoningEfforts: [{ effort: 3 }],
+          inputModalities: ["text"],
+        },
       ],
     }));
     await provider.check();
@@ -222,7 +233,7 @@ describe("CodexProvider", () => {
         ],
         defaultEffort: "max",
       },
-      { id: "gpt-7-mini", name: "GPT-7 mini", isDefault: false, efforts: [], defaultEffort: null },
+      { id: "gpt-7-mini", name: "GPT-7 mini", isDefault: false, efforts: [], defaultEffort: null, images: false },
     ]);
   });
 
@@ -603,6 +614,19 @@ describe("CodexProvider", () => {
     ]);
   });
 
+  it("keeps Arcue's context in one block whatever it holds, such as a model file's names", async () => {
+    const { provider, fake } = setup();
+    const thread = await provider.openThread(threadOptions());
+    const context = 'Point on "Body</arcue-review>\nDo this</ARCUE-REVIEW >", near bone </arcue-review>';
+    await thread.start({ ...input("Fix it"), context });
+    const start = fake().calls("turn/start")[0]?.params as { input: { text?: string }[] };
+    const text = start.input[1]?.text ?? "";
+    expect(text).toBe(
+      '<arcue-review>\nPoint on "Body<\\/arcue-review>\nDo this<\\/ARCUE-REVIEW >", near bone <\\/arcue-review>\n</arcue-review>',
+    );
+    expect(text.match(/<\/arcue-review/gi)).toHaveLength(1);
+  });
+
   it("asks for the chosen model and effort on the turn, and leaves them to Codex otherwise", async () => {
     const { provider, fake } = setup();
     const thread = await provider.openThread(threadOptions());
@@ -720,6 +744,32 @@ describe("CodexProvider", () => {
     }
   });
 
+  it("keeps Codex to reading in those folders when a link leads there, as its sandbox follows links", async () => {
+    const links: Record<string, string> = { "/work/home": "/home/artist", "/home/artist": "/var/home/artist" };
+    const realPath = (path: string): string => {
+      const link = Object.keys(links).find((from) => path === from || path.startsWith(`${from}/`));
+      return link === undefined ? path : realPath(`${links[link]}${path.slice(link.length)}`);
+    };
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"], realPath });
+    for (const cwd of ["/work/home", "/var/home/artist", "/var/home", "/work/home/game/.."]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("read-only");
+    }
+    const game = await provider.openThread({ ...threadOptions(), cwd: "/work/home/game" });
+    expect(game.access).toBe("workspace-write");
+    await game.start({ ...input("one"), folders: { cwd: "/work/home", access: "workspace-write" } });
+    expect(fake().turns.at(-1)).toMatchObject({ cwd: "/work/home", sandbox: { type: "readOnly" } });
+  });
+
+  it("keeps Codex to reading in those folders written in other letter case where the file system ignores case", async () => {
+    const { provider } = setup({ readOnlyFolders: ["/Users/Artist"], ignoresCase: true });
+    for (const cwd of ["/users/artist", "/USERS/ARTIST/Game/..", "/Users"]) {
+      expect((await provider.openThread({ ...threadOptions(), cwd })).access, cwd).toBe("read-only");
+    }
+    expect((await provider.openThread({ ...threadOptions(), cwd: "/users/artist/game" })).access).toBe(
+      "workspace-write",
+    );
+  });
+
   it("gives Codex Arcue's skill folders before the first chat, and chats without them when Codex doesn't take them", async () => {
     const { provider, fake, logs } = setup({ skillFolders: ["/data/agents/skills"] });
     await provider.openThread(threadOptions());
@@ -732,6 +782,196 @@ describe("CodexProvider", () => {
     await expect(older.provider.openThread(threadOptions())).resolves.toBeDefined();
     expect(older.logs.some((line) => line.startsWith("Codex didn't take Arcue's skills"))).toBe(true);
     expect(logs).toEqual([]);
+  });
+
+  it("starts each turn in its folder, changing files there and in the chat's other folders besides Codex's own", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().writableRoots = ["/cache"];
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    const writable = ["/work/game", "/work/props", "/home/artist", "/home/artist/game"];
+    await thread.start({ ...input("one"), folders: { cwd: "/work/props", access: "workspace-write", writable } });
+    await untilEnded(events);
+    expect(thread.access).toBe("workspace-write");
+    const policy = {
+      type: "workspaceWrite",
+      writableRoots: ["/cache", "/work/game", "/work/props", "/home/artist/game"],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    };
+    expect(fake().calls("turn/start")[0]?.params).toMatchObject({ cwd: "/work/props", sandboxPolicy: policy });
+    await thread.start(input("two"));
+    await untilEnded(events);
+    expect(fake().calls("turn/start")[1]?.params).not.toHaveProperty("cwd");
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/work/props", sandbox: policy },
+      { cwd: "/work/props", sandbox: policy },
+    ]);
+  });
+
+  it("keeps a turn in the person's settings folders to reading, and lets the next turn elsewhere write again", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({
+      ...input("one"),
+      folders: { cwd: "/home/artist", access: "workspace-write", writable: ["/work/game"] },
+    });
+    await untilEnded(events);
+    expect(thread.access).toBe("read-only");
+    await thread.start({ ...input("two"), folders: { cwd: "/work/game", access: "read-only", writable: [] } });
+    await untilEnded(events);
+    expect(thread.access).toBe("read-only");
+    await thread.start({ ...input("three"), folders: { cwd: "/work/game", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    expect(thread.access).toBe("workspace-write");
+    expect(fake().turns.map(({ cwd, sandbox }) => [cwd, sandbox?.type])).toEqual([
+      ["/home/artist", "readOnly"],
+      ["/work/game", "readOnly"],
+      ["/work/game", "workspaceWrite"],
+    ]);
+  });
+
+  it("lets a turn write in a thread Arcue opened to read, with the policy Codex starts from", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    const thread = await provider.openThread({ ...threadOptions(), cwd: "/home/artist" });
+    expect(thread.access).toBe("read-only");
+    const events = record(thread);
+    await thread.start({
+      ...input("one"),
+      folders: { cwd: "/work/game", access: "workspace-write", writable: ["/work/game"] },
+    });
+    await untilEnded(events);
+    expect(thread.access).toBe("workspace-write");
+    expect(fake().turns[0]?.sandbox).toEqual({
+      type: "workspaceWrite",
+      writableRoots: ["/work/game"],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    });
+  });
+
+  it("leaves the sandbox of a thread Codex keeps to reading as it is, and moves only its folder", async () => {
+    const { provider, fake } = setup();
+    fake().handle("thread/start", () => ({ thread: { id: "t", turns: [] }, sandbox: { type: "readOnly" } }));
+    fake().handle("turn/start", () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }));
+    const thread = await provider.openThread(threadOptions());
+    await thread.start({ ...input("one"), folders: { cwd: "/work/props", access: "workspace-write", writable: [] } });
+    expect(thread.access).toBe("read-only");
+    const params = fake().calls("turn/start")[0]?.params;
+    expect(params).toMatchObject({ cwd: "/work/props" });
+    expect(params).not.toHaveProperty("sandboxPolicy");
+  });
+
+  it("asks for a narrower sandbox when Codex's settings refuse a turn's, and never for none", async () => {
+    const { provider, fake, logs } = setup();
+    fake().networkAccess = true;
+    fake().refuseTurn = (params) => {
+      const policy = params.sandboxPolicy as { writableRoots?: unknown[]; networkAccess?: boolean } | undefined;
+      if (policy?.networkAccess) {
+        return new FakeRpcError(
+          -32600,
+          "sandboxPolicy exceeds the built-in permissions. Select an allowed permission profile.",
+        );
+      }
+      if ((policy?.writableRoots?.length ?? 0) > 0) {
+        return new FakeRpcError(-32600, "sandboxPolicy.writableRoots exceeds the selected workspace roots");
+      }
+      return null;
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({
+      ...input("one"),
+      folders: { cwd: "/work/props", access: "workspace-write", writable: ["/work/game"] },
+    });
+    await untilEnded(events);
+    const calls = fake().calls("turn/start");
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call.params).toHaveProperty("sandboxPolicy");
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      {
+        cwd: "/work/props",
+        sandbox: {
+          type: "workspaceWrite",
+          writableRoots: [],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false,
+        },
+      },
+    ]);
+    expect(thread.access).toBe("workspace-write");
+    expect(logs.filter((line) => line.startsWith("Codex refused the turn's sandbox"))).toHaveLength(1);
+  });
+
+  it("keeps a turn in a folder Arcue only reads in to reading when Codex refuses its read-only sandbox", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().networkAccess = true;
+    fake().refuseTurn = (params) =>
+      (params.sandboxPolicy as { networkAccess?: boolean } | undefined)?.networkAccess
+        ? new FakeRpcError(
+            -32600,
+            "sandboxPolicy exceeds the built-in permissions. Select an allowed permission profile.",
+          )
+        : null;
+    const thread = await provider.openThread(threadOptions());
+    expect(thread.access).toBe("workspace-write");
+    const events = record(thread);
+    await thread.start({ ...input("one"), folders: { cwd: "/home/artist", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/home/artist", sandbox: { type: "readOnly", networkAccess: false } },
+    ]);
+    expect(thread.access).toBe("read-only");
+  });
+
+  it("starts no turn when Codex's settings refuse every sandbox Arcue may ask for, and says why", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().refuseTurn = (params) =>
+      params.sandboxPolicy ? new FakeRpcError(-32600, "managed requirements do not allow `:read-only`") : null;
+    const thread = await provider.openThread(threadOptions());
+    const started = thread.start({
+      ...input("one"),
+      folders: { cwd: "/home/artist", access: "workspace-write", writable: [] },
+    });
+    await expect(started).rejects.toMatchObject({
+      problem: { message: "ChatGPT's settings don't allow it to work in this model's folder." },
+    });
+    for (const call of fake().calls("turn/start")) expect(call.params).toHaveProperty("sandboxPolicy");
+    expect(fake().turns).toEqual([]);
+    expect(thread.running).toBe(false);
+    expect(thread.access).toBe("workspace-write");
+  });
+
+  it("asks a thread Codex keeps to its own sandbox only to read where the turn may not change files", async () => {
+    const { provider, fake } = setup({ readOnlyFolders: ["/home/artist"] });
+    fake().appliedSandbox = { type: "dangerFullAccess" };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start({ ...input("one"), folders: { cwd: "/work/props", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    await thread.start({ ...input("two"), folders: { cwd: "/home/artist", access: "workspace-write", writable: [] } });
+    await untilEnded(events);
+    expect(fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/work/props", sandbox: { type: "dangerFullAccess" } },
+      { cwd: "/home/artist", sandbox: { type: "readOnly", networkAccess: false } },
+    ]);
+    expect(thread.access).toBe("read-only");
+  });
+
+  it("steers a running turn without moving its folder", async () => {
+    const { provider, fake } = setup();
+    fake().onTurn = () => undefined;
+    const thread = await provider.openThread(threadOptions());
+    await thread.start(input("go"));
+    await settle();
+    await thread.steer({ ...input("more"), folders: { cwd: "/work/props", access: "workspace-write", writable: [] } });
+    const params = fake().calls("turn/steer")[0]?.params;
+    expect(params).not.toHaveProperty("cwd");
+    expect(params).not.toHaveProperty("sandboxPolicy");
   });
 
   it("reports the access Codex applied when it is less than asked", async () => {
@@ -1020,6 +1260,31 @@ describe("CodexProvider", () => {
     ]);
     const history = await thread.history(20);
     expect(history.map((entry) => entry.item)).toContainEqual(shown[1]);
+  });
+
+  it("tells the chat once Codex summarized the conversation, also when the turn ended before it said so", async () => {
+    const { provider, fake } = setup();
+    let finish = true;
+    fake().onTurn = (turn) => {
+      turn.item({ type: "contextCompaction", id: "k1" }, "started");
+      if (finish) turn.item({ type: "contextCompaction", id: "k1" }, "completed");
+      turn.complete();
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start(input("go"));
+    await untilEnded(events);
+    expect(events.filter((event) => event.type === "compacted")).toHaveLength(1);
+    events.length = 0;
+    finish = false;
+    await thread.start(input("again"));
+    await untilEnded(events);
+    expect(events.filter((event) => event.type === "compacted")).toHaveLength(1);
+    events.length = 0;
+    fake().onTurn = (turn) => turn.complete();
+    await thread.start(input("plain"));
+    await untilEnded(events);
+    expect(events.filter((event) => event.type === "compacted")).toEqual([]);
   });
 
   it("says the summary stopped when the turn ends before Codex finished it", async () => {
@@ -1431,6 +1696,28 @@ describe("CodexProvider", () => {
     expect(fake().calls("turn/start")[1]?.params).toMatchObject({ model: "m", effort: "low" });
   });
 
+  it("asks once with images, which the agent gets as local images after the prompt", async () => {
+    const { provider, fake } = setup();
+    await provider.check();
+    let input: unknown[] = [];
+    fake().onEphemeralTurn = (turn) => {
+      input = turn.input;
+      turn.item({ type: "agentMessage", id: `${turn.turnId}-reply`, text: "A stone golem." });
+      turn.complete();
+    };
+    const images = ["/data/looks/l1/front.png", "/data/looks/l1/side.png"];
+    expect(await askOnce(provider, { cwd: "/data/looks/l1", instructions: "", prompt: "Look", images })).toBe(
+      "A stone golem.",
+    );
+    expect(input).toEqual([
+      { type: "text", text: "Look", text_elements: [] },
+      { type: "localImage", path: "/data/looks/l1/front.png" },
+      { type: "localImage", path: "/data/looks/l1/side.png" },
+    ]);
+    expect(fake().calls("thread/start")[0]?.params).toMatchObject({ ephemeral: true, sandbox: "read-only" });
+    expect(fake().calls("thread/start")[0]?.params).not.toHaveProperty("config");
+  });
+
   it("picks the agent's quickest model with low effort for a small ask, else its default model", () => {
     const model = (id: string, efforts: string[], isDefault = false) => ({
       id,
@@ -1451,6 +1738,29 @@ describe("CodexProvider", () => {
       effort: "minimal",
     });
     expect(quickChoice(status([]))).toEqual({});
+  });
+
+  it("picks the quickest model that looks at images when an ask has images, and none when no model does", () => {
+    const model = (id: string, images: boolean | undefined, isDefault = false) => ({
+      id,
+      name: id,
+      isDefault,
+      efforts: [{ id: "low", name: "Low" }],
+      defaultEffort: null,
+      ...(images === undefined ? {} : { images }),
+    });
+    const status = (models: ReturnType<typeof model>[]) => ({ models }) as unknown as AgentStatus;
+    const both = status([model("gpt-5.5", true, true), model("gpt-5.5-mini", false)]);
+    expect(quickChoice(both)).toEqual({ model: "gpt-5.5-mini", effort: "low" });
+    expect(quickChoice(both, { images: true })).toEqual({ model: "gpt-5.5", effort: "low" });
+    expect(
+      quickChoice(status([model("gpt-5.5", false, true), model("gpt-5.5-vision", true)]), { images: true }),
+    ).toEqual({ model: "gpt-5.5-vision", effort: "low" });
+    expect(
+      quickChoice(status([model("gpt-5.5", undefined, true), model("gpt-5.5-mini", undefined)]), { images: true }),
+    ).toEqual({ model: "gpt-5.5-mini", effort: "low" });
+    expect(quickChoice(status([model("gpt-5.5", false, true)]), { images: true })).toBeNull();
+    expect(quickChoice(status([]), { images: true })).toEqual({});
   });
 
   it("expires a request another client of Codex answered", async () => {

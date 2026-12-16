@@ -16,6 +16,7 @@ import {
   AgentStartError,
   type AgentThread,
   type StartAgentProcess,
+  type ThreadAccess,
   type ThreadOptions,
   type ToolServer,
 } from "../provider";
@@ -38,7 +39,7 @@ import {
   windowsSandboxSetupStarted,
 } from "./codex-messages";
 import { problem, requestProblem } from "./codex-problems";
-import { CodexThread, type ThreadHost } from "./codex-thread";
+import { CodexThread, type ThreadHost, type ThreadSandbox } from "./codex-thread";
 
 export interface CodexProviderOptions {
   /** Starts `codex app-server`. */
@@ -53,6 +54,13 @@ export interface CodexProviderOptions {
    * access there would reach the person's settings and keys. A folder that holds one of them counts too.
    */
   readOnlyFolders?: readonly string[];
+  /**
+   * A folder's real path, through links, where it exists, and the path as written elsewhere. Arcue compares real paths
+   * with `readOnlyFolders`, as Codex's sandbox does, so a link to the home folder is the home folder.
+   */
+  realPath?: (path: string) => string;
+  /** True where the file system ignores letter case in names, as on macOS and Windows. */
+  ignoresCase?: boolean;
   /**
    * Folders of Agent Skills that Codex lists in every chat beside the person's own, such as Arcue's guide. Codex keeps
    * them only while it runs, so the person's Codex settings never change.
@@ -386,7 +394,14 @@ export class CodexProvider implements AgentProvider {
     if (this.#session !== session) throw new AgentProblemError(problem("stopped"));
     const applied = opened.sandbox?.type === "readOnly" ? "read-only" : access;
     const titles = options.tools?.titles ? { [options.tools.name]: options.tools.titles } : {};
-    const thread = new CodexThread(opened.thread.id, this.#threadHost(session), applied, options.cwd, titles);
+    const thread = new CodexThread(
+      opened.thread.id,
+      this.#threadHost(session),
+      applied,
+      options.cwd,
+      titles,
+      sandboxOf(access, opened.sandbox ?? null),
+    );
     session.threads.set(thread.id, thread);
     return thread;
   }
@@ -470,12 +485,17 @@ export class CodexProvider implements AgentProvider {
     }
   }
 
-  #mayWrite(cwd: string): boolean {
-    const folder = comparable(cwd);
+  #mayWrite(path: string): boolean {
+    const folder = this.#comparable(path);
     return !(this.#options.readOnlyFolders ?? []).some((risky) => {
-      const other = comparable(risky);
+      const other = this.#comparable(risky);
       return other === folder || other.startsWith(`${folder}/`);
     });
+  }
+
+  #comparable(path: string): string {
+    const real = comparable(this.#options.realPath?.(path) ?? path);
+    return this.#options.ignoresCase ? real.toLowerCase() : real;
   }
 
   dispose(): void {
@@ -507,6 +527,7 @@ export class CodexProvider implements AgentProvider {
       forget: (threadId) => {
         session.threads.delete(threadId);
       },
+      mayWrite: (folder) => this.#mayWrite(folder),
       log: (message) => this.#log(message),
     };
   }
@@ -789,6 +810,7 @@ export class CodexProvider implements AgentProvider {
             defaultEffort: efforts.some((offered) => offered.id === effort)
               ? (effort ?? null)
               : (model.defaultReasoningEffort ?? null),
+            ...(model.inputModalities ? { images: model.inputModalities.includes("image") } : {}),
           };
         });
       if (ownDefault !== null && !models.some((model) => model.id === ownDefault)) {
@@ -977,6 +999,16 @@ class StateRaceError extends Error {
     super("Codex could not open its state.");
     this.cause = cause;
   }
+}
+
+/**
+ * What a thread's turns build their sandbox on: the policy Codex applied when Arcue asked to change files, or none when
+ * Arcue asked to only read. Codex keeps a thread it applied less or more to as it is.
+ */
+function sandboxOf(asked: ThreadAccess, applied: Readonly<Record<string, unknown>> | null): ThreadSandbox {
+  if (asked === "read-only") return { kind: "read" };
+  if (applied === null) return { kind: "write", policy: {} };
+  return applied.type === "workspaceWrite" ? { kind: "write", policy: applied } : { kind: "fixed" };
 }
 
 /** The stderr of a program that is ending, once its channel reports it, or null after a short wait. */

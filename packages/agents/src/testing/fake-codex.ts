@@ -63,6 +63,14 @@ export interface StoredTurn {
   durationMs?: number;
 }
 
+/** The folder and sandbox a turn ran with, as the thread's settings and the turn's overrides made them. */
+export interface TurnSettings {
+  threadId: string;
+  turnId: string;
+  cwd: string | null;
+  sandbox: Json | null;
+}
+
 /**
  * Codex's app-server as far as Arcue uses it, speaking the same newline-delimited JSON-RPC, with messages shaped like
  * the ones version 0.177.4 sends. Tests script turns with `onTurn` and override methods with `handle`.
@@ -92,6 +100,16 @@ export class FakeCodex {
   skillFolders: string[] | null = [];
   /** Requests this Codex sent Arcue, by id. */
   readonly asked: { id: number; method: string }[] = [];
+  /** The folders the person's own Codex settings let a workspace-write sandbox change besides its folder. */
+  writableRoots: string[] = [];
+  /** Whether the person's own Codex settings let a sandbox reach the network. */
+  networkAccess = false;
+  /** The sandbox a thread applies instead of the one Arcue asks for, as the person's Codex settings may force. */
+  appliedSandbox: Json | null = null;
+  /** The folder and sandbox each turn in a kept thread ran with, in the order the turns started. */
+  readonly turns: TurnSettings[] = [];
+  /** The folder and sandbox of each thread, which `turn/start` changes for that turn and the ones after it. */
+  readonly #threadSettings = new Map<string, { cwd: string | null; sandbox: Json | null }>();
   readonly #home: CodexHome;
   readonly archived = new Set<string>();
   onTurn: (turn: TurnScript) => void | Promise<void> = (turn) => {
@@ -274,6 +292,7 @@ export class FakeCodex {
                 { reasoningEffort: "xhigh", description: "Extra high reasoning depth for complex problems" },
               ],
               defaultReasoningEffort: "medium",
+              inputModalities: ["text", "image"],
             },
             {
               id: "gpt-5.5-mini",
@@ -286,6 +305,7 @@ export class FakeCodex {
                 { reasoningEffort: "medium", description: "Balances speed and reasoning depth for everyday tasks" },
               ],
               defaultReasoningEffort: "low",
+              inputModalities: ["text", "image"],
             },
             {
               id: "codex-auto-review",
@@ -318,11 +338,20 @@ export class FakeCodex {
         }
         if (this.archived.has(threadId)) throw new FakeRpcError(-32600, `thread ${threadId} is archived`);
         if (!this.threads.has(threadId)) this.threads.set(threadId, []);
-        return {
-          thread: { id: threadId, turns: [], status: { type: "idle" } },
-          model: "gpt-5.5",
-          sandbox: { type: params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" },
-        };
+        const sandbox =
+          this.appliedSandbox ??
+          (params.sandbox === "read-only"
+            ? { type: "readOnly", networkAccess: this.networkAccess }
+            : {
+                type: "workspaceWrite",
+                writableRoots: [...this.writableRoots],
+                networkAccess: this.networkAccess,
+                excludeTmpdirEnvVar: false,
+                excludeSlashTmp: false,
+              });
+        const cwd = typeof params.cwd === "string" ? params.cwd : null;
+        this.#threadSettings.set(threadId, { cwd, sandbox });
+        return { thread: { id: threadId, turns: [], status: { type: "idle" } }, model: "gpt-5.5", cwd, sandbox };
       }
       case "thread/unarchive":
         this.archived.delete(String(params.threadId));
@@ -338,6 +367,14 @@ export class FakeCodex {
         if (refused) throw refused;
         const turnId = `turn-${++this.#home.ids}`;
         this.#active.set(String(params.threadId), turnId);
+        const threadId = String(params.threadId);
+        const settings = this.#threadSettings.get(threadId) ?? { cwd: null, sandbox: null };
+        if (typeof params.cwd === "string") settings.cwd = params.cwd;
+        if (typeof params.sandboxPolicy === "object" && params.sandboxPolicy !== null) {
+          settings.sandbox = params.sandboxPolicy as Json;
+        }
+        this.#threadSettings.set(threadId, settings);
+        this.turns.push({ threadId, turnId, ...settings });
         return { turn: { id: turnId, status: "inProgress", items: [], error: null } };
       }
       case "turn/steer": {

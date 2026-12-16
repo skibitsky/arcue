@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ThreadEvent } from "@arcue/agents";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import {
   findCodex,
   NodeAgentHost,
   personalFolders,
+  realFolder,
   taskkillPath,
   withPlatformOptions,
 } from "./agent-process";
@@ -152,6 +153,17 @@ describe("NodeAgentHost", () => {
     const folders = personalFolders({ HOME: "/home/artist", USERPROFILE: "C:\\Users\\artist" });
     expect(folders[0]).toBe(process.platform === "win32" ? "C:\\Users\\artist" : "/home/artist");
     expect(folders).toContain(process.platform === "win32" ? "C:\\" : "/");
+  });
+
+  it("compares folders by their real path where they exist, so a link to the home folder is the home folder", async () => {
+    const folder = await realpath(await tempFolder());
+    const home = join(folder, "home");
+    await mkdir(home);
+    const link = join(folder, "link");
+    await symlink(home, link, "junction");
+    expect(realFolder(link)).toBe(home);
+    expect(realFolder(join(link, "missing"))).toBe(join(link, "missing"));
+    expect(realFolder(parse(folder).root)).toBe(parse(folder).root);
   });
 
   it("reports a missing Codex", async () => {

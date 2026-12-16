@@ -67,6 +67,19 @@ export interface AgentInput {
   model?: string;
   /** How hard the model thinks in this turn and the ones after it, by an id from its `efforts`; as before when left out. */
   effort?: string;
+  /** Where the agent works from this turn on; where it worked before when left out. `steer` ignores it. */
+  folders?: TurnFolders;
+}
+
+/** The folder a turn works in, and the folders it may change. */
+export interface TurnFolders {
+  cwd: string;
+  /**
+   * "workspace-write" lets the agent change files in `cwd` and `writable`, besides what its own settings let it
+   * change, unless the folder is one the agent only reads in; "read-only" changes nothing.
+   */
+  access: ThreadAccess;
+  writable?: readonly string[];
 }
 
 /**
@@ -83,6 +96,8 @@ export type ThreadEvent =
   | { type: "turn-started"; turn: string; late?: string }
   /** The agent retries something, such as reconnecting to its service; null once it goes on. */
   | { type: "retrying"; message: string | null }
+  /** The agent summarized the conversation to make room, so it may no longer have what it was told before. */
+  | { type: "compacted" }
   | {
       type: "turn-ended";
       outcome: "completed" | "interrupted" | "failed";
@@ -106,7 +121,10 @@ export interface AgentThread {
   readonly turn: string | null;
   /** True once the thread takes nothing more, after `close` or when the agent's program ended. */
   readonly closed: boolean;
-  /** What the agent may change, as the agent applied it, which can be less than asked. */
+  /**
+   * What the agent may change in its folder, as the agent applied it to the latest turn, or to the thread before its
+   * first turn, which can be less than asked.
+   */
   readonly access: ThreadAccess;
   /** The conversation so far, oldest first, up to the last `turns` turns. */
   history(turns: number): Promise<HistoryEntry[]>;
@@ -211,12 +229,21 @@ const QUICK_MODEL = /\b(luna|mini|nano|haiku|flash|lite)\b/i;
 
 /**
  * The model and effort for a small background ask, such as naming a chat: the agent's quickest model with low effort,
- * else its default model with low effort, as far as the agent offers them. Empty leaves both to the agent.
+ * else its default model with low effort, as far as the agent offers them. Empty leaves both to the agent. With
+ * `images`, only a model that may look at images, and null when the agent offers none.
  */
-export function quickChoice(status: AgentStatus): { model?: string; effort?: string } {
+export function quickChoice(status: AgentStatus): { model?: string; effort?: string };
+export function quickChoice(status: AgentStatus, needs: { images: true }): { model?: string; effort?: string } | null;
+export function quickChoice(
+  status: AgentStatus,
+  needs: { images?: boolean } = {},
+): { model?: string; effort?: string } | null {
+  const models = needs.images ? status.models.filter((candidate) => candidate.images !== false) : status.models;
+  if (models.length === 0 && status.models.length > 0) return null;
   const model =
-    status.models.find((candidate) => QUICK_MODEL.test(candidate.id.replaceAll(/[-_.]/g, " "))) ??
-    status.models.find((candidate) => candidate.isDefault);
+    models.find((candidate) => QUICK_MODEL.test(candidate.id.replaceAll(/[-_.]/g, " "))) ??
+    models.find((candidate) => candidate.isDefault) ??
+    (needs.images ? models[0] : undefined);
   if (!model) return {};
   const effort = ["low", "minimal"].find((id) => model.efforts.some((offered) => offered.id === id));
   return { model: model.id, ...(effort ? { effort } : {}) };
@@ -234,6 +261,8 @@ export async function askOnce(
     /** The model and effort to ask with, such as `quickChoice` gives; the agent's own when left out. */
     model?: string;
     effort?: string;
+    /** Images the agent looks at with the prompt, as absolute paths on this computer. */
+    images?: readonly string[];
   },
 ): Promise<string> {
   const cancelled = options.until?.then(
@@ -282,7 +311,7 @@ export async function askOnce(
       thread.start({
         text: options.prompt,
         context: null,
-        images: [],
+        images: [...(options.images ?? [])],
         tag: null,
         ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
         ...(options.model === undefined ? {} : { model: options.model }),

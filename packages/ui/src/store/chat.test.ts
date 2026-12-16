@@ -1,8 +1,30 @@
-import type { ChatChange, ChatItem, ChatState, CoreClient, QueryInput, QueryName, QueryOutput } from "@arcue/protocol";
+import type {
+  AssetSummary,
+  ChatChange,
+  ChatItem,
+  ChatState,
+  CoreClient,
+  QueryInput,
+  QueryName,
+  QueryOutput,
+  ReviewFile,
+} from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { AgentsStore, applyChatChanges, ChatSession } from "./chat";
+import {
+  AgentsStore,
+  applyChatChanges,
+  ChatSession,
+  chatModelOf,
+  movesOn,
+  type OpenModel,
+  type OpenModels,
+  openModelOf,
+  pendingModelLine,
+} from "./chat";
+import { Store } from "./observable";
 
 const CHAT = "chat_01m4gp93004tff59tdwh9edd1r";
+const HERO: OpenModel = { assetId: "a1", key: null, path: "/models/Hero.fbx", name: "Hero.fbx" };
 
 function chat(overrides: Partial<ChatState> = {}): ChatState {
   return {
@@ -18,6 +40,7 @@ function chat(overrides: Partial<ChatState> = {}): ChatState {
     title: null,
     earlier: null,
     frozen: null,
+    model: null,
     ...overrides,
   };
 }
@@ -149,7 +172,7 @@ describe("ChatSession for a new chat", () => {
     } as unknown as CoreClient;
     const session = new ChatSession(CHAT, client);
     session.showNew("codex");
-    const sending = session.send("a2", "Make it taller");
+    const sending = session.send({ ...HERO, assetId: "a2" }, "Make it taller");
     expect(session.isEmpty()).toBe(false);
     await sending;
     expect(inputs).toEqual([
@@ -342,24 +365,59 @@ describe("ChatSession sending", () => {
     const { client, sends } = sendingCore();
     const session = new ChatSession(CHAT, client);
     await session.load();
-    const sending = session.send("a1", "Make it taller", "now", ["c1"]);
+    const sending = session.send(HERO, "Make it taller", "now", ["c1"]);
     const outgoing = session.state.get().outgoing;
     expect(outgoing?.item).toMatchObject({ kind: "user", text: "Make it taller", comments: ["c1"], delivery: "turn" });
     const sent = sends[0];
     if (!sent || !outgoing) throw new Error("Nothing was sent.");
     expect(sent.input.itemId).toBe(outgoing.item.id);
     session.apply(2, [{ type: "item", item: { ...outgoing.item, comments: ["c1"] } }]);
+    expect(session.state.get().outgoing).toBe(outgoing);
+    session.apply(3, [
+      { type: "state", status: "working", startedAt: 1, queue: [], paused: false, loading: false, retrying: null },
+    ]);
     expect(session.state.get().outgoing).toBeNull();
     sent.settle("turn");
     expect(await sending).toBe(true);
     expect(session.state.get().sending).toBe(false);
   });
 
+  it("stops showing a message on its own once the core shows it failed, or answered for it", async () => {
+    const { client, sends } = sendingCore();
+    const session = new ChatSession(CHAT, client);
+    await session.load();
+    const failing = session.send(HERO, "Make it taller");
+    const outgoing = session.state.get().outgoing;
+    if (!outgoing) throw new Error("Nothing was sent.");
+    session.apply(2, [{ type: "item", item: { ...outgoing.item, failed: "Usage limit reached." } }]);
+    expect(session.state.get().outgoing).toBeNull();
+    sends[0]?.settle("turn");
+    expect(await failing).toBe(true);
+
+    const answered = session.send(HERO, "Make it wider");
+    const next = session.state.get().outgoing;
+    if (!next) throw new Error("Nothing was sent.");
+    session.apply(3, [{ type: "item", item: next.item }]);
+    expect(session.state.get().outgoing).toBe(next);
+    sends[1]?.settle("turn");
+    expect(await answered).toBe(true);
+    expect(session.state.get().outgoing).toBeNull();
+
+    const early = session.send(HERO, "Make it lighter");
+    const last = session.state.get().outgoing;
+    if (!last) throw new Error("Nothing was sent.");
+    sends[2]?.settle("turn");
+    expect(await early).toBe(true);
+    expect(session.state.get().outgoing).toBe(last);
+    session.apply(4, [{ type: "item", item: last.item }]);
+    expect(session.state.get().outgoing).toBeNull();
+  });
+
   it("takes the message back with why when the core refuses it, and shows none for one that waits in the queue", async () => {
     const { client, sends } = sendingCore();
     const session = new ChatSession(CHAT, client);
     await session.load();
-    const refused = session.send("a1", "Hi");
+    const refused = session.send(HERO, "Hi");
     sends[0]?.settle(new Error("Set up Codex in the chat first."));
     expect(await refused).toBe(false);
     expect(session.state.get()).toMatchObject({ outgoing: null, error: "Set up Codex in the chat first." });
@@ -367,12 +425,12 @@ describe("ChatSession sending", () => {
     session.apply(2, [
       { type: "state", status: "working", startedAt: 1, queue: [], paused: false, loading: false, retrying: null },
     ]);
-    const queued = session.send("a1", "Then the arms", "queue");
+    const queued = session.send(HERO, "Then the arms", "queue");
     expect(session.state.get().outgoing).toBeNull();
     sends[1]?.settle("queue");
     expect(await queued).toBe(true);
 
-    const steer = session.send("a1", "Faster");
+    const steer = session.send(HERO, "Faster");
     expect(session.state.get().outgoing?.item.delivery).toBe("steer");
     sends[2]?.settle("queue");
     await steer;
@@ -383,8 +441,8 @@ describe("ChatSession sending", () => {
     const { client, sends } = sendingCore();
     const session = new ChatSession(CHAT, client);
     await session.load();
-    const first = session.send("a1", "Make it taller");
-    const again = await Promise.all([session.send("a1", "Make it taller"), session.send("a1", "Make it taller")]);
+    const first = session.send(HERO, "Make it taller");
+    const again = await Promise.all([session.send(HERO, "Make it taller"), session.send(HERO, "Make it taller")]);
     expect(again).toEqual([false, false]);
     expect(sends).toHaveLength(1);
     const outgoing = session.state.get().outgoing;
@@ -392,7 +450,7 @@ describe("ChatSession sending", () => {
     session.apply(2, [{ type: "item", item: outgoing.item }]);
     sends[0]?.settle("turn");
     expect(await first).toBe(true);
-    void session.send("a1", "Then the arms");
+    void session.send(HERO, "Then the arms");
     expect(sends.map((send) => send.input.text)).toEqual(["Make it taller", "Then the arms"]);
   });
 });
@@ -425,7 +483,7 @@ describe("ChatSession retrying", () => {
     await session.load();
     const retry = session.retry(failed.id);
     void session.retry(failed.id);
-    expect(await session.send("a1", "Something else")).toBe(false);
+    expect(await session.send(HERO, "Something else")).toBe(false);
     expect(calls.map(({ name, input }) => ({ name, input }))).toEqual([
       { name: "chat.resume", input: { chatId: CHAT, itemId: failed.id } },
     ]);
@@ -470,5 +528,260 @@ describe("ChatSession retrying", () => {
     await Promise.all([...answering, ...stopping]);
     void session.stop();
     expect(calls).toHaveLength(4);
+  });
+});
+
+describe("a chat's model", () => {
+  const HERO_KEY = "asset_01m4gp93004tff59tdwh9edd1r";
+  const ROCK_KEY = "asset_01m4gp93004tff59tdwh9edd2r";
+  const hero = { asset: HERO_KEY, name: "Hero.fbx", path: "/models/Hero.fbx" };
+  const heroTab: OpenModel = { assetId: "a1", key: HERO_KEY, path: hero.path, name: hero.name };
+  const rockTab: OpenModel = { assetId: "a2", key: ROCK_KEY, path: "/models/Rock.fbx", name: "Rock.fbx" };
+  const line = (id: string, asset: string, name: string): ChatItem => ({ kind: "model", id, asset, name });
+
+  it("is the chat's state's model whatever older lines say, else its latest model line", () => {
+    expect(chatModelOf(chat())).toBeNull();
+    expect(chatModelOf(chat({ model: hero }))).toEqual({ key: HERO_KEY, name: "Hero.fbx", path: hero.path });
+    const renamed = { ...hero, name: "Champion.fbx", path: "/models/Champion.fbx" };
+    expect(chatModelOf(chat({ items: [line("m1", HERO_KEY, "Hero.fbx")], model: renamed }))).toEqual({
+      key: HERO_KEY,
+      name: "Champion.fbx",
+      path: "/models/Champion.fbx",
+    });
+    expect(
+      chatModelOf(chat({ items: [line("m1", HERO_KEY, "Hero.fbx"), line("m2", ROCK_KEY, "Rock.fbx")], model: hero })),
+    ).toEqual({ key: HERO_KEY, name: "Hero.fbx", path: hero.path });
+    expect(chatModelOf(chat({ items: [line("m1", HERO_KEY, "Hero.fbx"), line("m2", ROCK_KEY, "Rock.fbx")] }))).toEqual({
+      key: ROCK_KEY,
+      name: "Rock.fbx",
+      path: null,
+    });
+  });
+
+  it("goes on from the chat's model on the model a relink handed its key over to", () => {
+    const fresh = "asset_01m4gp93004tff59tdwh9edd3r";
+    const handedOver = chat({
+      items: [line("m1", HERO_KEY, "Hero.fbx"), line("u2:model", fresh, "Striker.fbx")],
+      model: { asset: HERO_KEY, name: "Striker.fbx", path: "/models/Striker.fbx" },
+    });
+    const strikerTab: OpenModel = { assetId: "a3", key: HERO_KEY, path: "/models/Striker.fbx", name: "Striker.fbx" };
+    expect(chatModelOf(handedOver)).toEqual({ key: HERO_KEY, name: "Striker.fbx", path: "/models/Striker.fbx" });
+    expect(movesOn(handedOver, strikerTab, { a3: strikerTab })).toBe(false);
+    expect(pendingModelLine({ chat: handedOver, outgoing: null }, strikerTab)).toBeNull();
+    expect(movesOn(handedOver, rockTab, { a2: rockTab, a3: strikerTab })).toBe(true);
+    const freshTab: OpenModel = { ...strikerTab, assetId: "a4", key: fresh };
+    expect(movesOn(handedOver, freshTab, { a4: freshTab })).toBe(false);
+    expect(movesOn(handedOver, strikerTab, { a3: strikerTab, a4: freshTab })).toBe(true);
+  });
+
+  it("goes on from a line the core shows before its state names the model, while a tab has that model", () => {
+    const sent = chat({
+      items: [
+        line("m1", HERO_KEY, "Hero.fbx"),
+        line("u2:model", ROCK_KEY, "Rock.fbx"),
+        { kind: "user", id: "u2", text: "Same here", comments: [], delivery: "turn", asset: ROCK_KEY },
+      ],
+      model: hero,
+    });
+    const models = { a1: heroTab, a2: rockTab };
+    expect(movesOn(sent, rockTab, models)).toBe(false);
+    expect(movesOn(sent, heroTab, models)).toBe(true);
+    expect(pendingModelLine({ chat: sent, outgoing: null }, rockTab, models)).toBeNull();
+    expect(pendingModelLine({ chat: sent, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
+  });
+
+  it("counts the line of a message that failed to send, which a message on another model differs from", () => {
+    const failed = (id: string, asset: string): ChatItem => ({
+      kind: "user",
+      id,
+      text: id,
+      comments: [],
+      delivery: "turn",
+      asset,
+      failed: "Usage limit reached.",
+    });
+    const sent = (id: string, asset: string): ChatItem => ({
+      kind: "user",
+      id,
+      text: id,
+      comments: [],
+      delivery: "turn",
+      asset,
+    });
+    const models = { a1: heroTab, a2: rockTab };
+    const afterFailure = chat({
+      items: [
+        line("u1:model", HERO_KEY, "Hero.fbx"),
+        sent("u1", HERO_KEY),
+        line("u2:model", ROCK_KEY, "Rock.fbx"),
+        failed("u2", ROCK_KEY),
+      ],
+      model: hero,
+    });
+    expect(movesOn(afterFailure, heroTab, models)).toBe(true);
+    expect(movesOn(afterFailure, rockTab, models)).toBe(false);
+    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
+    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, rockTab, models)).toBeNull();
+    expect(movesOn(afterFailure, heroTab, { a1: heroTab })).toBe(true);
+    expect(pendingModelLine({ chat: afterFailure, outgoing: null }, heroTab, { a1: heroTab })).toBe("Hero.fbx");
+
+    const underFailure = chat({
+      items: [...afterFailure.items, line("u3:model", ROCK_KEY, "Rock.fbx"), sent("u3", ROCK_KEY)],
+      model: { asset: ROCK_KEY, name: "Rock.fbx", path: rockTab.path },
+    });
+    expect(pendingModelLine({ chat: underFailure, outgoing: null }, rockTab, models)).toBeNull();
+    expect(pendingModelLine({ chat: underFailure, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
+
+    const onlyFailed = chat({ items: [line("u2:model", ROCK_KEY, "Rock.fbx"), failed("u2", ROCK_KEY)], model: hero });
+    expect(movesOn(onlyFailed, rockTab, models)).toBe(false);
+    expect(pendingModelLine({ chat: onlyFailed, outgoing: null }, heroTab, models)).toBe("Hero.fbx");
+    expect(movesOn(chat({ items: [failed("u2", HERO_KEY)], model: hero }), heroTab, models)).toBe(false);
+  });
+
+  it("moves on from a tab with another model, by key when the tab's model has one and else by path", () => {
+    const onHero = chat({ items: [line("m1", HERO_KEY, "Hero.fbx")], model: hero });
+    expect(movesOn(onHero, heroTab)).toBe(false);
+    expect(movesOn(onHero, { ...heroTab, path: "/moved/Hero.fbx" })).toBe(false);
+    expect(movesOn(onHero, rockTab)).toBe(true);
+    expect(movesOn(onHero, { ...rockTab, key: null, path: hero.path })).toBe(false);
+    expect(movesOn(onHero, { ...rockTab, key: null })).toBe(true);
+    expect(movesOn(onHero, null)).toBe(false);
+    expect(movesOn(chat(), heroTab)).toBe(true);
+    const lineOnly = chat({ items: [line("m2", ROCK_KEY, "Rock.fbx")], model: hero });
+    expect(movesOn(lineOnly, { ...rockTab, key: null })).toBe(true);
+  });
+
+  it("ends with a line for the tab's model only while a message from it would move the chat on", () => {
+    const onHero = chat({ items: [line("m1", HERO_KEY, "Hero.fbx")], model: hero });
+    const view = { chat: onHero, outgoing: null };
+    expect(pendingModelLine(view, rockTab)).toBe("Rock.fbx");
+    expect(pendingModelLine(view, heroTab)).toBeNull();
+    expect(pendingModelLine(view, null)).toBeNull();
+    expect(pendingModelLine({ chat: null, outgoing: null }, rockTab)).toBeNull();
+    expect(
+      pendingModelLine({ chat: { ...onHero, frozen: "Arcue can't keep this chat." }, outgoing: null }, rockTab),
+    ).toBeNull();
+    expect(pendingModelLine({ chat: chat(), outgoing: null }, heroTab)).toBe("Hero.fbx");
+  });
+
+  it("counts a message on its way as sent, from the model it went with", () => {
+    const onHero = chat({ items: [line("m1", HERO_KEY, "Hero.fbx")], model: hero });
+    const item: Extract<ChatItem, { kind: "user" }> = {
+      kind: "user",
+      id: "u1",
+      text: "Hi",
+      comments: [],
+      delivery: "turn",
+    };
+    const fromRock = { item, at: 0, model: { ...rockTab, key: null }, line: "Rock.fbx" };
+    expect(pendingModelLine({ chat: onHero, outgoing: fromRock }, rockTab)).toBeNull();
+    expect(pendingModelLine({ chat: onHero, outgoing: fromRock }, heroTab)).toBe("Hero.fbx");
+    const unseen = { item, at: 0, model: null, line: null };
+    expect(pendingModelLine({ chat: onHero, outgoing: unseen }, rockTab)).toBe("Rock.fbx");
+    expect(pendingModelLine({ chat: onHero, outgoing: unseen }, heroTab)).toBeNull();
+  });
+
+  it("knows a tab's key from its review before its summary names it", () => {
+    const summary: AssetSummary = {
+      assetId: "a1",
+      path: hero.path,
+      name: hero.name,
+      status: "ready",
+      version: "v1",
+      error: null,
+    };
+    expect(openModelOf({ summary, review: null }).key).toBeNull();
+    const review: ReviewFile = {
+      schemaVersion: 1,
+      asset: { path: "Hero.fbx", key: HERO_KEY },
+      versions: [],
+      comments: [],
+      queue: [],
+      rounds: [],
+      revision: 1,
+    };
+    expect(openModelOf({ summary, review }).key).toBe(HERO_KEY);
+    expect(openModelOf({ summary: { ...summary, key: ROCK_KEY }, review })).toEqual({ ...heroTab, key: ROCK_KEY });
+  });
+
+  function modelCore() {
+    const sends: unknown[] = [];
+    const reads: ((state: ChatState) => void)[] = [];
+    const client = {
+      query: () => new Promise<ChatState>((resolve) => reads.push(resolve)),
+      execute: (_name: string, input: unknown) => {
+        sends.push(input);
+        return Promise.resolve({ delivered: "turn" });
+      },
+    } as unknown as CoreClient;
+    return { client, sends, reads };
+  }
+
+  it("sends a message that moves the chat on after a model line, and one that stays without", async () => {
+    const { client, sends, reads } = modelCore();
+    const tabs = new Store<OpenModels>({ a1: heroTab, a2: rockTab });
+    const session = new ChatSession(CHAT, client, tabs);
+    const loading = session.load();
+    reads.shift()?.(chat({ version: 1, items: [line("m1", HERO_KEY, "Hero.fbx")], model: hero }));
+    await loading;
+    void session.send(rockTab, "Same stone here", "now", ["c1"]);
+    expect(session.state.get().outgoing).toMatchObject({
+      item: { text: "Same stone here", comments: ["c1"], asset: ROCK_KEY },
+      model: rockTab,
+      line: "Rock.fbx",
+    });
+    expect(sends).toEqual([
+      { chatId: CHAT, assetId: "a2", text: "Same stone here", when: "now", itemId: expect.any(String) },
+    ]);
+    const sent = session.state.get().outgoing?.item;
+    if (!sent) throw new Error("Nothing shows.");
+    session.apply(2, [
+      { type: "item", item: line("m2", ROCK_KEY, "Rock.fbx") },
+      { type: "item", item: sent },
+    ]);
+    await Promise.resolve();
+    expect(session.state.get().outgoing).toBeNull();
+    expect(pendingModelLine(session.state.get(), rockTab, tabs.get())).toBeNull();
+    expect(pendingModelLine(session.state.get(), heroTab, tabs.get())).toBe("Hero.fbx");
+
+    void session.send(rockTab, "And darker");
+    expect(session.state.get().outgoing?.line).toBeNull();
+  });
+
+  it("sends with no model and no comments from a tab without one, and never moves the chat on", async () => {
+    const { client, sends, reads } = modelCore();
+    const session = new ChatSession(CHAT, client);
+    const loading = session.load();
+    reads.shift()?.(chat({ version: 1, items: [line("m1", HERO_KEY, "Hero.fbx")], model: hero }));
+    await loading;
+    void session.send(null, "Which models did we change?", "now", ["c1"]);
+    expect(session.state.get().outgoing).toMatchObject({ model: null, line: null, item: { comments: [] } });
+    expect(session.state.get().outgoing?.item).not.toHaveProperty("asset");
+    expect(sends).toEqual([
+      { chatId: CHAT, assetId: null, text: "Which models did we change?", when: "now", itemId: expect.any(String) },
+    ]);
+    expect(pendingModelLine(session.state.get(), null)).toBeNull();
+  });
+
+  it("takes a renamed model's new name and path, also when the rename lands while the chat is read", async () => {
+    const { client, reads } = modelCore();
+    const session = new ChatSession(CHAT, client);
+    const renamed = { ...hero, name: "Champion.fbx", path: "/models/Champion.fbx" };
+    const loading = session.load();
+    session.moveModel(renamed);
+    reads.shift()?.(chat({ version: 1, model: hero }));
+    await loading;
+    expect(session.state.get().chat?.model).toEqual(renamed);
+    const before = session.state.get().chat;
+    session.moveModel({ asset: ROCK_KEY, name: "Boulder.fbx", path: "/models/Boulder.fbx" });
+    session.moveModel(renamed);
+    expect(session.state.get().chat).toBe(before);
+    const reading = session.reload();
+    reads.shift()?.(chat({ version: 2, model: renamed }));
+    await reading;
+    const again = session.reload();
+    reads.shift()?.(chat({ version: 3, model: hero }));
+    await again;
+    expect(session.state.get().chat?.model).toEqual(hero);
   });
 });

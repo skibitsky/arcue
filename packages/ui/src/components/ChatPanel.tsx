@@ -1,20 +1,37 @@
-import type { AgentProviderId, AgentStatus, ChatItem, ChatQueued, ChatState, Settings } from "@arcue/protocol";
+import type {
+  AgentProviderId,
+  AgentStatus,
+  ChatItem,
+  ChatQueued,
+  ChatState,
+  ReviewFile,
+  Settings,
+} from "@arcue/protocol";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { agentInfo, isConnected, percent, resetTime, timeUntil, windowName } from "../agents";
 import { plural } from "../format";
 import { isPromptKey, isSubmitKey } from "../shortcuts";
 import type { AssetSession } from "../store/asset-session";
-import { agentStatus, type ChatSession, type ChatView, earlierOf, hasEarlier } from "../store/chat";
+import {
+  agentStatus,
+  type ChatSession,
+  type ChatView,
+  earlierOf,
+  hasEarlier,
+  lineIdOf,
+  type OpenModel,
+  pendingModelLine,
+} from "../store/chat";
 import { queuedComments } from "../store/history";
-import { useSelect } from "../store/observable";
+import { Store, useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
 import { AgentPicker, useMinute } from "./AgentMenu";
 import { AgentSetup, asksWindows, DownloadButton, SigningIn } from "./AgentSetup";
 import { ChangeHistory } from "./ChangeHistory";
-import { CommentChip, Fold, Item, type ItemContext, useElapsed } from "./ChatItems";
+import { CommentChip, Fold, Item, type ItemContext, ModelLine, useElapsed, useQueuedCount } from "./ChatItems";
 import { ChatList, listedName, MAX_CHAT_NAME, NameField } from "./ChatList";
-import { foldTurns } from "./chat-turns";
+import { type ChatEntry, foldTurns, withoutRepeatedLines } from "./chat-turns";
 import { fitHeight, IconButton, Tip } from "./controls";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
@@ -31,6 +48,8 @@ const SLOW_START_MS = 5000;
 const NEARLY_PERCENT = 90;
 /** Stands for every queued comment in `commentsOnTheirWay`, while a queued message will take them. */
 const ALL_QUEUED = "*";
+/** The React key of the model line before a message is sent, which the line keeps as the message goes. */
+const PENDING_LINE = "model-line:pending";
 
 /** What keeps the agent from taking a message, which the chat explains above the box to write in. */
 type Blocker =
@@ -59,10 +78,11 @@ export function ChatPanel({
   now: () => Date;
 }) {
   const agents = store.agents;
+  const shown = useSelect(store.models, (models) => (session ? (models[session.assetId] ?? null) : null));
   const chatId = useSelect(store.state, (view) => view.chat.id);
   const listShown = useSelect(store.state, (view) => view.chat.list);
   const chat = useMemo(() => store.chat(chatId), [store, chatId]);
-  const [history, setHistory] = useState(false);
+  const history = useSelect(store.state, (view) => view.chatHistory);
   useEffect(() => {
     void chat.load();
   }, [chat]);
@@ -77,15 +97,10 @@ export function ChatPanel({
   const now = useMinute();
   const connected = provider !== null && isConnected(settings, provider);
   const setup = status !== null && (!connected || status.state === "missing" || asksWindows(status, connected));
+  const copy = setup || (status === null && !agentsUnknown);
   const list = listShown && !setup && status !== null;
   const showsHistory = history && !list;
   const renaming = useSelect(store.renaming, (state) => state.chatId === chatId) && !list;
-  const viewKey = `${chatId}:${listShown}`;
-  const [shownKey, setShownKey] = useState(viewKey);
-  if (shownKey !== viewKey) {
-    setShownKey(viewKey);
-    setHistory(false);
-  }
   const limit = useMemo(() => trailingLimit(state), [state]);
   const [triedAgain, setTriedAgain] = useState<string | null>(null);
   const [boxFocus, setBoxFocus] = useState(0);
@@ -146,10 +161,9 @@ export function ChatPanel({
       company: provider ? agentInfo(provider).company : "",
       program: provider ? agentInfo(provider).program : "",
       retry: () => {
-        if (!session) return;
-        const review = session.state.get().review;
+        const review = session?.state.get().review ?? null;
         const comments = review ? queuedComments(review).map((comment) => comment.id) : [];
-        void chat.send(session.assetId, "Continue", "now", comments);
+        void chat.send(shown, "Continue", "now", comments);
       },
       restart: () => {
         const last = chat.state.get().chat?.items.findLast((item) => item.kind === "user");
@@ -159,7 +173,7 @@ export function ChatPanel({
       },
       store,
     }),
-    [store, chat, session, name, provider],
+    [store, chat, session, shown, name, provider],
   );
 
   return (
@@ -191,7 +205,7 @@ export function ChatPanel({
               label="Comment history"
               className="chat-head-btn"
               pressed={showsHistory}
-              onClick={() => setHistory(!history)}
+              onClick={() => store.showChatHistory(!history)}
             />
           </>
         )}
@@ -205,7 +219,11 @@ export function ChatPanel({
           <ChatList store={store} now={clock} />
         ) : showsHistory ? (
           <div className="chat-history">
-            {session ? <ChangeHistory session={session} now={clock} agentName={agentName} /> : <NoModel />}
+            {session ? (
+              <ChangeHistory session={session} now={clock} agentName={agentName} />
+            ) : (
+              <p className="history-none">Changes to the model show here.</p>
+            )}
           </div>
         ) : setup ? (
           <AgentSetup
@@ -214,30 +232,24 @@ export function ChatPanel({
             connected={connected}
             adopting={settings?.agents?.[status.provider]?.connected === undefined}
           />
-        ) : session ? (
+        ) : (
           <Conversation
             key={chatId}
+            store={store}
             state={state}
             chat={chat}
             session={session}
+            model={shown}
             name={name}
             blocker={blocker}
             starting={status?.state === "starting"}
             context={context}
           />
-        ) : (
-          <NoModel />
         )}
-        {list || !session ? null : (
+        {list || (!session && copy) ? null : (
           <div className="panel-foot chat-foot">
             {!setup && state ? (
-              <Queue
-                chat={chat}
-                session={session}
-                queue={state.queue}
-                paused={state.paused}
-                carrier={carrierOf(state)}
-              />
+              <Queue store={store} chat={chat} queue={state.queue} paused={state.paused} carriers={carriersOf(state)} />
             ) : null}
             {status && blocker ? (
               <BlockerBanner
@@ -258,11 +270,12 @@ export function ChatPanel({
             <Composer
               store={store}
               session={session}
+              model={shown}
               chat={chat}
               working={working}
               status={status}
               settings={settings}
-              copy={setup || (status === null && !agentsUnknown)}
+              copy={copy}
               loading={loading}
               blocked={blocker !== null}
               copyPrompt={copyPrompt}
@@ -273,10 +286,6 @@ export function ChatPanel({
       </div>
     </aside>
   );
-}
-
-function NoModel() {
-  return <p className="chat-none">Open a model to chat about it.</p>;
 }
 
 /**
@@ -491,18 +500,26 @@ function toBottom(body: HTMLElement, own: { current: number | null }): void {
   own.current = body.scrollTop;
 }
 
+/** An entry of the conversation, or the model line a message from the tab would start with. */
+type ShownEntry = ChatEntry | { kind: "line"; id: string; name: string };
+
 function Conversation({
+  store,
   state,
   chat,
   session,
+  model,
   name,
   blocker,
   starting,
   context,
 }: {
+  store: WorkspaceStore;
   state: ChatState | null;
   chat: ChatSession;
-  session: AssetSession;
+  /** The model on screen; null on a tab without one. */
+  session: AssetSession | null;
+  model: OpenModel | null;
   name: string;
   blocker: Blocker | null;
   /** Whether the agent's program is starting. */
@@ -546,13 +563,31 @@ function Conversation({
   const more = useSelect(chat.state, hasEarlier);
   const sendsTurn = (outgoing !== null && outgoing.item.delivery === "turn") || retrying !== null;
   const running = (state !== null && state.status !== "idle") || sendsTurn;
+  const comes = useSelect(store.bringing, (view) => view.chatId === chat.chatId);
+  const models = useSelect(store.models, (open) => open);
+  const pending = useSelect(chat.state, (view) => (comes ? null : pendingModelLine(view, model, models)));
   const entries = useMemo(() => {
-    const items = [...earlierItems, ...(stateItems ?? [])].flatMap((item) =>
+    const all = [...earlierItems, ...(stateItems ?? [])];
+    const items = withoutRepeatedLines(all).flatMap((item) =>
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
     );
-    if (outgoing && !items.some((item) => item.id === outgoing.item.id)) items.push(outgoing.item);
-    return foldTurns(items);
-  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying]);
+    const sent = outgoing && !items.some((item) => item.id === outgoing.item.id) ? outgoing : null;
+    const latest = items.findLast((item) => item.kind === "model");
+    const lined =
+      sent !== null &&
+      ((latest?.kind === "model" && latest.asset === sent.item.asset) ||
+        all.some((item) => item.id === lineIdOf(sent.item.id)));
+    if (sent) items.push(sent.item);
+    const shownEntries: ShownEntry[] = foldTurns(items);
+    if (sent?.line && !lined) shownEntries.splice(-1, 0, { kind: "line", id: PENDING_LINE, name: sent.line });
+    if (pending !== null) {
+      shownEntries.push({ kind: "line", id: sent?.line ? `${PENDING_LINE}:next` : PENDING_LINE, name: pending });
+    }
+    return shownEntries;
+  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, pending]);
+  const lastItem = entries.findLastIndex((entry) => entry.kind !== "line");
+  const lastLine = entries.findLastIndex((entry) => entry.kind === "item" && entry.item.kind === "model");
+  const chatModel = state?.model ?? null;
   useLayoutEffect(() => {
     if (!outgoing) return;
     pinned.current = true;
@@ -609,13 +644,21 @@ function Conversation({
       }}
     >
       <div className="chat-content" ref={contentRef}>
-        {entries.length === 0 ? (
-          <p className="chat-empty">{name} sees the model you have open and the comments you send with a message.</p>
+        {lastItem === -1 ? (
+          <p className="chat-empty">
+            {model
+              ? `${name} sees the model you have open and the comments you send with a message.`
+              : `Ask ${name} anything, or open a model to send it comments.`}
+          </p>
         ) : null}
         {more ? <EarlierSkeleton /> : null}
         <ol className="chat-items" aria-label="Conversation">
-          {entries.map((entry, index, shownEntries) =>
-            entry.kind === "fold" ? (
+          {entries.map((entry, index) =>
+            entry.kind === "line" ? (
+              <li key={entry.id}>
+                <ModelLine name={entry.name} />
+              </li>
+            ) : entry.kind === "fold" ? (
               <li key={entry.id}>
                 <Fold fold={entry} chat={chat} session={session} context={context} onToggle={unpin} />
               </li>
@@ -625,9 +668,10 @@ function Conversation({
                   item={entry.item}
                   chat={chat}
                   session={session}
-                  last={index === shownEntries.length - 1}
+                  last={index === lastItem}
                   idle={idle && !waiting}
                   context={context}
+                  chatModel={entry.item.kind === "user" && index > lastLine ? chatModel : null}
                 />
               </li>
             ),
@@ -709,20 +753,20 @@ function Retrying({ text, company }: { text: string; company: string }) {
 }
 
 const Queue = memo(function Queue({
+  store,
   chat,
-  session,
   queue,
   paused,
-  carrier,
+  carriers,
 }: {
+  store: WorkspaceStore;
   chat: ChatSession;
-  session: AssetSession;
   queue: readonly ChatQueued[];
   paused: boolean;
-  /** The queued message that takes the queued comments when it goes, as `carrierOf` tells. */
-  carrier: string | null;
+  /** The queued messages that take their model's queued comments when they go, as `carriersOf` tells. */
+  carriers: string;
 }) {
-  const waiting = useSelect(session.state, (view) => (view.review ? queuedComments(view.review).length : 0));
+  const carrying = useMemo(() => new Set(carriers.split(" ")), [carriers]);
   if (queue.length === 0) return null;
   return (
     <div className="chat-queue">
@@ -737,7 +781,7 @@ const Queue = memo(function Queue({
       <ol aria-label="Queued messages">
         {queue.map((entry) => (
           <li key={entry.id} className="chat-queued">
-            <QueuedText entry={entry} comments={entry.id === carrier ? waiting : 0} />
+            <QueuedText store={store} entry={entry} carries={carrying.has(entry.id)} />
             {entry.held ? null : (
               <IconButton small icon="trash" label="Remove from queue" onClick={() => void chat.unqueue(entry.id)} />
             )}
@@ -748,8 +792,14 @@ const Queue = memo(function Queue({
   );
 });
 
-/** A queued message's text, and how many queued comments it takes with it. */
-function QueuedText({ entry, comments }: { entry: ChatQueued; comments: number }) {
+/**
+ * A queued message's text, and how many queued comments of its model it takes with it, when it carries them and a tab
+ * shows that model.
+ */
+function QueuedText({ store, entry, carries }: { store: WorkspaceStore; entry: ChatQueued; carries: boolean }) {
+  const key = carries ? entry.asset : undefined;
+  const assetId = useSelect(store.models, () => (key === undefined ? null : (store.openModel(key)?.assetId ?? null)));
+  const comments = useQueuedCount(assetId === null ? null : store.session(assetId));
   if (comments === 0) return <span>{entry.text || "Comments only"}</span>;
   if (entry.text === "") return <span>{plural(comments, "comment")}</span>;
   return (
@@ -928,6 +978,7 @@ function ChatError({ chat }: { chat: ChatSession }) {
 const Composer = memo(function Composer({
   store,
   session,
+  model,
   chat,
   working,
   status,
@@ -939,7 +990,9 @@ const Composer = memo(function Composer({
   focusRequest,
 }: {
   store: WorkspaceStore;
-  session: AssetSession;
+  /** The model on screen, whose queued comments go with a message; null on a tab without one. */
+  session: AssetSession | null;
+  model: OpenModel | null;
   chat: ChatSession;
   /** Whether the agent works on a message, so Enter steers it and Esc stops it. */
   working: boolean;
@@ -957,10 +1010,12 @@ const Composer = memo(function Composer({
 }) {
   const chatId = chat.chatId;
   const text = useSelect(store.drafts, (drafts) => drafts[chatId] ?? "");
-  const review = useSelect(session.state, (view) => view.review);
+  const review = useSelect(session?.state ?? NO_REVIEW, (view) => view.review);
   const sending = useSelect(chat.state, (view) => view.sending);
+  const modelComing = useSelect(store.bringing, (view) => view.chatId === chatId);
   const frozen = useSelect(chat.state, (view) => view.chat?.frozen ?? null);
-  const onTheirWay = useSelect(chat.state, commentsOnTheirWay);
+  const key = model?.key ?? null;
+  const onTheirWay = useSelect(chat.state, (view) => commentsOnTheirWay(view, key));
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (focusRequest > 0) fieldRef.current?.focus();
@@ -978,16 +1033,16 @@ const Composer = memo(function Composer({
   const name = status?.name ?? "the agent";
   const ready = status?.state === "ready" || status?.state === "stopped" || status?.state === "starting";
   const empty = text.trim() === "" && drafts.length === 0;
-  const canSend = !copy && !blocked && !loading && frozen === null && ready && !sending && !empty;
+  const canSend = !copy && !blocked && !loading && frozen === null && ready && !sending && !modelComing && !empty;
 
   const send = async (when: "now" | "queue") => {
-    if (!canSend || chat.busy() || !(await session.saveOpenEdit())) return;
+    if (!canSend || chat.busy() || (session !== null && !(await session.saveOpenEdit()))) return;
     const sent = store.draft(chatId);
     if (sent.trim() === "" && drafts.length === 0) return;
     fieldRef.current?.focus();
     store.setDraft(chatId, "");
     const taken = await chat.send(
-      session.assetId,
+      model,
       sent,
       when,
       drafts.map((comment) => comment.id),
@@ -1032,14 +1087,17 @@ const Composer = memo(function Composer({
     ? "Use the comment tool, then copy a prompt for any agent"
     : working
       ? `Steer ${name}, or queue a follow-up`
-      : `Ask ${name} to make changes, or use the comment tool`;
-  const copyLabel = session.sendLabel ?? "Copy prompt";
+      : session
+        ? `Ask ${name} to make changes, or use the comment tool`
+        : `Ask ${name} to make changes`;
+  const sendLabel = session?.sendLabel ?? null;
+  const copyLabel = sendLabel ?? "Copy prompt";
   let action: ReactNode;
   if (copy) {
     action = (
       <Tip label={copyLabel} shortcut="↵">
         <button type="button" className="chat-copy" onClick={() => void copyPrompt()}>
-          <Icon name={session.sendLabel ? "sent" : "copy"} />
+          <Icon name={sendLabel ? "sent" : "copy"} />
           {copyLabel}
         </button>
       </Tip>
@@ -1103,14 +1161,18 @@ const Composer = memo(function Composer({
         <ul className="chat-drafts" aria-label="Comments to send">
           {drafts.map((comment, index) => (
             <li key={comment.id} className="chat-draft">
-              <CommentChip session={session} comment={comment} number={index + 1} className="chat-draft-main" />
-              <IconButton
-                small
-                icon="trash"
-                className="chat-draft-x"
-                label={`Delete comment ${index + 1}`}
-                onClick={() => void session.deleteDraft(comment.id)}
-              />
+              {session ? (
+                <>
+                  <CommentChip session={session} comment={comment} number={index + 1} className="chat-draft-main" />
+                  <IconButton
+                    small
+                    icon="trash"
+                    className="chat-draft-x"
+                    label={`Delete comment ${index + 1}`}
+                    onClick={() => void session.deleteDraft(comment.id)}
+                  />
+                </>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -1144,27 +1206,39 @@ const Composer = memo(function Composer({
   );
 });
 
+const NO_REVIEW = new Store<{ review: ReviewFile | null }>({ review: null });
+
 /**
- * The queued comments a message already carries on its way to the agent, which the composer stops showing: the message
- * on its way to the core, every one while a queued message will take them, and the ones of the message the agent works
- * on before its round is saved. Ids joined by spaces, or `ALL_QUEUED`, so the composer renders only when they change.
+ * The queued comments of the model on screen, by its key, that a message already carries on its way to the agent, which
+ * the composer stops showing: the message on its way to the core, every one while a queued message about the model will
+ * take them, and the ones of the message the agent works on before its round is saved. Ids joined by spaces, or
+ * `ALL_QUEUED`, so the composer renders only when they change.
  */
-function commentsOnTheirWay(view: ChatView): string {
+function commentsOnTheirWay(view: ChatView, key: string | null): string {
   if (view.outgoing) return view.outgoing.item.comments.join(" ");
   const chat = view.chat;
   if (!chat || chat.status === "idle") return "";
-  if (carrierOf(chat) !== null) return ALL_QUEUED;
+  if (key !== null && chat.queue.some((entry) => !entry.held && entry.asset === key)) return ALL_QUEUED;
   const last = chat.items.findLast((item) => item.kind === "user" && item.delivery === "turn");
   return last?.kind === "user" && last.failed === undefined ? last.comments.join(" ") : "";
 }
 
 /**
- * The queued message that takes the queued comments when it goes, once the running turn ends: the first that carries no
- * comments of its own. Null while no turn runs, since the next message the person sends takes them then.
+ * The queued messages that take their model's queued comments when they go, once the running turn ends: for each
+ * model, the first about it that carries no comments of its own. Ids joined by spaces, so the queue renders only when
+ * they change. None while no turn runs, since the next message the person sends takes them then, and none about no
+ * model.
  */
-function carrierOf(chat: ChatState): string | null {
-  if (chat.status === "idle") return null;
-  return chat.queue.find((entry) => !entry.held)?.id ?? null;
+function carriersOf(chat: Pick<ChatState, "status" | "queue">): string {
+  if (chat.status === "idle") return "";
+  const models = new Set<string>();
+  const carriers: string[] = [];
+  for (const entry of chat.queue) {
+    if (entry.held || entry.asset === undefined || models.has(entry.asset)) continue;
+    models.add(entry.asset);
+    carriers.push(entry.id);
+  }
+  return carriers.join(" ");
 }
 
 /** Whether the chat has something to show: it read its file, or it holds messages while it reads it again. */

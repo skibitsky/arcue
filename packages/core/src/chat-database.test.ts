@@ -78,7 +78,7 @@ describe("chats in the database", () => {
     const sent = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
     expect(sent.input.map((part) => part.text ?? "").join("\n")).toContain("It had said:\nBasalt is volcanic.");
     expect(blockItems(test.sql(), test.chatId).map((item) => (item.kind === "notice" ? item.text : item.kind))).toEqual(
-      ["user", "agent", "Stopped before it finished.", "user", "turn"],
+      ["model", "user", "agent", "Stopped before it finished.", "user", "turn"],
     );
   });
 

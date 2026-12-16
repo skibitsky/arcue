@@ -76,6 +76,8 @@ export const agentModelSchema = z.object({
   efforts: z.array(agentEffortSchema),
   /** The effort the model uses when the person chose none, by its id. */
   defaultEffort: z.string().nullable(),
+  /** Whether the model looks at images; absent when the agent did not say. */
+  images: z.boolean().optional(),
 });
 
 export const agentStatusSchema = z.object({
@@ -119,7 +121,7 @@ export const chatIdSchema = z.string().regex(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
  * The version of a chat's head and blocks in Arcue's database. A build that adds a chat item kind or a field raises it,
  * so that an older build leaves a newer chat as it is instead of dropping what it can't read.
  */
-export const CHAT_FORMAT = 2;
+export const CHAT_FORMAT = 3;
 
 /** What a step did, which picks its icon. */
 export const chatStepToolSchema = z.enum(["command", "edit", "search", "tool", "image", "think", "other"]);
@@ -139,8 +141,19 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
     turn: z.string().optional(),
     /** Why the message never reached the agent. It waits until the person tries again or removes it. */
     failed: z.string().optional(),
+    /**
+     * The permanent key of the model on screen as the person sent the message, whose comments it carried. Absent when
+     * no model was on screen.
+     */
+    asset: z.string().min(1).optional(),
   }),
   z.object({ kind: z.literal("agent"), id: itemIdSchema, text: z.string() }),
+  /**
+   * The chat moved on to a model, by its permanent key and its file name then: the messages after it are about it. The
+   * line shows just before the message that brought it, with that message's id and ":model", as `ChatState.model`
+   * says. A window hides it when the line before it is on the same model.
+   */
+  z.object({ kind: z.literal("model"), id: itemIdSchema, asset: z.string().min(1), name: z.string() }),
   z.object({
     kind: z.literal("step"),
     id: itemIdSchema,
@@ -200,6 +213,18 @@ export const chatQueuedSchema = z.object({
   text: z.string(),
   /** True when the message already carries comments saved as sent, so it can be sent but not removed. */
   held: z.boolean().optional(),
+  /** The permanent key of the model the message is about, whose queued comments it takes; absent with no model. */
+  asset: z.string().min(1).optional(),
+});
+
+/** A model a chat worked on, as the list of chats names it. */
+export const chatModelSchema = z.object({
+  /** The model's permanent key. */
+  asset: z.string().min(1),
+  /** The model's file name, such as "Hero.fbx". */
+  name: z.string(),
+  /** The model's absolute path where Arcue last saw it, which opens it again. */
+  path: z.string(),
 });
 
 /** "working" while a turn runs, "waiting" while it waits for the person to answer a request. */
@@ -226,14 +251,15 @@ export const chatStateSchema = z.object({
   earlier: z.string().nullable().default(null),
   /** Why the chat takes no messages, as a notice in it says: Arcue can't keep this chat. Null when it can. */
   frozen: z.string().nullable().default(null),
-});
-
-/** A model a chat worked on, as the list of chats names it. */
-export const chatModelSchema = z.object({
-  /** The model's file name, such as "Hero.fbx". */
-  name: z.string(),
-  /** The model's absolute path where Arcue last saw it, which opens it again. */
-  path: z.string(),
+  /**
+   * The model of the chat's latest model line that stays, where Arcue last saw it: the model its latest message with a
+   * model was about, besides messages that failed to send, whose lines move with them. Null before the chat's first
+   * message with a model. A message on a model gets a model line when the latest line in `items` is on another model
+   * or is the line of a message that failed to send (`<id>:model` for a user item `<id>` with `failed`), which moves or
+   * goes with it; with no line in `items`, when it is not on this model. A window hides a line on the same model as the
+   * line before it, so a message shows a line when its model differs from the latest line before it.
+   */
+  model: chatModelSchema.nullable().default(null),
 });
 
 /** A chat as the list of chats shows it, without its conversation. */
@@ -268,6 +294,8 @@ export const chatChangeSchema = z.discriminatedUnion("type", [
     paused: z.boolean(),
     loading: z.boolean(),
     retrying: z.string().nullable(),
+    /** The chat's model, as `ChatState.model`; absent when it didn't change. */
+    model: chatModelSchema.nullable().optional(),
   }),
 ]);
 

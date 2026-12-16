@@ -3,7 +3,16 @@ import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { CHAT_FORMAT } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { handoffText } from "./chat";
-import { blockItems, newChatId, pump, restartChat, setupChat, storedChat, userTexts } from "./chat-test-support";
+import {
+  blockItems,
+  modelLine,
+  newChatId,
+  pump,
+  restartChat,
+  setupChat,
+  storedChat,
+  userTexts,
+} from "./chat-test-support";
 import { HELD_VERSIONS } from "./open-asset";
 import {
   fakeAsset,
@@ -301,19 +310,26 @@ describe("chat", () => {
     expect(start.clientUserMessageId).toMatch(/^arcue:round-1-/);
     expect(start.input[0]).toEqual({ type: "text", text: "Fix these two", text_elements: [] });
     const prompt = await test.platform.readText(`${HERO_REVIEW}/rounds/round-1/prompt.md`);
+    const { version } = (await test.core.client.query("asset.list", {})).assets[0] ?? { version: null };
     expect(start.input[1]?.text).toMatch(
-      /^<arcue-review>\nThe person sent this about "Hero.fbx" \(\/work\/game\/Assets\/Art\/Hero.fbx\).\n\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh/,
+      new RegExp(
+        `^<arcue-review>\\nThe person is looking at "Hero.fbx" \\("${HERO}"\\), version ${version?.slice(0, 7)}\\.\\n\\n"Hero.fbx", as its file describes it:\\nThe model has 1 mesh`,
+      ),
     );
     expect(start.input[1]?.text?.endsWith(`\n\n${prompt}\n</arcue-review>`)).toBe(true);
     expect(start.input.slice(2)).toEqual([{ type: "localImage", path: `${HERO_REVIEW}/rounds/round-1/${pinned}.png` }]);
 
+    const key = await test.core.assetKey(assetId);
+    expect(state.model).toEqual({ asset: key, name: "Hero.fbx", path: HERO });
     expect(state.items).toEqual([
+      modelLine("arcue:user:shown-1", key),
       {
         kind: "user",
         id: "arcue:user:shown-1",
         text: "Fix these two",
         comments: [pinned, loose],
         round: 1,
+        asset: key,
         delivery: "turn",
         turn: "turn-2",
       },
@@ -332,8 +348,10 @@ describe("chat", () => {
       format: CHAT_FORMAT,
       queue: [],
       items: [],
-      asset: expect.any(String),
+      asset: key,
+      path: HERO,
       cwd: "/work/game",
+      open: { conversation: "thread-1#0", models: HERO },
     });
     expect(stored?.blocks).toEqual([state.items]);
     await expect(test.platform.exists(`${HERO_REVIEW}/chat.json`)).resolves.toBe(false);
@@ -433,18 +451,18 @@ describe("chat", () => {
     await test.untilIdle();
     const thread = test.fake().keptCalls("thread/start")[0]?.params as { developerInstructions: string };
     expect(thread).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "auto_review" });
-    expect(thread.developerInstructions).toContain('They are looking at "Hero.fbx" (/work/game/Assets/Art/Hero.fbx).');
+    expect(thread.developerInstructions).not.toContain("Hero.fbx");
     expect(thread.developerInstructions).not.toContain("The model has");
     expect(thread.developerInstructions).toContain("Never wait or sleep for their answer.");
     const contexts = test
       .fake()
       .keptCalls("turn/start")
       .map((call) => (call.params as { input: { type: string; text?: string }[] }).input[1]?.text);
-    const view = "The person is looking at the rest pose, from the left side, in wireframe.";
-    const about = 'The person sent this about "Hero.fbx" (/work/game/Assets/Art/Hero.fbx).';
-    expect(contexts[0]?.startsWith(`<arcue-review>\n${about}\n\n"Hero.fbx", as its file describes it:\n`)).toBe(true);
-    expect(contexts[0]?.endsWith(`\n\n${view}\n</arcue-review>`)).toBe(true);
-    expect(contexts[1]).toBe(`<arcue-review>\n${about}\n\n${view}\n</arcue-review>`);
+    const { version } = (await test.core.client.query("asset.list", {})).assets[0] ?? { version: null };
+    const view = `The person is looking at "Hero.fbx" ("${HERO}"), version ${version?.slice(0, 7)}: the rest pose, from the left side, in wireframe.`;
+    expect(contexts[0]).toMatch(/\n\n"Hero.fbx", as its file describes it:\nThe model has 1 mesh, /);
+    expect(contexts[0]?.startsWith(`<arcue-review>\n${view}\n\n`)).toBe(true);
+    expect(contexts[1]).toBe(`<arcue-review>\n${view}\n</arcue-review>`);
   });
 
   it("gives Codex Arcue's own tools where the host has them, and says what they are for", async () => {
@@ -467,6 +485,7 @@ describe("chat", () => {
     expect(thread.developerInstructions).toContain("Arcue's own tools, the arcue MCP server, reach this Arcue");
     expect(thread.developerInstructions).toContain("Read the arcue-app skill before you change the model");
     expect(thread.developerInstructions).toContain("call open_model with compare: true");
+    expect(thread.developerInstructions).toContain("Give them a model's absolute path");
 
     const without = await setup();
     await without.send("Hi");
@@ -693,7 +712,7 @@ describe("chat", () => {
     await test.send("Never mind", { when: "queue" });
     const [queued] = (await test.state()).queue;
     expect(await test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: queued?.id ?? "" })).toEqual({
-      queued: { id: queued?.id, text: "Never mind" },
+      queued: { id: queued?.id, text: "Never mind", asset: await test.core.assetKey(test.assetId) },
     });
     expect((await test.state()).queue).toEqual([]);
   });
@@ -795,7 +814,7 @@ describe("chat", () => {
     expect((await test.window.client.query("chat.list", {})).chats.map((chat) => chat.id)).toEqual([test.chatId]);
   });
 
-  it("gives a conversation it opens again the current instructions with the next message only", async () => {
+  it("gives a conversation it opens again the current instructions with the next message only, and no facts it had", async () => {
     const test = await setup();
     await test.send("One");
     await test.untilIdle();
@@ -812,7 +831,7 @@ describe("chat", () => {
       true,
       false,
     ]);
-    expect(contexts[1]).toContain("The model has 1 mesh");
+    expect(contexts.map((context) => context.includes("The model has 1 mesh"))).toEqual([true, false, false]);
   });
 
   it("keeps a reply that quitting cut off, and tells the agent what it had said", async () => {
@@ -844,7 +863,7 @@ describe("chat", () => {
     ]);
 
     const shown = (items: readonly ChatItem[]) => items.map((item) => (item.kind === "notice" ? item.text : item.kind));
-    expect(shown((await later.state()).items)).toEqual(["user", "agent", "Stopped before it finished."]);
+    expect(shown((await later.state()).items)).toEqual(["model", "user", "agent", "Stopped before it finished."]);
     await later.send("Go on");
     await later.untilIdle();
     const next = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
@@ -854,6 +873,7 @@ describe("chat", () => {
 
     const again = await restartChat(test, later);
     expect(shown((await again.state()).items)).toEqual([
+      "model",
       "user",
       "agent",
       "Stopped before it finished.",
@@ -924,21 +944,26 @@ describe("chat", () => {
     const { assetId } = test;
     const { commentId } = await test.core.client.execute("comment.create", pinComment(assetId));
     await expect(test.send("Widen", { itemId: "arcue:user:widen" })).resolves.toEqual({ delivered: "turn" });
+    const key = await test.core.assetKey(assetId);
     let state = await test.state();
     expect(state.status).toBe("working");
     expect(state.items).toEqual([
-      { kind: "user", id: "arcue:user:widen", text: "Widen", comments: [commentId], delivery: "turn" },
+      modelLine("arcue:user:widen", key),
+      { kind: "user", id: "arcue:user:widen", text: "Widen", comments: [commentId], asset: key, delivery: "turn" },
     ]);
+    expect(state.model).toEqual({ asset: key, name: "Hero.fbx", path: HERO });
     await test.settle();
     release();
     state = await test.untilIdle();
     expect(state.items).toEqual([
+      modelLine("arcue:user:widen", key),
       {
         kind: "user",
         id: "arcue:user:widen",
         text: "Widen",
         comments: [commentId],
         round: 1,
+        asset: key,
         delivery: "turn",
         failed: "ChatGPT stopped.",
       },
@@ -947,9 +972,11 @@ describe("chat", () => {
     await expect(
       test.window.client.execute("chat.unqueue", { chatId: test.chatId, id: "arcue:user:widen" }),
     ).rejects.toThrow("Send it instead");
-    expect(storedChat(test.sql(), test.chatId)?.head.queue).toMatchObject([
-      { text: "Widen", itemId: "arcue:user:widen" },
-    ]);
+    expect(storedChat(test.sql(), test.chatId)?.head).toMatchObject({
+      queue: [{ text: "Widen", itemId: "arcue:user:widen", line: "Hero.fbx" }],
+      items: [],
+    });
+    expect(storedChat(test.sql(), test.chatId)?.head).not.toHaveProperty("asset");
     const turnStarts = () => test.fakes.flatMap((fake) => fake.keptCalls("turn/start")).length;
     await expect(test.send("Widen", { itemId: "arcue:user:widen" })).resolves.toEqual({ delivered: "queue" });
     await test.window.client.execute("chat.resume", { chatId: test.chatId });
@@ -961,17 +988,20 @@ describe("chat", () => {
     expect(sent.input.map((part) => part.text ?? "").join("\n")).toContain("<arcue-review>");
     state = await test.state();
     expect(state.queue).toEqual([]);
-    expect(state.items.filter((item) => item.kind === "user")).toEqual([
+    expect(state.items.filter((item) => item.kind === "user" || item.kind === "model")).toEqual([
+      modelLine("arcue:user:widen", key),
       {
         kind: "user",
         id: "arcue:user:widen",
         text: "Widen",
         comments: [commentId],
         round: 1,
+        asset: key,
         delivery: "turn",
         turn: "turn-2",
       },
     ]);
+    expect(storedChat(test.sql(), test.chatId)?.head).toMatchObject({ asset: key, path: HERO });
     await expect(test.send("Widen", { itemId: "arcue:user:widen" })).resolves.toEqual({ delivered: "turn" });
     await test.untilIdle();
     expect(turnStarts()).toBe(2);
@@ -1002,6 +1032,7 @@ describe("chat", () => {
     };
     await test.send("Fix", { itemId: "arcue:user:fix" });
     expect((await test.untilIdle()).items).toMatchObject([
+      { kind: "model", id: "arcue:user:fix:model" },
       { id: "arcue:user:fix", comments: [commentId], round: 1, failed: "Arcue couldn't save this chat. Try again." },
     ]);
     expect(test.fakes.flatMap((fake) => fake.keptCalls("turn/start"))).toEqual([]);
@@ -1009,8 +1040,9 @@ describe("chat", () => {
     test.platform.failSql = null;
     await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:fix" });
     const state = await test.untilIdle();
-    expect(state.items[0]).toMatchObject({ id: "arcue:user:fix", comments: [commentId], round: 1 });
-    expect(state.items[0]).not.toHaveProperty("failed");
+    expect(state.items[0]).toMatchObject({ kind: "model", id: "arcue:user:fix:model" });
+    expect(state.items[1]).toMatchObject({ id: "arcue:user:fix", comments: [commentId], round: 1 });
+    expect(state.items[1]).not.toHaveProperty("failed");
     expect(test.fake().keptCalls("turn/start")[0]?.params).toMatchObject({
       clientUserMessageId: expect.stringMatching(/^arcue:round-1-/),
     });
@@ -1037,18 +1069,18 @@ describe("chat", () => {
         .map((call) => (call.params as { input: { text: string }[] }).input[0]?.text);
     expect(texts()).toEqual(["Taller", "Wider"]);
     const state = await test.state();
-    expect(state.items.filter((item) => item.kind === "user")).toMatchObject([
+    expect(state.items.filter((item) => item.kind === "user" || item.kind === "model")).toMatchObject([
+      { id: "arcue:user:taller:model" },
       { id: "arcue:user:taller", failed: expect.any(String) },
+      { id: "arcue:user:wider:model" },
       { id: "arcue:user:wider" },
     ]);
     expect(state.items.find((item) => item.id === "arcue:user:wider")).not.toHaveProperty("failed");
     await test.window.client.execute("chat.resume", { chatId: test.chatId, itemId: "arcue:user:taller" });
     await test.untilIdle();
     expect(texts()).toEqual(["Taller", "Wider", "Taller"]);
-    expect((await test.state()).items.filter((item) => item.kind === "user").map((item) => item.id)).toEqual([
-      "arcue:user:wider",
-      "arcue:user:taller",
-    ]);
+    const shown = (await test.state()).items.filter((item) => item.kind === "user" || item.kind === "model");
+    expect(shown.map((item) => item.id)).toEqual(["arcue:user:wider:model", "arcue:user:wider", "arcue:user:taller"]);
   });
 
   it("sends the screenshots of a message that waited from where its review went when the model was renamed", async () => {
@@ -1148,7 +1180,10 @@ describe("chat", () => {
     await test.settle();
     const state = await test.state();
     expect(state).toMatchObject({ status: "idle", paused: true, queue: [] });
-    expect(state.items).toMatchObject([{ kind: "user", text: "Go", failed: "Stopped before ChatGPT got it." }]);
+    expect(state.items).toMatchObject([
+      { kind: "model", name: "Hero.fbx" },
+      { kind: "user", text: "Go", failed: "Stopped before ChatGPT got it." },
+    ]);
     expect(test.fake().keptCalls("turn/start")).toHaveLength(0);
   });
 
@@ -1218,7 +1253,8 @@ describe("chat", () => {
       await test.untilIdle();
     }
     const whole = (await test.state()).items;
-    expect(whole).toHaveLength(120);
+    expect(whole).toHaveLength(121);
+    expect(whole.filter((item) => item.kind === "model")).toHaveLength(1);
     await test.settle();
     const stored = storedChat(test.sql(), test.chatId);
     expect(stored?.blocks).toHaveLength(40);
@@ -1235,13 +1271,13 @@ describe("chat", () => {
       pages.unshift(page.items);
       before = page.earlier;
     }
-    expect(pages.map((page) => page.length)).toEqual([36, 42]);
+    expect(pages.map((page) => page.length)).toEqual([37, 42]);
     expect([...pages.flat(), ...latest.items]).toEqual(whole);
 
     await later.send("Message 41");
     await later.untilIdle();
     await test.settle();
-    expect(blockItems(test.sql(), test.chatId)).toHaveLength(123);
+    expect(blockItems(test.sql(), test.chatId)).toHaveLength(124);
     const again = await later.window.client.query("chat.earlier", {
       chatId: test.chatId,
       before: latest.earlier ?? "",
@@ -1260,7 +1296,7 @@ describe("chat", () => {
     }
     await test.settle();
     const whole = blockItems(test.sql(), test.chatId);
-    expect(whole).toHaveLength(210);
+    expect(whole).toHaveLength(211);
     const shown = await test.state();
     expect(shown.items.length).toBeLessThan(60);
     expect(shown.items).toEqual(whole.slice(-shown.items.length));
@@ -1294,7 +1330,7 @@ describe("chat", () => {
     await pump(test);
     const resets = () => test.changes.filter((change) => change.type === "reset").length;
     const before = resets();
-    for (let look = 0; look < 3; look++) expect((await test.state()).items).toHaveLength(232);
+    for (let look = 0; look < 3; look++) expect((await test.state()).items).toHaveLength(233);
     expect(resets()).toBe(before);
     await test.send("Next");
     await test.untilIdle();
@@ -1310,12 +1346,21 @@ describe("chat", () => {
     await test.untilIdle();
     test.fake().threads.delete("thread-1");
     const later = await restartChat(test);
-    expect((await later.state()).items.map((item) => item.kind)).toEqual(["user", "agent", "turn"]);
+    expect((await later.state()).items.map((item) => item.kind)).toEqual(["model", "user", "agent", "turn"]);
 
     await later.send("Two");
     const after = await later.untilIdle();
-    expect(after.items.map((item) => item.kind)).toEqual(["user", "agent", "turn", "user", "notice", "agent", "turn"]);
-    expect(after.items[4]).toMatchObject({
+    expect(after.items.map((item) => item.kind)).toEqual([
+      "model",
+      "user",
+      "agent",
+      "turn",
+      "user",
+      "notice",
+      "agent",
+      "turn",
+    ]);
+    expect(after.items[5]).toMatchObject({
       text: "ChatGPT no longer had the earlier conversation, so a new one starts from the messages.",
     });
     const next = test.fake().keptCalls("turn/start").at(-1)?.params as { input: { text?: string }[] };
@@ -1323,6 +1368,7 @@ describe("chat", () => {
       "Your conversation with the person so far, which you no longer have:\nThe person: One\n\nChatGPT: Hello there",
     );
     expect(next.input[1]?.text).not.toContain("The person: Two");
+    expect(next.input[1]?.text).toContain('"Hero.fbx", as its file describes it:');
   });
 
   it("tells the person when Codex can only read where the model is", async () => {
@@ -1330,10 +1376,13 @@ describe("chat", () => {
     await test.send("Fix");
     const state = await test.untilIdle();
     expect(test.fake().keptCalls("thread/start")[0]?.params).toMatchObject({ sandbox: "read-only" });
-    expect(state.items.slice(0, 2)).toMatchObject([
+    expect(state.items.slice(0, 3)).toMatchObject([
+      { kind: "model", name: "Hero.fbx" },
       { kind: "user", text: "Fix" },
       { kind: "notice", text: "ChatGPT can read the files in this folder but not change them." },
     ]);
+    await test.send("Again");
+    expect((await test.untilIdle()).items.filter((item) => item.kind === "notice")).toHaveLength(1);
   });
 
   it("marks a step still running as stopped when the turn stops", async () => {

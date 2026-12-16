@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
+import { handOverKey } from "./asset-keys";
 import { ChatStore, type ChatWrite, LIST_PAGE } from "./chat-store";
 import { Ulids } from "./comment-ids";
 import { ArcueDatabase } from "./database";
@@ -30,6 +31,7 @@ function change(more: Partial<ChatWrite> = {}): ChatWrite {
     read: null,
     blocks: [],
     models: [],
+    briefed: [],
     create: null,
     listed: true,
     ...more,
@@ -134,9 +136,9 @@ describe("the chat list", () => {
     const [chat] = store.list({}, 0).chats;
     expect(chat?.models).toHaveLength(20);
     expect(chat?.models.slice(0, 3)).toEqual([
-      { name: "Model3.fbx", path: "/work/game/Model3.fbx" },
-      { name: "Model24.fbx", path: "/work/game/Model24.fbx" },
-      { name: "Model23.fbx", path: "/work/game/Model23.fbx" },
+      { asset: "asset_3", name: "Model3.fbx", path: "/work/game/Model3.fbx" },
+      { asset: "asset_again", name: "Model24.fbx", path: "/work/game/Model24.fbx" },
+      { asset: "asset_23", name: "Model23.fbx", path: "/work/game/Model23.fbx" },
     ]);
   });
 });
@@ -226,5 +228,35 @@ describe("chat rows", () => {
     expect(other.record(id)).toMatchObject({ status: "idle", driver: null, drivenAt: null, revision: 1 });
     expect(other.summary(id, 0)).toMatchObject({ status: "idle", unread: true });
     expect(other.changesSince(before)).toEqual([{ id, changed: before + 1, by: "core_b", deleted: false }]);
+  });
+});
+
+describe("keys handed over", () => {
+  it("names the key each handed-over key ended with, through a chain, and none for a key in use again", () => {
+    const { db, store } = setup();
+    for (const [id, path] of [
+      ["asset_a", "/a.fbx"],
+      ["asset_b", "/b.fbx"],
+      ["asset_c", "/c.fbx"],
+    ]) {
+      addAsset(db, id ?? "", path ?? "");
+    }
+    db.transaction((sql) => handOverKey(sql, "asset_a", "asset_b"));
+    expect(store.aliases(["asset_a", "asset_b", "asset_x"])).toEqual(new Map([["asset_a", "asset_b"]]));
+    db.transaction((sql) => handOverKey(sql, "asset_b", "asset_c"));
+    expect(store.aliases(["asset_a", "asset_b", "asset_c"])).toEqual(
+      new Map([
+        ["asset_a", "asset_c"],
+        ["asset_b", "asset_c"],
+      ]),
+    );
+    db.transaction((sql) => handOverKey(sql, "asset_c", "asset_a"));
+    expect(store.aliases(["asset_a", "asset_b", "asset_c"])).toEqual(
+      new Map([
+        ["asset_b", "asset_a"],
+        ["asset_c", "asset_a"],
+      ]),
+    );
+    expect(store.aliases([])).toEqual(new Map());
   });
 });

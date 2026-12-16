@@ -52,6 +52,8 @@ export interface ChatWrite {
   blocks: readonly { seq: number; at: number; items: string }[];
   /** The models messages were sent on since the last write, by permanent id, and when. */
   models: readonly { asset: string; at: number }[];
+  /** What the agent was told of models since the last write, by permanent id, as `briefed` gives it back; null forgets it. */
+  briefed: readonly { asset: string; at: number; value: string | null }[];
   /** Makes the chat's row: for its first write. */
   create: { provider: string; preview: string } | null;
   /** Whether how the list shows the chat changed, so other cores tell their windows. */
@@ -88,11 +90,16 @@ export class ChatStore {
   /** Why the database keeps no chats, as when a failed update left it on a schema without them; null when it does. */
   readonly missing: string | null;
 
+  /** Whether the database names the keys that keys were handed over to, which a read-only older one may not. */
+  readonly #aliased: boolean;
+
   constructor(db: ArcueDatabase, core: string) {
     this.#db = db;
     this.core = core;
     const found = db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'chat_model'");
     this.missing = found ? null : (db.readOnly ?? "Arcue's data keeps no chats.");
+    this.#aliased =
+      db.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'asset_alias'") !== undefined;
   }
 
   /** Why the database takes no writes, or null when it does. */
@@ -217,6 +224,13 @@ export class ChatStore {
           `INSERT INTO chat_model (chat_id, asset_id, first_at, last_at) VALUES (?, ?, ?, ?)
            ON CONFLICT (chat_id, asset_id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at)`,
           [id, model.asset, model.at, model.at],
+        );
+      }
+      for (const model of change.briefed) {
+        db.run(
+          `INSERT INTO chat_model (chat_id, asset_id, first_at, last_at, briefed_version) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (chat_id, asset_id) DO UPDATE SET briefed_version = excluded.briefed_version`,
+          [id, model.asset, model.at, model.at, model.value],
         );
       }
       return revision;
@@ -405,10 +419,44 @@ export class ChatStore {
     return row ? (this.#summaries([row], staleBefore)[0] ?? null) : null;
   }
 
-  /** Where Arcue last saw a model, by its permanent id. */
-  asset(id: string): { path: string } | null {
-    const row = this.#db.get("SELECT path FROM asset WHERE id = ?", [id]);
-    return row ? { path: text(row.path) } : null;
+  /** Where Arcue last saw a model, by its permanent id, and the root of its repository there. */
+  asset(id: string): { path: string; root: string | null } | null {
+    const row = this.#db.get("SELECT path, root FROM asset WHERE id = ?", [id]);
+    return row ? { path: text(row.path), root: maybeText(row.root) } : null;
+  }
+
+  /** The keys that models' keys among `ids` were handed over to, by the key handed over. */
+  aliases(ids: readonly string[]): Map<string, string> {
+    const found = new Map<string, string>();
+    if (!this.#aliased || ids.length === 0) return found;
+    const rows = this.#db.all(`SELECT id, to_id FROM asset_alias WHERE id IN (${marks(ids.length)})`, ids);
+    for (const row of rows) found.set(text(row.id), text(row.to_id));
+    return found;
+  }
+
+  /** What the chat last told its agent of the model, as a write gave it; null when nothing. */
+  briefed(id: string, asset: string): string | null {
+    const row = this.#db.get("SELECT briefed_version FROM chat_model WHERE chat_id = ? AND asset_id = ?", [id, asset]);
+    return maybeText(row?.briefed_version);
+  }
+
+  /**
+   * The chats besides `except` whose turn another core runs on the model now, by its permanent id, as their head says.
+   * A chat whose core stopped saying it drives it before `staleBefore` runs no turn.
+   */
+  workingOn(asset: string, except: string, staleBefore: number): string[] {
+    return this.#db
+      .all(
+        `SELECT id FROM chat
+         WHERE driver IS NOT NULL AND driver != ? AND status != 'idle' AND driven_at >= ? AND id != ?
+           AND deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(head) THEN head ELSE '{}' END, '$.working')
+                       WHERE json_each.value = ?${
+                         this.#aliased ? " OR json_each.value IN (SELECT id FROM asset_alias WHERE to_id = ?)" : ""
+                       })`,
+        [this.core, staleBefore, except, asset, ...(this.#aliased ? [asset] : [])],
+      )
+      .map((row) => text(row.id));
   }
 
   #summaries(rows: readonly SqlRow[], staleBefore: number): ChatSummary[] {
@@ -416,7 +464,8 @@ export class ChatStore {
     const models = new Map<string, ChatModel[]>();
     if (ids.length > 0) {
       const found = this.#db.all(
-        `SELECT chat_model.chat_id, asset.path FROM chat_model JOIN asset ON asset.id = chat_model.asset_id
+        `SELECT chat_model.chat_id, chat_model.asset_id, asset.path
+         FROM chat_model JOIN asset ON asset.id = chat_model.asset_id
          WHERE chat_model.chat_id IN (${marks(ids.length)})
          ORDER BY chat_model.chat_id, chat_model.last_at DESC, chat_model.first_at DESC`,
         ids,
@@ -426,7 +475,7 @@ export class ChatStore {
         models.set(text(row.chat_id), list);
         const path = text(row.path);
         if (list.length < LISTED_MODELS && !list.some((model) => model.path === path)) {
-          list.push({ name: basename(path), path });
+          list.push({ asset: text(row.asset_id), name: basename(path), path });
         }
       }
     }
@@ -460,6 +509,20 @@ export class ChatStore {
 }
 
 const SUMMARY_COLUMNS = "id, title, preview, provider, status, driven_at, needed_at, read_at, updated_at";
+
+/**
+ * Marks the chats that worked on a model, by its permanent id, as changed in how the list shows them, in the caller's
+ * transaction, so other cores show them again with the model where it is now. Gives their ids.
+ */
+export function touchChatsOf(db: Database, asset: string, by: string | null): string[] {
+  const ids = db.all("SELECT chat_id FROM chat_model WHERE asset_id = ?", [asset]).map((row) => text(row.chat_id));
+  if (ids.length === 0) return ids;
+  db.run(
+    "UPDATE chat SET changed = ?, changed_by = ? WHERE id IN (SELECT chat_id FROM chat_model WHERE asset_id = ?)",
+    [nextChange(db), by, asset],
+  );
+  return ids;
+}
 
 function nextChange(db: Database): number {
   return number(db.get("SELECT COALESCE(MAX(changed), 0) + 1 AS next FROM chat")?.next ?? 1);

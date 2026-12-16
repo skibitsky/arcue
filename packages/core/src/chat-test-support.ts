@@ -46,7 +46,7 @@ export interface ChatSetup {
 
 type Send = (
   text: string,
-  more?: { chatId?: string; assetId?: string; when?: "now" | "queue"; itemId?: string },
+  more?: { chatId?: string; assetId?: string | null; when?: "now" | "queue"; itemId?: string },
 ) => Promise<{ delivered: "turn" | "steer" | "queue" }>;
 
 /** A core's window as a chat test drives it. */
@@ -215,7 +215,7 @@ function chatWindow(
     send: (text, more = {}) =>
       window.client.execute("chat.send", {
         chatId: more.chatId ?? defaults.chatId,
-        assetId: more.assetId ?? defaults.assetId,
+        assetId: more.assetId === undefined ? defaults.assetId : more.assetId,
         text,
         ...(more.when ? { when: more.when } : {}),
         ...(more.itemId ? { itemId: more.itemId } : {}),
@@ -239,6 +239,11 @@ export async function pump(test: TestCore, ms = 100, rounds = 20): Promise<void>
     test.clock.advance(ms);
   }
   for (let index = 0; index < 50; index++) await Promise.resolve();
+}
+
+/** The model line a message on the model shows with. */
+export function modelLine(itemId: string, asset: string, name = "Hero.fbx"): ChatItem {
+  return { kind: "model", id: `${itemId}:model`, asset, name };
 }
 
 /** What the person wrote, in order. */

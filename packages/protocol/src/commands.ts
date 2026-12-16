@@ -274,13 +274,13 @@ export const commands = {
   }),
   "chat.send": command({
     description:
-      'Send a message to an agent chat, with the comments in the queue of the asset on screen, which become a round. A chat id no chat has yet starts a new chat, on that asset, with this message. While a turn runs, "now" steers it and "queue" waits for it to end. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
+      'Send a message to an agent chat, with the comments in the queue of the asset on screen, which become a round, and what the person looks at. A message about another model than the one before adds a model line first. A chat id no chat has yet starts a new chat with this message. While a turn runs, "now" steers it and "queue" waits for it to end; a message about a model in another folder than the running turn waits too, since a turn works in one folder. A message needs text or queued comments. A message that starts a turn shows at once and the command answers then; if it then fails to reach the agent, it stays in the chat with why until chat.resume or chat.unqueue names its item id. A message whose item id the chat already has is not sent again.',
     runsIn: "core",
     internal: true,
     input: z.object({
       ...chatRef,
-      /** The asset on screen as the person sends, whose comments go with the message. */
-      assetId: assetIdSchema,
+      /** The asset on screen as the person sends, whose comments go with the message; null when no model is on screen. */
+      assetId: assetIdSchema.nullable(),
       text: z.string().max(100_000),
       when: z.enum(["now", "queue"]).default("now"),
       /** The id the message takes in the chat, so a window can show it before the core does. */
@@ -692,6 +692,12 @@ export const commands = {
        * screenshot draws the ghosts the view shows.
        */
       ghosts: ghostSettingsSchema.partial().nullable().optional(),
+      /**
+       * Draws the model lit, with the parts a view shows by default and without the skeleton, whatever the view shows.
+       */
+      neutral: z.boolean().optional(),
+      /** The version to render; while the view shows another, the command fails as not ready. */
+      version: versionIdSchema.optional(),
     }),
     output: z.object({
       png: bytesSchema,

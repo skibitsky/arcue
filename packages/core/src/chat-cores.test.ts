@@ -32,7 +32,8 @@ describe("a chat in two cores", () => {
     second.window.client.subscribe("chat.changed", (event) => changes.push(...event.changes));
     const following = await second.state();
     expect(following).toMatchObject({ status: "working", frozen: BUSY });
-    expect(following.items.slice(0, 2)).toMatchObject([
+    expect(following.items.slice(0, 3)).toMatchObject([
+      { kind: "model", name: "Hero.fbx" },
       { kind: "user", text: "Start" },
       { kind: "agent", text: "Working on it" },
     ]);
@@ -201,6 +202,7 @@ describe("a chat in two cores", () => {
     const state = await later.state();
     expect(state).toMatchObject({ status: "idle", frozen: null });
     expect(state.items.map((item) => (item.kind === "notice" ? item.text : item.kind))).toEqual([
+      "model",
       "user",
       "agent",
       "Stopped before it finished.",
@@ -252,6 +254,7 @@ describe("a chat in two cores", () => {
       const state = await core.state();
       expect(state).toMatchObject({ status: "idle", frozen: null });
       expect(state.items.map((item) => (item.kind === "notice" ? item.text : item.kind))).toEqual([
+        "model",
         "user",
         "agent",
         "Stopped before it finished.",
