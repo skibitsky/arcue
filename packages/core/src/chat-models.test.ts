@@ -197,6 +197,48 @@ describe("a chat across models", () => {
     expect(turnContexts(test.fake()).at(-1)).not.toContain("as its file describes it");
   });
 
+  it("sends a steer Codex never took again with its round and what Arcue adds to it, once and as it is then", async () => {
+    const { test, finish } = await held({ files: PROPS });
+    const rock = await openAsset(test, ROCK);
+    await test.send("On the hero", { itemId: "arcue:user:hero" });
+    await test.settle();
+    const { commentId } = await test.core.client.execute("comment.create", pinComment(rock));
+    test.fake().steerArrives = false;
+    await expect(test.send("Also the rock", { assetId: rock, itemId: "arcue:user:rock" })).resolves.toEqual({
+      delivered: "steer",
+    });
+    const steered = contexts(test).at(-1) ?? "";
+    expect(steered).toContain('"Rock.fbx", as its file describes it:');
+    expect(steered).not.toContain("in wireframe");
+    await test.window.client.execute("view.reportState", {
+      assetId: rock,
+      state: {
+        camera: { position: [3, 0, 0], target: [0, 0, 0], up: [0, 1, 0], fov: 40 },
+        clip: null,
+        frame: 0,
+        range: null,
+        display: { mode: "wireframe", skeleton: false },
+        parts: { hidden: [], shown: [], isolated: null, lod: 0 },
+        outlineOpen: false,
+      },
+    });
+    finish();
+    await test.settle();
+    const again = turnContexts(test.fake()).at(-1) ?? "";
+    const times = (part: string) => again.split(part).length - 1;
+    expect(times("The person is looking at")).toBe(1);
+    expect(again).toContain("in wireframe");
+    expect(times('"Rock.fbx", as its file describes it:')).toBe(1);
+    expect(times("<arcue-review>")).toBe(1);
+    expect(times(commentId)).toBe(1);
+    finish();
+    const state = await test.untilIdle();
+    expect(state.items.find((item) => item.id === "arcue:user:rock")).toMatchObject({
+      comments: [commentId],
+      round: 1,
+    });
+  });
+
   it("follows a model renamed between messages, in the chat and the list, without a new model line", async () => {
     const test = await setupChat();
     const moved: EventPayload<"chat.model">[] = [];

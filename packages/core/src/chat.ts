@@ -252,6 +252,8 @@ interface Queued extends Omit<ChatQueued, "asset"> {
 /** A message given to the running turn, by its tag, which comes back to the queue if the agent never took it. */
 interface Steered {
   itemId: string;
+  /** The message without what Arcue added to it, which it adds again, as it is then, when the message goes again. */
+  input: AgentInput;
   asset: string | null;
   comments: string[];
   round?: number;
@@ -1312,7 +1314,7 @@ export class ChatService {
         const before = this.#recall(chat, news);
         const line = this.#lineFor(chat, key, itemId);
         this.#delivered(chat, news);
-        if (input.tag !== null) chat.steering.set(input.tag, { itemId, asset: key, ...carried, before });
+        if (input.tag !== null) chat.steering.set(input.tag, { itemId, input, asset: key, ...carried, before });
         const into = thread.turn;
         const steer: ChatUserItem = {
           kind: "user",
@@ -1998,7 +2000,7 @@ export class ChatService {
           chat.queue.unshift({
             id: this.#id("queued"),
             text: input.text,
-            input,
+            input: steered?.input ?? input,
             asset: steered?.asset ?? null,
             comments: steered?.comments ?? [],
             ...(steered?.round === undefined ? {} : { round: steered.round }),
@@ -2030,6 +2032,7 @@ export class ChatService {
     chat.steeringNow = null;
     return {
       itemId: now.itemId,
+      input: now.input,
       asset: now.asset,
       comments: now.comments,
       ...(now.round === undefined ? {} : { round: now.round }),
