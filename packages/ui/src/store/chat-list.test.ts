@@ -34,6 +34,8 @@ class ListCore {
   readonly commands: Pending<{ chatId: string; title?: string }>[] = [];
   readonly alerts: string[] = [];
   readonly gone: string[] = [];
+  /** The chats of `gone` that another window deleted. */
+  readonly elsewhere: string[] = [];
   #now = 0;
   #timers: { at: number; callback: () => void; cancelled: boolean }[] = [];
   readonly client = {
@@ -51,7 +53,10 @@ class ListCore {
       };
     },
     alert: (message) => this.alerts.push(message),
-    gone: (chatId) => this.gone.push(chatId),
+    gone: (chatId, elsewhere) => {
+      this.gone.push(chatId);
+      if (elsewhere) this.elsewhere.push(chatId);
+    },
   });
 
   advance(ms: number): void {
@@ -290,6 +295,7 @@ describe("ChatList deleting", () => {
     core.list.removed(id(2));
     expect(core.ids()).toEqual([id(1)]);
     expect(core.gone).toEqual([id(2)]);
+    expect(core.elsewhere).toEqual([id(2)]);
 
     core.list.delete(id(1));
     await core.settle();

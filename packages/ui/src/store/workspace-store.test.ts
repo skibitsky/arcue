@@ -1066,6 +1066,29 @@ describe("the window's chat", () => {
     expect(store.draft(fresh)).toBe("Keep this\n\nTyped first");
   });
 
+  it("keeps the text and answers of a chat another window deleted while its Undo lasts, and gives them back with it", async () => {
+    const { store, client, timers } = await openStone({ agents: [CODEX], chats: [chatSeed(1), chatSeed(2)] });
+    await flush();
+    for (const n of [1, 2]) {
+      store.openChat(chatSeed(n).id);
+      store.setDraft(chatSeed(n).id, `Long paragraph ${n}`);
+      store.setAnswer(chatSeed(n).id, "r1", "side", "Left");
+    }
+    store.newChat();
+    for (const n of [1, 2]) await client.execute("chat.delete", { chatId: chatSeed(n).id });
+    await flush();
+    expect(store.chats.state.get().all.chats).toEqual([]);
+    timers.advance(UNDO_MS);
+    await client.execute("chat.restore", { chatId: chatSeed(1).id });
+    await flush();
+    timers.advance(UNDO_MS);
+    expect(store.chats.summary(chatSeed(1).id)).not.toBeNull();
+    expect(store.draft(chatSeed(1).id)).toBe("Long paragraph 1");
+    expect(store.answersOf(chatSeed(1).id, "r1")).toEqual({ side: "Left" });
+    expect(store.draft(chatSeed(2).id)).toBe("");
+    expect(store.answers.get()).not.toHaveProperty(chatSeed(2).id);
+  });
+
   it("shows a new chat when another window deletes the chat it shows", async () => {
     const { store, client } = await openStone({ agents: [CODEX], chats: [chatSeed(1)] });
     await flush();

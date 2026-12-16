@@ -39,8 +39,11 @@ export interface ChatListHost {
   setTimer: SetTimer;
   /** Says why an action on a chat failed. */
   alert(message: string): void;
-  /** A chat left the list for good: its Undo ended, or another window deleted it. */
-  gone(chatId: string): void;
+  /**
+   * A chat left the list for good: its Undo ended, or with `elsewhere` another window deleted it, whose Undo may still
+   * bring it back for a few seconds.
+   */
+  gone(chatId: string, elsewhere: boolean): void;
 }
 
 const EMPTY_PAGES: ChatPages = { chats: [], next: null, loaded: false, loading: false, failed: false };
@@ -325,7 +328,7 @@ export class ChatList {
   removed(chatId: string): void {
     const ours = this.#keep(chatId) || this.#deleting.has(chatId);
     this.#apply({ type: "removed", chatId });
-    if (!ours) this.#host.gone(chatId);
+    if (!ours) this.#host.gone(chatId, true);
   }
 
   /** The chat as the list last heard of it, or null when the window read nothing of it. */
@@ -396,7 +399,7 @@ export class ChatList {
     } catch (error) {
       this.#drop(chatId);
       this.#host.alert(`Couldn't bring the chat back. ${messageOf(error)}`);
-      this.#host.gone(chatId);
+      this.#host.gone(chatId, false);
     } finally {
       this.#restoring.delete(chatId);
     }
@@ -510,7 +513,7 @@ export class ChatList {
     if (!this.state.get().deleted[chatId]) return;
     this.#setDeleted(chatId, false);
     this.#drop(chatId);
-    this.#host.gone(chatId);
+    this.#host.gone(chatId, false);
   }
 
   #drop(chatId: string): void {
