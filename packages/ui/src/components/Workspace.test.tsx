@@ -2586,5 +2586,6 @@ describe("a chat across models", () => {
     ).toBeTruthy();
     act(() => store.openNewTab());
     expect(lines(panel)).toEqual([]);
+    expect(within(panel).getByText("Ask Codex anything, or open a model to send it comments.")).toBeTruthy();
   });
 });

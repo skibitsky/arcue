@@ -637,7 +637,11 @@ function Conversation({
     >
       <div className="chat-content" ref={contentRef}>
         {lastItem === -1 ? (
-          <p className="chat-empty">{name} sees the model you have open and the comments you send with a message.</p>
+          <p className="chat-empty">
+            {model
+              ? `${name} sees the model you have open and the comments you send with a message.`
+              : `Ask ${name} anything, or open a model to send it comments.`}
+          </p>
         ) : null}
         {more ? <EarlierSkeleton /> : null}
         <ol className="chat-items" aria-label="Conversation">
