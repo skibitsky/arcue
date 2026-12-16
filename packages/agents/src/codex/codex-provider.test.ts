@@ -1201,6 +1201,29 @@ describe("CodexProvider", () => {
     ]);
   });
 
+  it("ends a step Codex started but never completed, as after a retry, as it started rather than as unfinished", async () => {
+    const { provider, fake } = setup();
+    fake().onTurn = (turn) => {
+      turn.item({ type: "webSearch", id: "w1", query: "" }, "started");
+      turn.item({ type: "webSearch", id: "w2", query: "" }, "started");
+      turn.item({ type: "webSearch", id: "w2", query: "stone golem rigs" }, "completed");
+      turn.complete();
+    };
+    const thread = await provider.openThread(threadOptions());
+    const events = record(thread);
+    await thread.start(input("go"));
+    await untilEnded(events);
+    const steps = events.flatMap((event) =>
+      event.type === "item" && event.item.kind === "step" ? [[event.item.id, event.item.state]] : [],
+    );
+    expect(steps).toEqual([
+      ["turn-2/w1", "running"],
+      ["turn-2/w2", "running"],
+      ["turn-2/w2", "done"],
+      ["turn-2/w1", "done"],
+    ]);
+  });
+
   it("skips lines that are not JSON-RPC and goes on", async () => {
     const { provider, fake, logs } = setup();
     fake().onTurn = (turn) => {

@@ -1,6 +1,14 @@
 import type { ChatItem } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
-import { type ChatEntry, type ChatFold, duration, foldLabel, foldTurns, withoutRepeatedLines } from "./chat-turns";
+import {
+  type ChatEntry,
+  type ChatFold,
+  duration,
+  foldLabel,
+  foldTurns,
+  sameFold,
+  withoutRepeatedLines,
+} from "./chat-turns";
 
 const user = (id: string, delivery: "turn" | "steer" = "turn"): ChatItem => ({
   kind: "user",
@@ -60,6 +68,39 @@ describe("foldTurns", () => {
     const before = foldTurns([user("u1"), agent("a1"), step("s1", "running")]);
     const after = foldTurns([user("u1"), agent("a1"), step("s1"), step("s2", "running")]);
     expect((before[2] as ChatFold).id).toBe((after[2] as ChatFold).id);
+  });
+
+  it("keeps a fold's id when an answered request joins the start of its run", () => {
+    const request = (state: "pending" | "accepted"): ChatItem => ({
+      kind: "request",
+      id: "r1",
+      request: "command",
+      title: "Run it?",
+      detail: null,
+      always: true,
+      questions: [],
+      state,
+    });
+    const waiting = foldTurns([user("u1"), request("pending"), step("s1")]);
+    const answered = foldTurns([user("u1"), request("accepted"), step("s1")]);
+    expect(ids(waiting)).toEqual(["u1", "r1", "fold:s1[s1]"]);
+    expect(ids(answered)).toEqual(["u1", "fold:s1[r1,s1]"]);
+  });
+
+  it("shows nothing for a reply that has no words, and lets the steps around it fold together", () => {
+    const empty: ChatItem = { kind: "agent", id: "a0", text: "  " };
+    expect(ids(foldTurns([user("u1"), step("s1"), empty, step("s2"), agent("a1")]))).toEqual([
+      "u1",
+      "fold:s1[s1,s2]",
+      "a1",
+    ]);
+  });
+
+  it("tells a fold that shows the same items from one that changed", () => {
+    const items = [user("u1"), step("s1"), step("s2", "running")];
+    const before = foldTurns(items)[1] as ChatFold;
+    expect(sameFold(before, foldTurns([...items, agent("a1")])[1] as ChatFold)).toBe(true);
+    expect(sameFold(before, foldTurns([...items.slice(0, 2), step("s2")])[1] as ChatFold)).toBe(false);
   });
 
   it("shows a turn without steps as it is, without a line for how long it took", () => {

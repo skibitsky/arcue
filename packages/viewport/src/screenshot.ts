@@ -105,10 +105,14 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
 const PNG_URL = "data:image/png;base64,";
 
 /**
- * The canvas as PNG bytes, encoded at once, or null when the browser could not encode it. `toBlob` encodes only when
- * the page is idle, which a hidden or covered window reaches only after a second.
+ * The canvas as PNG bytes, or null when the browser could not encode it. `toBlob` encodes while the page is idle, so it
+ * keeps the window answering, but a hidden window gets no idle time for a second: there it encodes at once.
  */
-export function pngBytes(canvas: HTMLCanvasElement): Uint8Array | null {
+export async function pngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array | null> {
+  if (canvas.ownerDocument.visibilityState !== "hidden") {
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+  }
   const url = canvas.toDataURL("image/png");
   if (!url.startsWith(PNG_URL)) return null;
   const binary = atob(url.slice(PNG_URL.length));

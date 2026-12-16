@@ -110,8 +110,10 @@ function step(id: string, tool: ChatStepTool, title: string, state: StepState, d
 }
 
 const DETAIL_CHARS = 2000;
+/** How much of a script its title reads: enough for any script an agent writes, so a huge one stays quick. */
+const TITLE_SCRIPT_CHARS = 65_536;
 
-function commandTitle(item: z.output<typeof commandExecution>): { tool: ChatStepTool; title: string } {
+function commandTitle(item: z.output<typeof commandExecution>, script: string): { tool: ChatStepTool; title: string } {
   const actions = item.commandActions;
   if (actions.length > 0 && actions.every((action) => action.type === "read")) {
     return {
@@ -124,7 +126,7 @@ function commandTitle(item: z.output<typeof commandExecution>): { tool: ChatStep
     return { tool: "search", title: only.query ? `Searched for ${only.query}` : "Searched the files" };
   }
   if (only?.type === "listFiles") return { tool: "search", title: "Looked through the files" };
-  return { tool: "command", title: programTitle(unwrapShell(item.command)) };
+  return { tool: "command", title: programTitle(script.slice(0, TITLE_SCRIPT_CHARS)) };
 }
 
 const WORKED_IN_BLENDER = "Worked in Blender";
@@ -145,13 +147,33 @@ function programTitle(script: string): string {
 }
 
 /** Words before a command's program: what runs it, and the shell's own words around it. */
-const PREFIXES = new Set(["env", "sudo", "time", "nohup", "if", "then", "else", "while", "do", "!", "{"]);
+const PREFIXES = new Set([
+  "env",
+  "sudo",
+  "time",
+  "nohup",
+  "exec",
+  "command",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "while",
+  "until",
+  "do",
+  "!",
+  "{",
+]);
+/** Programs that run another program given later among their arguments, after options of their own. */
+const WRAPPERS = new Set(["timeout", "gtimeout", "xvfb-run", "nice", "caffeinate"]);
 /** Arguments that only ask a program about itself, such as `blender -v`. */
 const LOOKUPS = new Set(["-v", "--version", "-h", "--help"]);
 /** Programs that run a script, so the step names the script or says it ran one. */
 const SCRIPT_RUNNERS = new Set(["python", "python3", "node", "bash", "sh", "zsh", "ruby", "perl", "deno", "bun"]);
 /** Options that give a script runner its code itself rather than a file. */
 const INLINE_CODE = new Set(["-", "-c", "-lc", "-e", "-m", "--eval"]);
+/** The programs a title can name, so a wrapper's own arguments before them are skipped. */
+const KNOWN = new Set(["blender", "arcue", ...SCRIPT_RUNNERS]);
 const SCRIPT_FILE = /^[\p{L}\p{N}_.+@-]+\.[\p{L}\p{N}]{1,4}$/u;
 
 /** The title of one simple command, or null for a command that a person needs no name for. */
@@ -159,6 +181,10 @@ function simpleCommandTitle(words: readonly string[]): string | null {
   const start = words.findIndex((word) => !PREFIXES.has(word) && !/^\w+=/.test(word));
   const [program = "", ...args] = start === -1 ? [] : words.slice(start);
   const name = programName(program);
+  if (WRAPPERS.has(name)) {
+    const wrapped = args.findIndex((arg) => KNOWN.has(programName(arg).replace(/[\d.]+$/, "")));
+    return wrapped === -1 ? null : simpleCommandTitle(args.slice(wrapped));
+  }
   const lookup = args.length > 0 && args.every((arg) => LOOKUPS.has(arg));
   if (name === "blender") return lookup ? null : WORKED_IN_BLENDER;
   if (name === "arcue") return lookup ? null : USED_ARCUE;
@@ -202,7 +228,7 @@ function simpleCommands(script: string): string[][] {
   const endWord = () => {
     if (word === null) return;
     if (next === "word") words.push(word);
-    else if (next !== "target") heredocs.push({ end: word, tabs: next.tabs });
+    else if (next !== "target") heredocs.push({ end: word.replaceAll("\\", ""), tabs: next.tabs });
     word = null;
     next = "word";
   };
@@ -232,17 +258,22 @@ function simpleCommands(script: string): string[][] {
   return commands;
 }
 
-/** Where a script goes on after the bodies of the heredocs that the line before `from` started. */
+/**
+ * Where a script goes on after the bodies of the heredocs that the line before `from` started. A heredoc that never
+ * ends, which is more likely a `<<` read wrongly, as in `$((1 << 2))`, leaves the script to be read on from `from`.
+ */
 function afterHeredocs(script: string, from: number, heredocs: readonly Heredoc[]): number {
   let at = from;
   for (const { end, tabs } of heredocs) {
-    while (at < script.length) {
+    let found = false;
+    while (at < script.length && !found) {
       const newline = script.indexOf("\n", at);
       const lineEnd = newline === -1 ? script.length : newline;
-      const line = script.slice(at, lineEnd);
+      const line = script.slice(at, lineEnd).replace(/\r$/, "");
       at = lineEnd + 1;
-      if ((tabs ? line.replace(/^\t+/, "") : line) === end) break;
+      found = (tabs ? line.replace(/^\t+/, "") : line) === end;
     }
+    if (!found) return from;
   }
   return Math.min(at, script.length);
 }
@@ -353,8 +384,9 @@ export function chatItemOf(item: RawItem, tools: ToolTitles = {}): ChatItem | nu
       return { kind: "agent", id, text: agentMessage.parse(item).text };
     case "commandExecution": {
       const parsed = commandExecution.parse(item);
-      const { tool, title } = commandTitle(parsed);
-      return step(id, tool, title, stepState(parsed.status), unwrapShell(parsed.command));
+      const script = unwrapShell(parsed.command);
+      const { tool, title } = commandTitle(parsed, script);
+      return step(id, tool, title, stepState(parsed.status), script);
     }
     case "fileChange": {
       const parsed = fileChange.parse(item);

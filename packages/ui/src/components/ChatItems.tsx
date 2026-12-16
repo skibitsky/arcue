@@ -8,7 +8,7 @@ import type { ChatSession } from "../store/chat";
 import { currentMessage, messageForRound, queuedComments } from "../store/history";
 import { type Readable, Store, useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
-import { type ChatFold, duration, foldLabel } from "./chat-turns";
+import { type ChatFold, duration, foldLabel, sameFold } from "./chat-turns";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
 
@@ -111,38 +111,46 @@ export const Item = memo(function Item({
 });
 
 /** A run of the agent's steps under one line that opens them. */
-export const Fold = memo(function Fold({
-  fold,
-  chat,
-  session,
-  context,
-  onToggle,
-}: {
-  fold: ChatFold;
-  chat: ChatSession;
-  session: AssetSession | null;
-  context: ItemContext;
-  onToggle(): void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className={open ? "cm-fold is-open" : "cm-fold"}>
-      <button
-        type="button"
-        className="cm-fold-toggle"
-        aria-expanded={open}
-        onClick={() => {
-          onToggle();
-          setOpen(!open);
-        }}
-      >
-        <span>{foldLabel(fold)}</span>
-        <Icon name="chevronRight" className="cm-ic cm-fold-chevron" />
-      </button>
-      {open ? <FoldedItems items={fold.items} chat={chat} session={session} context={context} /> : null}
-    </div>
-  );
-});
+export const Fold = memo(
+  function Fold({
+    fold,
+    chat,
+    session,
+    context,
+    onToggle,
+  }: {
+    fold: ChatFold;
+    chat: ChatSession;
+    session: AssetSession | null;
+    context: ItemContext;
+    onToggle(): void;
+  }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <div className={open ? "cm-fold is-open" : "cm-fold"}>
+        <button
+          type="button"
+          className="cm-fold-toggle"
+          aria-expanded={open}
+          onClick={() => {
+            onToggle();
+            setOpen(!open);
+          }}
+        >
+          <span>{foldLabel(fold)}</span>
+          <Icon name="chevronRight" className="cm-ic cm-fold-chevron" />
+        </button>
+        {open ? <FoldedItems items={fold.items} chat={chat} session={session} context={context} /> : null}
+      </div>
+    );
+  },
+  (before, after) =>
+    sameFold(before.fold, after.fold) &&
+    before.chat === after.chat &&
+    before.session === after.session &&
+    before.context === after.context &&
+    before.onToggle === after.onToggle,
+);
 
 /** The items a fold holds, as the conversation shows them. */
 export function FoldedItems({
