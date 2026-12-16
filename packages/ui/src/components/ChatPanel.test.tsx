@@ -107,7 +107,19 @@ describe("ChatPanel", () => {
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true, shiftKey: true });
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true, shiftKey: true, repeat: true });
     await act(() => flush());
-    expect(sends()).toMatchObject([{ text: "Also fix the tail", when: "queue" }]);
+    const view = session.viewState();
+    expect(sends()).toMatchObject([
+      {
+        text: "Also fix the tail",
+        when: "queue",
+        comparison: {
+          version: session.state.get().version,
+          clip: view?.clip,
+          frame: view?.frame,
+          camera: view?.camera,
+        },
+      },
+    ]);
     expect(within(chat).queryByRole("list", { name: "Comments to send" })).toBeNull();
     const queued = within(chat).getByRole("list", { name: "Queued messages" });
     expect(within(queued).getByRole("listitem").textContent).toBe(`Also fix the tail · ${comments} comments`);

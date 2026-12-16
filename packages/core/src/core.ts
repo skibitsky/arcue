@@ -539,7 +539,7 @@ export class ArcueCore {
       },
       commentText: (commentId) =>
         asset.session.review.comments.find((comment) => comment.id === commentId)?.text ?? null,
-      startTurn: (cause, startedAt) => asset.startTurn(cause, startedAt),
+      startTurn: (cause, startedAt, baseline) => asset.startTurn(cause, startedAt, baseline),
       endTurn: (cause) => asset.endTurn(cause, clock.now()),
       get version() {
         return asset.version;
@@ -763,12 +763,24 @@ export class ArcueCore {
         return state;
       }),
       registry.handleQuery("chat.earlier", (args) => this.#chats.earlier(args.chatId, args.before)),
+      registry.handleQuery("chat.comparison", ({ assetId, chatId, message }) => {
+        const key = this.#asset(assetId).session.review.asset.key;
+        if (!key) throw new ArcueError("not-found", "There is no chat comparison for this model.");
+        return this.#chats.comparison(chatId, key, message);
+      }),
       registry.handleQuery("chat.list", (args) => this.#chats.list(args)),
       registry.handleCommand("chat.send", (args) => {
         const { assetId } = args;
+        const asset = assetId === null ? undefined : this.#assets.get(assetId);
         const look = () => this.#lookAt(assetId === null ? undefined : this.#assets.get(assetId));
+        const view = asset?.viewState;
+        const comparison =
+          args.comparison ??
+          (asset?.version && view && !view.unseen
+            ? { version: asset.version, clip: view.clip, frame: view.frame, camera: view.camera }
+            : undefined);
         look();
-        return this.#chats.send(args.chatId, assetId, args.text, args.when, args.itemId).finally(look);
+        return this.#chats.send(args.chatId, assetId, args.text, args.when, args.itemId, comparison).finally(look);
       }),
       registry.handleCommand("chat.stop", (args) => this.#chats.stop(args.chatId)),
       registry.handleCommand("chat.resume", (args) => this.#chats.resume(args.chatId, args.itemId)),
@@ -984,7 +996,15 @@ export class ArcueCore {
             if (asset.ending || asset.session.location.folder !== location.folder) return false;
             if (!(await this.#platform.exists(reviewFilePath(location)))) return false;
             if (!(await sameStats(this.#platform, stats))) return false;
-            const change = await this.#history.plan(writer, version, read, cause, holds);
+            const key = asset.session.review.asset.key;
+            const change = await this.#history.plan(
+              writer,
+              version,
+              read,
+              cause,
+              holds,
+              (id) => key !== undefined && this.#chats.needsVersion(key, id),
+            );
             if (change === null) {
               await recorded();
               return false;

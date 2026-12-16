@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { agentProviderIdSchema, chatAnswerSchema, chatIdSchema, chatQueuedSchema } from "./agents";
+import {
+  agentProviderIdSchema,
+  chatAnswerSchema,
+  chatIdSchema,
+  chatMessageIdSchema,
+  chatQueuedSchema,
+  comparisonStartSchema,
+} from "./agents";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 import { assetIdSchema, bytesSchema, commentIdSchema } from "./assets";
 import { memberRoleSchema, textureSlotSchema } from "./composition";
@@ -27,8 +34,6 @@ const assetRef = { assetId: assetIdSchema };
 const commentRef = { assetId: assetIdSchema, commentId: commentIdSchema };
 const chatRef = { chatId: chatIdSchema };
 const commentTextSchema = z.string().trim().min(1);
-/** The id of a message the person wrote in an agent chat, which a window picks so it can show the message at once. */
-const userItemId = z.string().regex(/^arcue:user:[\w-]{1,64}$/);
 /** A clip's name in the file, such as "Armature|Charge". */
 const clipNameSchema = z.string().min(1);
 const versionIdSchema = z.string().min(1);
@@ -291,7 +296,8 @@ export const commands = {
       text: z.string().max(100_000),
       when: z.enum(["now", "queue"]).default("now"),
       /** The id the message takes in the chat, so a window can show it before the core does. */
-      itemId: userItemId.optional(),
+      itemId: chatMessageIdSchema.optional(),
+      comparison: comparisonStartSchema.optional(),
     }),
     output: z.object({ delivered: z.enum(["turn", "steer", "queue"]) }),
   }),
@@ -307,7 +313,7 @@ export const commands = {
       "Start the chat's queued messages after a stop. With an item id, send that message, which failed to send, again first.",
     runsIn: "core",
     internal: true,
-    input: z.object({ ...chatRef, itemId: userItemId.optional() }),
+    input: z.object({ ...chatRef, itemId: chatMessageIdSchema.optional() }),
     output: z.void(),
   }),
   "chat.unqueue": command({

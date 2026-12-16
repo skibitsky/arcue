@@ -4,6 +4,7 @@ import type {
   CommandInput,
   Comment,
   CompareView,
+  ComparisonStart,
   CoreClient,
   DisplayMode,
   FrameRange,
@@ -1917,6 +1918,13 @@ export class AssetSession {
       this.#cancelReport = null;
       void this.reportState();
     });
+  }
+
+  /** Capture the displayed frame at Send, without waiting for a debounced view.reportState. */
+  comparisonStart(): ComparisonStart | undefined {
+    const { version, clip } = this.state.get();
+    if (!this.#viewport || !version || !this.#initialViewApplied) return;
+    return { version, clip, frame: this.currentFrame(), camera: this.#viewport.getCamera() };
   }
 
   viewState(): ViewState | null {

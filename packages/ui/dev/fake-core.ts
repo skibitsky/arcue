@@ -482,6 +482,7 @@ export class FakeCoreClient implements CoreClient {
       comments: refused === null ? (sent?.comments ?? []) : [...queued],
       ...(sent ? { round: sent.round } : {}),
       delivery: idle ? "turn" : "steer",
+      ...(args.comparison ? { comparison: args.comparison } : {}),
       ...(key === null ? {} : { asset: key }),
     };
     const now = this.#now().getTime();
@@ -1378,6 +1379,19 @@ export class FakeCoreClient implements CoreClient {
   readonly #queries: QueryHandlers = {
     "agent.status": () => ({ providers: [...this.#agents] }),
     "chat.get": ({ chatId }) => this.#chats.get(chatId)?.state ?? emptyChat(this.#provider()),
+    "chat.comparison": ({ assetId, chatId, message }) => {
+      const state = this.#chats.get(chatId)?.state;
+      const key = this.#asset(assetId).summary.key;
+      const item = state?.items.findLast(
+        (entry) =>
+          entry.kind === "user" &&
+          (message ? entry.id === message : state.status !== "idle" && entry.delivery === "turn"),
+      );
+      if (!key || item?.kind !== "user" || item.asset !== key || !item.comparison || item.failed !== undefined) {
+        throw new ArcueError("not-found", "There is no comparison for this turn.");
+      }
+      return { chatId, message: item.id, asset: key, ...item.comparison };
+    },
     "chat.earlier": () => {
       this.#provider();
       return { items: [], earlier: null };

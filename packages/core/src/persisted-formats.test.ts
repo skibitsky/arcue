@@ -51,7 +51,12 @@ function formatSignature(schema: z.ZodType): string {
 describe("persisted formats", () => {
   it.each<[string, number, z.ZodType, Record<number, string>]>([
     ["REVIEW_FORMAT", REVIEW_FORMAT, reviewFileSchema, { 4: "b8e7afb060542332" }],
-    ["CHAT_FORMAT", CHAT_FORMAT, z.object({ head: headSchema, item: chatItemSchema }), { 3: "22383f485992edd8" }],
+    [
+      "CHAT_FORMAT",
+      CHAT_FORMAT,
+      z.object({ head: headSchema, item: chatItemSchema }),
+      { 3: "22383f485992edd8", 4: "5ea82d3a14ab0571" },
+    ],
     ["CHANGES_FORMAT", CHANGES_FORMAT, changeRecordSchema, { 1: "15fd3c2cae0561cb" }],
   ])("pins the stored fields and variants of %s", (name, version, schema, known) => {
     const actual = formatSignature(schema);

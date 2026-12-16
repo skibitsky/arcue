@@ -1,6 +1,14 @@
 import type { SceneDescription } from "@arcue/scene";
 import { z } from "zod";
-import { agentStatusSchema, chatIdSchema, chatItemSchema, chatStateSchema, chatSummarySchema } from "./agents";
+import {
+  agentStatusSchema,
+  chatIdSchema,
+  chatItemSchema,
+  chatMessageIdSchema,
+  chatStateSchema,
+  chatSummarySchema,
+  comparisonStartSchema,
+} from "./agents";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
 import { changeEntrySchema } from "./changes";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
@@ -80,6 +88,16 @@ export const queries = {
       "The part of an agent chat before a cursor that chat.get or an earlier page gave as `earlier`, oldest first, with the cursor of the part before it, or null at the start. A cursor from a conversation the chat no longer has reads nothing.",
     input: z.object({ chatId: chatIdSchema, before: z.string() }),
     output: z.object({ items: z.array(chatItemSchema), earlier: z.string().nullable() }),
+  }),
+  "chat.comparison": query({
+    description:
+      "Get the starting version, camera and pose of a turn on this model. Give the originating user message id, or omit it during the chat's current turn on the model.",
+    input: z.object({ ...assetRef, chatId: chatIdSchema, message: chatMessageIdSchema.optional() }),
+    output: comparisonStartSchema.extend({
+      chatId: chatIdSchema,
+      message: chatMessageIdSchema,
+      asset: z.string().min(1),
+    }),
   }),
   "chat.list": query({
     description:

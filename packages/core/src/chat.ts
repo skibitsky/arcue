@@ -22,7 +22,10 @@ import {
   type ChatState,
   type ChatStatus,
   type ChatSummary,
+  type ComparisonStart,
   chatItemSchema,
+  comparisonStartSchema,
+  type QueryOutput,
 } from "@arcue/protocol";
 import { z } from "zod";
 import {
@@ -74,11 +77,8 @@ export interface ChatAsset {
    * of the chat; null when it says nothing of them.
    */
   changesSince(version: string, chatId: string): Promise<string | null>;
-  /**
-   * The agent started a turn for the person's message at `startedAt`: the model's changes until it ends are the turn's,
-   * and the version on screen is the one a comparison starts from, until the next turn.
-   */
-  startTurn(cause: ChatCause, startedAt: number): void;
+  /** The agent started a turn on the version the person saw when sending the message. */
+  startTurn(cause: ChatCause, startedAt: number, baseline: string | null): void;
   /** The agent's turn for the message ended, or never started. */
   endTurn(cause: ChatCause): void;
 }
@@ -192,6 +192,7 @@ export const headSchema = z.looseObject({
       itemId: z.string().optional(),
       failed: z.string().optional(),
       asset: z.string().nullable(),
+      comparison: comparisonStartSchema.optional(),
       comments: z.array(z.string()),
       round: z.number().int().positive().optional(),
       sentAs: z.string().optional(),
@@ -242,6 +243,7 @@ interface Queued extends Omit<ChatQueued, "asset"> {
   failed?: string;
   /** The model the message was sent on, by its permanent id, whose queued comments it takes when it goes. */
   asset: string | null;
+  comparison?: ComparisonStart | undefined;
   /** The comments the message carries once it took its round, and that round. */
   comments: string[];
   round?: number;
@@ -257,6 +259,7 @@ interface Steered {
   /** The message without what Arcue added to it, which it adds again, as it is then, when the message goes again. */
   input: AgentInput;
   asset: string | null;
+  comparison?: ComparisonStart | undefined;
   comments: string[];
   round?: number;
   /** What the chat held before the agent took it; null for one the agent never said it took. */
@@ -380,7 +383,7 @@ interface Chat {
    * The messages the running turn works for on each model, by the model's permanent id, for its change history, and the
    * open assets told of it by their id, which hear of its end whatever key their model has by then.
    */
-  turnModels: Map<string, { cause: ChatCause; told: Map<string, ChatAsset> }>;
+  turnModels: Map<string, { cause: ChatCause; baseline: string | null; told: Map<string, ChatAsset> }>;
   /** When a window or a message last used the chat, which keeps it in memory. */
   usedAt: number;
 }
@@ -446,6 +449,34 @@ export class ChatService {
     return chat.state;
   }
 
+  /** Resolve a comparison by message, including one in a finished block after a restart. Never guess another turn. */
+  comparison(chatId: string, key: string, message?: string): QueryOutput<"chat.comparison"> {
+    const origin = message ?? this.#chats.get(chatId)?.turnModels.get(key)?.cause.message;
+    if (!origin) throw new ArcueError("not-found", "This chat has no active turn on this model.");
+    let page: Pick<ChatState, "items" | "earlier"> = this.get(chatId);
+    for (;;) {
+      const item = page.items.find((item) => item.id === origin);
+      if (item) {
+        if (item.kind !== "user" || item.asset !== key || !item.comparison || item.failed !== undefined) break;
+        return { chatId, asset: key, message: origin, ...item.comparison };
+      }
+      if (page.earlier === null) break;
+      page = this.earlier(chatId, page.earlier);
+    }
+    throw new ArcueError("not-found", "This turn has no saved comparison on this model.");
+  }
+
+  /** Keep an intermediate save when another message already refers to it, even before delivery. */
+  needsVersion(key: string, version: string): boolean {
+    const uses = (entry: Queued | Steered | null) => entry?.asset === key && entry.comparison?.version === version;
+    for (const chat of this.#chats.values()) {
+      if (chat.turnModels.get(key)?.baseline === version || uses(chat.inFlight) || uses(chat.steeringNow)) return true;
+      if (chat.queue.some(uses)) return true;
+      for (const entry of chat.steering.values()) if (uses(entry)) return true;
+    }
+    return false;
+  }
+
   /** The chats, the one that changed last first, a page at a time. Empty where chats don't work. */
   list(options: { before?: string; search?: string }): { chats: ChatSummary[]; next: string | null } {
     const store = this.#usable();
@@ -468,6 +499,7 @@ export class ChatService {
     text: string,
     when: "now" | "queue",
     itemId?: string,
+    comparison?: ComparisonStart,
   ): Promise<{ delivered: "turn" | "steer" | "queue" }> {
     const chat = this.#current(chatId, true);
     return new Promise((resolve, reject) => {
@@ -496,7 +528,15 @@ export class ChatService {
         const running = chat.thread?.running ?? false;
         if (running && when === "queue") {
           const sentAs = itemId === undefined ? {} : { sentAs: itemId };
-          const queued: Queued = { id: this.#id("queued"), text, input: null, asset: key, comments: [], ...sentAs };
+          const queued: Queued = {
+            id: this.#id("queued"),
+            text,
+            input: null,
+            asset: key,
+            comparison,
+            comments: [],
+            ...sentAs,
+          };
           this.#enqueue(chat, queued);
           if (!this.#confirmed(chat)) {
             chat.queue = chat.queue.filter((entry) => entry !== queued);
@@ -510,7 +550,15 @@ export class ChatService {
           itemId !== undefined && !chat.state.items.some((item) => item.id === itemId)
             ? itemId
             : `arcue:user:${randomId()}`;
-        const message: Queued = { id: this.#id("queued"), text, input: null, itemId: id, asset: key, comments: [] };
+        const message: Queued = {
+          id: this.#id("queued"),
+          text,
+          input: null,
+          itemId: id,
+          asset: key,
+          comparison,
+          comments: [],
+        };
         answer(await this.#deliver(chat, message, running ? "steer" : "turn", answer));
       }).then(undefined, (error: unknown) => {
         if (!answered) {
@@ -650,10 +698,10 @@ export class ChatService {
   assetOpened(assetId: string): void {
     for (const chat of this.#chats.values()) {
       if (chat.closed) continue;
-      for (const [key, { cause, told }] of chat.turnModels) {
+      for (const [key, { cause, baseline, told }] of chat.turnModels) {
         const asset = this.#options.asset(key);
         if (asset?.id !== assetId) continue;
-        asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now());
+        asset.startTurn(cause, chat.state.startedAt ?? this.#clock.now(), baseline);
         told.set(asset.id, asset);
       }
     }
@@ -1287,7 +1335,7 @@ export class ChatService {
     let carried = carriedOf(message);
     let lined: Queued = withoutLine(message);
     const unsent = (error: unknown) => this.#unsentMessage(chat, { ...lined, input, ...carried, itemId }, error);
-    const about = key === null ? {} : { asset: key };
+    const about = key === null ? {} : { asset: key, ...(message.comparison ? { comparison: message.comparison } : {}) };
     if (turn) {
       const asset = key === null ? null : this.#options.asset(key);
       const showing = input ? carried : { comments: [...(asset?.queued ?? [])] };
@@ -1402,7 +1450,15 @@ export class ChatService {
         const before = this.#recall(chat, news);
         const line = this.#lineFor(chat, key, itemId);
         this.#delivered(chat, news);
-        if (input.tag !== null) chat.steering.set(input.tag, { itemId, input, asset: key, ...carried, before });
+        if (input.tag !== null)
+          chat.steering.set(input.tag, {
+            itemId,
+            input,
+            asset: key,
+            comparison: message.comparison,
+            ...carried,
+            before,
+          });
         const into = thread.turn;
         const steer: ChatUserItem = {
           kind: "user",
@@ -1425,7 +1481,15 @@ export class ChatService {
       if (input.tag !== null && chat.queue.some((entry) => entry.input?.tag === input.tag)) return "queue";
     }
     if (!turn && thread.running) {
-      const queued: Queued = { id: this.#id("queued"), text, input, asset: key, ...carried, sentAs: itemId };
+      const queued: Queued = {
+        id: this.#id("queued"),
+        text,
+        input,
+        asset: key,
+        comparison: message.comparison,
+        ...carried,
+        sentAs: itemId,
+      };
       this.#enqueue(chat, queued, true);
       return "queue";
     }
@@ -1870,9 +1934,10 @@ export class ChatService {
     };
     const told = new Map<string, ChatAsset>();
     const asset = this.#options.asset(key);
-    asset?.startTurn(cause, this.#clock.now());
+    const baseline = message.comparison?.version ?? asset?.version ?? null;
+    asset?.startTurn(cause, this.#clock.now(), baseline);
     if (asset) told.set(asset.id, asset);
-    chat.turnModels.set(key, { cause, told });
+    chat.turnModels.set(key, { cause, baseline, told });
   }
 
   /**
@@ -2208,6 +2273,7 @@ export class ChatService {
             text: input.text,
             input: steered?.input ?? input,
             asset: steered?.asset ?? null,
+            comparison: steered?.comparison,
             comments: steered?.comments ?? [],
             ...(steered?.round === undefined ? {} : { round: steered.round }),
             ...(steered === undefined ? {} : { sentAs: steered.itemId }),
@@ -2240,6 +2306,7 @@ export class ChatService {
       itemId: now.itemId,
       input: now.input,
       asset: now.asset,
+      comparison: now.comparison,
       comments: now.comments,
       ...(now.round === undefined ? {} : { round: now.round }),
       before: null,
@@ -2921,12 +2988,13 @@ function shownQueued({ id, text, input, comments, asset }: Queued): ChatQueued {
 
 /** The waiting messages as a chat's head keeps them. */
 function storedQueue(entries: readonly Queued[]): Head["queue"] {
-  return entries.map(({ text, input, itemId, failed, asset, comments, round, sentAs, line }) => ({
+  return entries.map(({ text, input, itemId, failed, asset, comparison, comments, round, sentAs, line }) => ({
     text,
     input,
     ...(itemId === undefined ? {} : { itemId }),
     ...(failed === undefined ? {} : { failed }),
     asset,
+    ...(comparison ? { comparison } : {}),
     comments,
     ...(round === undefined ? {} : { round }),
     ...(sentAs === undefined ? {} : { sentAs }),
