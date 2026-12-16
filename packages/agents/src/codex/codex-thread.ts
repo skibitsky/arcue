@@ -296,7 +296,8 @@ export class CodexThread implements AgentThread {
     const kept = Array.isArray(base.writableRoots)
       ? base.writableRoots.filter((root): root is string => typeof root === "string")
       : [];
-    const writableRoots = [...new Set([...kept, ...folders.writable.filter((root) => this.#host.mayWrite(root))])];
+    const more = (folders.writable ?? []).filter((root) => this.#host.mayWrite(root));
+    const writableRoots = [...new Set([...kept, ...more])];
     return {
       cwd,
       sandboxPolicy: {

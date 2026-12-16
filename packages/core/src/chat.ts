@@ -1495,25 +1495,24 @@ export class ChatService {
   }
 
   /**
-   * The folders of a turn on the model: its repository's, or its own folder outside one, and those of every model the
-   * chat worked on, which the agent may change. A message with no model, or on a model Arcue knows no folder of, stays
-   * where the chat worked last, else in Arcue's data folder, where it only reads.
+   * The folder of a turn on the model: its repository's, or its own folder outside one, the only one the agent may
+   * change besides what its own settings let it change, so the folders of the chat's other models stay closed. A message
+   * with no model, or on a model Arcue knows no folder of, stays where the chat worked last, else in Arcue's data
+   * folder, where it only reads.
    */
   #folders(chat: Chat, key: string | null): TurnFolders {
     const data = this.#options.platform.appDataDir;
-    let rows: { asset: string; path: string; root: string | null }[] = [];
-    try {
-      rows = chat.stored ? (this.#store?.models(chat.id) ?? []) : [];
-    } catch (error) {
-      this.#options.log(`Arcue couldn't read the models of the chat ${chat.id}: ${String(error)}`);
+    let cwd = key === null ? null : (this.#options.asset(key)?.cwd ?? null);
+    if (cwd === null && key !== null) {
+      try {
+        const row = this.#store?.asset(key);
+        if (row) cwd = row.root ?? dirname(row.path);
+      } catch (error) {
+        this.#options.log(`Arcue couldn't read where the model ${key} was: ${String(error)}`);
+      }
     }
-    const roots = new Set(rows.map((row) => row.root ?? dirname(row.path)));
-    const row = rows.find((each) => each.asset === key);
-    const cwd = (key === null ? null : this.#options.asset(key)?.cwd) ?? (row ? (row.root ?? dirname(row.path)) : null);
     const folder = cwd ?? chat.cwd ?? data;
-    roots.delete(folder);
-    roots.delete(data);
-    return { cwd: folder, access: folder === data ? "read-only" : "workspace-write", writable: [...roots] };
+    return { cwd: folder, access: folder === data ? "read-only" : "workspace-write" };
   }
 
   /**

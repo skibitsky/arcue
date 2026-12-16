@@ -79,7 +79,7 @@ export interface TurnFolders {
    * change, unless the folder is one the agent only reads in; "read-only" changes nothing.
    */
   access: ThreadAccess;
-  writable: readonly string[];
+  writable?: readonly string[];
 }
 
 /**

@@ -419,10 +419,10 @@ export class ChatStore {
     return row ? (this.#summaries([row], staleBefore)[0] ?? null) : null;
   }
 
-  /** Where Arcue last saw a model, by its permanent id. */
-  asset(id: string): { path: string } | null {
-    const row = this.#db.get("SELECT path FROM asset WHERE id = ?", [id]);
-    return row ? { path: text(row.path) } : null;
+  /** Where Arcue last saw a model, by its permanent id, and the root of its repository there. */
+  asset(id: string): { path: string; root: string | null } | null {
+    const row = this.#db.get("SELECT path, root FROM asset WHERE id = ?", [id]);
+    return row ? { path: text(row.path), root: maybeText(row.root) } : null;
   }
 
   /** The keys that models' keys among `ids` were handed over to, by the key handed over. */
@@ -438,17 +438,6 @@ export class ChatStore {
   briefed(id: string, asset: string): string | null {
     const row = this.#db.get("SELECT briefed_version FROM chat_model WHERE chat_id = ? AND asset_id = ?", [id, asset]);
     return maybeText(row?.briefed_version);
-  }
-
-  /** Where Arcue last saw each model the chat worked on, by permanent id. */
-  models(id: string): { asset: string; path: string; root: string | null }[] {
-    return this.#db
-      .all(
-        `SELECT asset.id, asset.path, asset.root FROM chat_model JOIN asset ON asset.id = chat_model.asset_id
-         WHERE chat_model.chat_id = ?`,
-        [id],
-      )
-      .map((row) => ({ asset: text(row.id), path: text(row.path), root: maybeText(row.root) }));
   }
 
   /**

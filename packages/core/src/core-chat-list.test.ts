@@ -347,11 +347,26 @@ describe("a chat on models in two folders", () => {
     expect(fake.calls("thread/resume")).toEqual([]);
     expect(fake.turns.map(({ threadId, cwd, sandbox }) => ({ threadId, cwd, sandbox }))).toEqual([
       { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
-      { threadId: "thread-1", cwd: "/work/props", sandbox: expect.objectContaining({ writableRoots: ["/work/game"] }) },
-      { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: ["/work/props"] }) },
+      { threadId: "thread-1", cwd: "/work/props", sandbox: expect.objectContaining({ writableRoots: [] }) },
+      { threadId: "thread-1", cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
     ]);
     const shown = await test.state();
     expect(userTexts(shown.items)).toEqual(["On the hero", "On the rock", "On the hero again"]);
+  });
+
+  it("lets the agent change only the folder of the model each message is on, not a downloads folder it worked in", async () => {
+    const ROCK = "/home/artist/Downloads/Rock.fbx";
+    const test = await setupChat({ files: { [ROCK]: fakeAsset(heroSpec) } });
+    const { assetId: rock } = await test.window.client.execute("asset.open", { path: ROCK });
+    await test.settle();
+    await test.send("On the rock", { assetId: rock });
+    await test.untilIdle();
+    await test.send("On the hero");
+    await test.untilIdle();
+    expect(test.fake().turns.map(({ cwd, sandbox }) => ({ cwd, sandbox }))).toEqual([
+      { cwd: "/home/artist/Downloads", sandbox: expect.objectContaining({ writableRoots: [] }) },
+      { cwd: "/work/game", sandbox: expect.objectContaining({ writableRoots: [] }) },
+    ]);
   });
 });
 
