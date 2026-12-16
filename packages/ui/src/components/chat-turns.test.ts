@@ -32,61 +32,79 @@ const ids = (entries: ChatEntry[]) =>
   );
 
 describe("foldTurns", () => {
-  it("folds an ended turn's steps and earlier replies under one line before its last reply", () => {
-    const entries = foldTurns(
-      [user("u1"), agent("a1"), step("s1"), step("s2", "failed"), agent("a2"), turn("t1", 108_000), notice("n1")],
-      false,
-    );
-    expect(ids(entries)).toEqual(["u1", "fold:u1[a1,s1,s2]", "a2", "n1"]);
-    const fold = entries[1] as ChatFold;
-    expect(fold.running).toBe(false);
-    expect(foldLabel(fold)).toBe("Worked for 1m 48s · 2 steps · 1 failed");
+  it("keeps the agent's words in place and folds each run of steps between them", () => {
+    const entries = foldTurns([
+      user("u1"),
+      agent("a1"),
+      step("s1"),
+      step("s2", "failed"),
+      agent("a2"),
+      step("s3"),
+      agent("a3"),
+      turn("t1", 108_000),
+      notice("n1"),
+    ]);
+    expect(ids(entries)).toEqual(["u1", "a1", "fold:s1[s1,s2]", "a2", "fold:s3[s3]", "a3", "t1", "n1"]);
+    expect(foldLabel(entries[2] as ChatFold)).toBe("2 steps · 1 failed");
+    expect(foldLabel(entries[4] as ChatFold)).toBe("1 step");
   });
 
-  it("folds the running turn's steps in the same place, under the same id, keeping its latest words and a steer", () => {
-    const entries = foldTurns(
-      [user("u1"), agent("a1"), step("s1"), user("u2", "steer"), step("s2", "running"), agent("a2")],
-      true,
-    );
-    expect(ids(entries)).toEqual(["u1", "fold:u1[a1,s1,s2]", "u2", "a2"]);
-    const fold = entries[1] as ChatFold;
-    expect(fold.running).toBe(true);
-    expect(foldLabel(fold)).toBe("2 steps");
-    const ended = foldTurns(
-      [user("u1"), agent("a1"), step("s1"), user("u2", "steer"), step("s2"), agent("a2"), turn("t1", 9000)],
-      false,
-    );
-    expect(ids(ended)[1]).toBe("fold:u1[a1,s1,s2]");
+  it("shows the steps after a message sent while the agent worked after that message, in the order they ran", () => {
+    const running = [user("u1"), agent("a1"), step("s1"), step("s2"), user("u2", "steer"), step("s3", "running")];
+    expect(ids(foldTurns(running))).toEqual(["u1", "a1", "fold:s1[s1,s2]", "u2", "fold:s3[s3]"]);
+    const ended = foldTurns([...running.slice(0, -1), step("s3"), step("s4"), agent("a2"), turn("t1", 467_000)]);
+    expect(ids(ended)).toEqual(["u1", "a1", "fold:s1[s1,s2]", "u2", "fold:s3[s3,s4]", "a2", "t1"]);
   });
 
-  it("shows a turn without steps as it is, and names a turn that ended without saying how long", () => {
-    expect(ids(foldTurns([user("u1"), agent("a1"), agent("a2"), turn("t1", 4000)], false))).toEqual(["u1", "a1", "a2"]);
-    const cut = foldTurns([user("u1"), step("s1"), step("s2"), user("u2"), step("s3", "running")], true);
-    expect(ids(cut)).toEqual(["u1", "fold:u1[s1,s2]", "u2", "fold:u2[s3]"]);
-    expect(foldLabel(cut[1] as ChatFold)).toBe("2 steps");
+  it("keeps a fold's id while the run grows, so a fold the person opened stays open", () => {
+    const before = foldTurns([user("u1"), agent("a1"), step("s1", "running")]);
+    const after = foldTurns([user("u1"), agent("a1"), step("s1"), step("s2", "running")]);
+    expect((before[2] as ChatFold).id).toBe((after[2] as ChatFold).id);
   });
 
-  it("keeps a request that waits for the person outside the fold", () => {
-    const request: ChatItem = {
+  it("shows a turn without steps as it is, without a line for how long it took", () => {
+    expect(ids(foldTurns([user("u1"), agent("a1"), agent("a2"), turn("t1", 4000)]))).toEqual(["u1", "a1", "a2"]);
+    expect(ids(foldTurns([user("u1"), step("s1"), agent("a1"), turn("t1", null)]))).toEqual([
+      "u1",
+      "fold:s1[s1]",
+      "a1",
+    ]);
+  });
+
+  it("ends each turn with its own line, even when the next turn starts with steps", () => {
+    const entries = foldTurns([user("u1"), step("s1"), turn("t1", 9000), user("u2"), step("s2", "running")]);
+    expect(ids(entries)).toEqual(["u1", "fold:s1[s1]", "t1", "u2", "fold:s2[s2]"]);
+  });
+
+  it("keeps a request that waits for the person outside the folds, and folds one that was answered", () => {
+    const request = (state: "pending" | "accepted"): ChatItem => ({
       kind: "request",
-      id: "r1",
+      id: `r-${state}`,
       request: "command",
       title: "Run it?",
       detail: null,
-      state: "pending",
-    } as ChatItem;
-    expect(ids(foldTurns([user("u1"), step("s1"), request], true))).toEqual(["u1", "fold:u1[s1]", "r1"]);
+      always: true,
+      questions: [],
+      state,
+    });
+    expect(ids(foldTurns([user("u1"), step("s1"), request("pending")]))).toEqual(["u1", "fold:s1[s1]", "r-pending"]);
+    expect(ids(foldTurns([user("u1"), step("s1"), request("accepted"), step("s2")]))).toEqual([
+      "u1",
+      "fold:s1[s1,r-accepted,s2]",
+    ]);
+    expect(ids(foldTurns([user("u1"), request("accepted"), agent("a1")]))).toEqual(["u1", "r-accepted", "a1"]);
   });
 
   it("counts the steps a completed turn never finished, such as a tool the agent gave up waiting on", () => {
     const stopped: ChatItem = { kind: "step", id: "s2", tool: "tool", title: "Took a screenshot", state: "stopped" };
-    const entries = foldTurns([user("u1"), step("s1"), stopped, agent("a1"), turn("t1", 164_000)], false);
-    expect(foldLabel(entries[1] as ChatFold)).toBe("Worked for 2m 44s · 2 steps · 1 didn't finish");
-  });
-
-  it("says a stopped turn stopped", () => {
-    const entries = foldTurns([user("u1"), step("s1"), turn("t1", 20_000, "interrupted")], false);
-    expect(foldLabel(entries[1] as ChatFold)).toBe("Stopped after 20s · 1 step");
+    const done = foldTurns([user("u1"), step("s1"), stopped, agent("a1"), turn("t1", 164_000)]);
+    expect(foldLabel(done[1] as ChatFold)).toBe("2 steps · 1 didn't finish");
+    const interrupted = foldTurns([user("u1"), step("s1"), stopped, turn("t1", 20_000, "interrupted"), notice("n1")]);
+    expect(ids(interrupted)).toEqual(["u1", "fold:s1[s1,s2]", "t1", "n1"]);
+    expect(foldLabel(interrupted[1] as ChatFold)).toBe("2 steps");
+    const unmarked = foldTurns([user("u1"), step("s1"), stopped, user("u2"), step("s3"), turn("t2", 5000)]);
+    expect(ids(unmarked)).toEqual(["u1", "fold:s1[s1,s2]", "u2", "fold:s3[s3]", "t2"]);
+    expect(foldLabel(unmarked[1] as ChatFold)).toBe("2 steps");
   });
 });
 
@@ -121,11 +139,12 @@ describe("withoutRepeatedLines", () => {
       "u5:model",
       "u5",
     ]);
-    expect(ids(foldTurns(shown, false))).toEqual([
+    expect(ids(foldTurns(shown))).toEqual([
       "u1:model",
       "u1",
-      "fold:u1[s1]",
+      "fold:s1[s1]",
       "a1",
+      "t1",
       "u3",
       "u2:model",
       "u2",

@@ -57,6 +57,24 @@ export function AgentPicker({
           <div className="am-block">
             <AgentHead status={status} check />
             <AccountLine status={status} />
+            <Usage status={status} />
+            <div className="am-row am-actions">
+              <span className="am-g" />
+              <span className="am-l am-acts">
+                <DropdownMenu.Item
+                  className="am-link"
+                  onSelect={() => store.agents.open(status.provider, agentInfo(status.provider).usageUrl)}
+                >
+                  Manage usage
+                  <Icon name="external" />
+                </DropdownMenu.Item>
+                {status.account ? (
+                  <DropdownMenu.Item className="am-link" onSelect={() => void store.agents.signOut(status.provider)}>
+                    Sign out
+                  </DropdownMenu.Item>
+                ) : null}
+              </span>
+            </div>
             <DropdownMenu.Sub {...submenus.sub("model")}>
               <DropdownMenu.SubTrigger
                 className="am-row am-model"
@@ -93,24 +111,6 @@ export function AgentPicker({
                 </DropdownMenu.Portal>
               </DropdownMenu.Sub>
             ) : null}
-            <Usage status={status} />
-            <div className="am-row am-actions">
-              <span className="am-g" />
-              <span className="am-l am-acts">
-                <DropdownMenu.Item
-                  className="am-link"
-                  onSelect={() => store.agents.open(status.provider, agentInfo(status.provider).usageUrl)}
-                >
-                  Manage usage
-                  <Icon name="external" />
-                </DropdownMenu.Item>
-                {status.account ? (
-                  <DropdownMenu.Item className="am-link" onSelect={() => void store.agents.signOut(status.provider)}>
-                    Sign out
-                  </DropdownMenu.Item>
-                ) : null}
-              </span>
-            </div>
           </div>
           {COMING_AGENTS.map((agent) => (
             <DropdownMenu.Item key={agent.name} className="am-row am-item" disabled>

@@ -4,7 +4,7 @@
  * frames, and errors. Only reads text it is given, so it runs anywhere.
  */
 
-import { type Rollout, readRollout } from "./codex-rollout.ts";
+import { deniedBySandbox, type Rollout, readRollout } from "./codex-rollout.ts";
 
 export interface LogLine {
   at: number;
@@ -353,8 +353,7 @@ function readAgentRecords(
       const past = turnEnd !== null && command.end > turnEnd + 1000 ? command.end - turnEnd : 0;
       if (past > 0) flag(command.start, 2, `A command ran ${seconds(past)} past the end of its turn: ${what}`);
       else if (ms >= SLOW_CALL_MS) flag(command.start, 1, `A command took ${seconds(ms)}: ${what}`);
-      if (/Operation not permitted|Cannot get process list|sandbox/i.test(command.output))
-        flag(command.start, 1, `The sandbox stopped part of a command: ${what}`);
+      if (deniedBySandbox(command)) flag(command.start, 1, `The sandbox stopped part of a command: ${what}`);
       const failed = command.exitCode !== null && command.exitCode !== 0 ? `, exit ${command.exitCode}` : "";
       const late = past > 0 ? `, ${seconds(past)} past its turn` : "";
       lines.push({ at: command.start, text: `${seconds(ms)}${failed}${late}: ${what}` });

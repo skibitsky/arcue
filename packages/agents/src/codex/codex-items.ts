@@ -31,6 +31,13 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+/** A program's name without its folder or `.exe`, in lowercase: "C:\Tools\Blender.exe" is "blender". */
+function programName(path: string): string {
+  return fileName(path)
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+}
+
 type StepState = Extract<ChatItem, { kind: "step" }>["state"];
 
 function stepState(status: unknown): StepState {
@@ -104,9 +111,6 @@ function step(id: string, tool: ChatStepTool, title: string, state: StepState, d
 
 const DETAIL_CHARS = 2000;
 
-/** Programs that run a script, so the step names the script or says it ran one. */
-const SCRIPT_RUNNERS = new Set(["python", "python3", "node", "bash", "sh", "zsh", "ruby", "perl", "deno", "bun"]);
-
 function commandTitle(item: z.output<typeof commandExecution>): { tool: ChatStepTool; title: string } {
   const actions = item.commandActions;
   if (actions.length > 0 && actions.every((action) => action.type === "read")) {
@@ -123,27 +127,124 @@ function commandTitle(item: z.output<typeof commandExecution>): { tool: ChatStep
   return { tool: "command", title: programTitle(unwrapShell(item.command)) };
 }
 
-/** What a command did in words for people: the program it ran, never the command itself. */
-function programTitle(command: string): string {
-  const words = command.trim().split(/\s+/);
-  let index = 0;
-  while (
-    index < words.length &&
-    (/^\w+=/.test(words[index] ?? "") || words[index] === "env" || words[index] === "sudo")
-  ) {
-    index++;
+const WORKED_IN_BLENDER = "Worked in Blender";
+const USED_ARCUE = "Used Arcue";
+
+/**
+ * What a script did in words for people, never the script itself: that it worked in Blender or used Arcue when any of
+ * its commands did, else the first script it ran.
+ */
+function programTitle(script: string): string {
+  const titles = simpleCommands(script).map(simpleCommandTitle);
+  return (
+    titles.find((title) => title === WORKED_IN_BLENDER) ??
+    titles.find((title) => title === USED_ARCUE) ??
+    titles.find((title) => title !== null) ??
+    "Ran a command"
+  );
+}
+
+/** Words before a command's program: what runs it, and the shell's own words around it. */
+const PREFIXES = new Set(["env", "sudo", "time", "nohup", "if", "then", "else", "while", "do", "!", "{"]);
+/** Arguments that only ask a program about itself, such as `blender -v`. */
+const LOOKUPS = new Set(["-v", "--version", "-h", "--help"]);
+/** Programs that run a script, so the step names the script or says it ran one. */
+const SCRIPT_RUNNERS = new Set(["python", "python3", "node", "bash", "sh", "zsh", "ruby", "perl", "deno", "bun"]);
+/** Options that give a script runner its code itself rather than a file. */
+const INLINE_CODE = new Set(["-", "-c", "-lc", "-e", "-m", "--eval"]);
+const SCRIPT_FILE = /^[\p{L}\p{N}_.+@-]+\.[\p{L}\p{N}]{1,4}$/u;
+
+/** The title of one simple command, or null for a command that a person needs no name for. */
+function simpleCommandTitle(words: readonly string[]): string | null {
+  const start = words.findIndex((word) => !PREFIXES.has(word) && !/^\w+=/.test(word));
+  const [program = "", ...args] = start === -1 ? [] : words.slice(start);
+  const name = programName(program);
+  const lookup = args.length > 0 && args.every((arg) => LOOKUPS.has(arg));
+  if (name === "blender") return lookup ? null : WORKED_IN_BLENDER;
+  if (name === "arcue") return lookup ? null : USED_ARCUE;
+  if (!SCRIPT_RUNNERS.has(name.replace(/[\d.]+$/, ""))) return null;
+  const script = args.find((arg) => INLINE_CODE.has(arg) || !arg.startsWith("-"));
+  const file = script === undefined || INLINE_CODE.has(script) ? "" : fileName(script);
+  return SCRIPT_FILE.test(file) ? `Ran ${file}` : "Ran a script";
+}
+
+/**
+ * A script's words, the operators that end a simple command, its redirections, heredocs and comments, as a POSIX shell
+ * reads them. A quote that is never closed runs to the end, and a `\` before a letter, digit, `.` or `-` stays, as in a
+ * Windows path in a PowerShell script.
+ */
+const SCRIPT_TOKEN = new RegExp(
+  [
+    String.raw`(?<newline>\n)`,
+    String.raw`(?<blank>[^\S\n]+|\\\n)`,
+    String.raw`(?<comment>(?<![^\s;&|()])#[^\n]*)`,
+    String.raw`(?<heredoc>\d*<<(?!<)-?)`,
+    String.raw`(?<redirect>\d*[<>][<>&|]*)`,
+    "(?<separator>[;&|()])",
+    "'(?<single>[^']*)'?",
+    String.raw`"(?<double>(?:[^"\\]|\\[\s\S])*)"?`,
+    String.raw`(?<plain>(?:[^\s'"\\;&|<>()]|\\(?=[\w.-]))+)`,
+    String.raw`\\(?<escaped>[\s\S]?)`,
+  ].join("|"),
+  "y",
+);
+
+type Heredoc = { end: string; tabs: boolean };
+
+/** The words of each simple command in a script, without its redirections, comments and the bodies of its heredocs. */
+function simpleCommands(script: string): string[][] {
+  const token = new RegExp(SCRIPT_TOKEN);
+  const commands: string[][] = [];
+  const heredocs: Heredoc[] = [];
+  let words: string[] = [];
+  let word: string | null = null;
+  let next: "word" | "target" | { tabs: boolean } = "word";
+  const endWord = () => {
+    if (word === null) return;
+    if (next === "word") words.push(word);
+    else if (next !== "target") heredocs.push({ end: word, tabs: next.tabs });
+    word = null;
+    next = "word";
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+    next = "word";
+  };
+  for (let match = token.exec(script); match !== null; match = token.exec(script)) {
+    const { newline, heredoc, redirect, separator, single, double, escaped, plain } = match.groups ?? {};
+    const piece = single ?? plain ?? (double === undefined ? escaped : doubleQuoted(double));
+    if (piece !== undefined) {
+      word = (word ?? "") + piece;
+      continue;
+    }
+    endWord();
+    if (heredoc !== undefined) next = { tabs: heredoc.endsWith("-") };
+    else if (redirect !== undefined) next = "target";
+    else if (separator !== undefined) endCommand();
+    else if (newline !== undefined) {
+      endCommand();
+      token.lastIndex = afterHeredocs(script, token.lastIndex, heredocs.splice(0));
+    }
   }
-  const program = fileName(words[index] ?? "")
-    .toLowerCase()
-    .replace(/\.exe$/, "");
-  if (program === "blender") return "Worked in Blender";
-  if (program === "arcue") return "Used Arcue";
-  const runner = program.replace(/[\d.]+$/, "");
-  if (SCRIPT_RUNNERS.has(program) || SCRIPT_RUNNERS.has(runner)) {
-    const script = words.slice(index + 1).find((word) => /^[^-<|&;>].*\.\w{1,4}$/.test(word));
-    return script ? `Ran ${fileName(script)}` : "Ran a script";
+  endCommand();
+  return commands;
+}
+
+/** Where a script goes on after the bodies of the heredocs that the line before `from` started. */
+function afterHeredocs(script: string, from: number, heredocs: readonly Heredoc[]): number {
+  let at = from;
+  for (const { end, tabs } of heredocs) {
+    while (at < script.length) {
+      const newline = script.indexOf("\n", at);
+      const lineEnd = newline === -1 ? script.length : newline;
+      const line = script.slice(at, lineEnd);
+      at = lineEnd + 1;
+      if ((tabs ? line.replace(/^\t+/, "") : line) === end) break;
+    }
   }
-  return "Ran a command";
+  return Math.min(at, script.length);
 }
 
 /** A tool server's name for people: "blender_mcp" reads as "Blender mcp". */
@@ -157,20 +258,60 @@ function serverName(server: string): string {
  * reads what runs; other commands as they are. "/bin/zsh -lc 'npm test'" reads as "npm test".
  */
 export function unwrapShell(command: string): string {
-  const trimmed = command.trim();
-  const match = POSIX_SHELL.exec(trimmed) ?? POWERSHELL.exec(trimmed);
-  if (match?.[1] !== undefined) return match[1].replaceAll("'\\''", "'");
-  if (match?.[2] !== undefined) return match[2];
+  const [program = "", ...args] = shellWords(command.trim()) ?? [];
+  const shell = programName(program);
+  if (POSIX_SHELLS.has(shell) && args.length === 2 && /^-l?c$/.test(args[0] ?? "")) return args[1] ?? command;
+  if (POWERSHELLS.has(shell)) return powershellScript(args) ?? command;
   return command;
 }
 
-const QUOTED_SCRIPT = String.raw`(?:'((?:[^']|'\\'')*)'|"((?:[^"\\]|\\.)*)")`;
-const POSIX_SHELL = new RegExp(String.raw`^(?:\S*[\\/])?(?:bash|zsh|sh)(?:\.exe)?\s+-l?c\s+${QUOTED_SCRIPT}$`);
-/** PowerShell, whose options can come before its script and are read in any case. */
-const POWERSHELL = new RegExp(
-  String.raw`^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?:NoProfile|NoLogo|NonInteractive|ExecutionPolicy\s+\S+))*\s+-(?:Command|c)\s+${QUOTED_SCRIPT}$`,
-  "i",
-);
+const POSIX_SHELLS = new Set(["bash", "zsh", "sh"]);
+const POWERSHELLS = new Set(["pwsh", "powershell"]);
+const POWERSHELL_SWITCHES = new Set(["-noprofile", "-nologo", "-noninteractive"]);
+
+/** The script after PowerShell's options, which it reads in any case, or null when anything else is there. */
+function powershellScript(args: readonly string[]): string | null {
+  const options = args.map((arg) => arg.toLowerCase());
+  let at = 0;
+  while (POWERSHELL_SWITCHES.has(options[at] ?? "") || options[at] === "-executionpolicy") {
+    at += options[at] === "-executionpolicy" ? 2 : 1;
+  }
+  const flag = options[at];
+  return (flag === "-command" || flag === "-c") && at === args.length - 2 ? (args[at + 1] ?? null) : null;
+}
+
+/**
+ * Codex shows a command as `shlex::try_join` of its arguments, which quotes one word in as many adjacent pieces as it
+ * needs: plain characters, `'…'`, and `"…"` with `\` before `"` and `\`. A `$` or backquote in `"…"` would expand.
+ */
+const WORD_PIECE =
+  /(?<blank>[ \t]+)|'(?<single>[^']*)'|"(?<double>(?:[^"\\$`]|\\[\s\S])*)"|\\(?<escaped>[\s\S])|(?<plain>[\w+\-./:@\]]+)/gy;
+
+/** The words of a command line as a POSIX shell reads them, or null when it holds anything but plain words. */
+function shellWords(line: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  let read = 0;
+  for (const match of line.matchAll(WORD_PIECE)) {
+    read += match[0].length;
+    const { blank, single, double, escaped, plain } = match.groups ?? {};
+    if (blank !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else {
+      const unescaped = double === undefined ? undefined : doubleQuoted(double);
+      word = (word ?? "") + (single ?? plain ?? unescaped ?? (escaped === "\n" ? "" : (escaped ?? "")));
+    }
+  }
+  if (read !== line.length) return null;
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/** The text of a `"…"` piece, where `\` escapes `"`, `\`, `$` and backquotes, and joins a line to the next. */
+function doubleQuoted(text: string): string {
+  return text.replace(/\\([$`"\\\n])/g, (_, char: string) => (char === "\n" ? "" : char));
+}
 
 function fileChangeTitle(item: z.output<typeof fileChange>): string {
   const [first] = item.changes;

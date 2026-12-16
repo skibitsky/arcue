@@ -8,7 +8,7 @@ import type { ChatSession } from "../store/chat";
 import { currentMessage, messageForRound, queuedComments } from "../store/history";
 import { type Readable, Store, useSelect } from "../store/observable";
 import type { WorkspaceStore } from "../store/workspace-store";
-import { type ChatFold, foldLabel } from "./chat-turns";
+import { type ChatFold, duration, foldLabel } from "./chat-turns";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
 
@@ -55,7 +55,7 @@ export const Item = memo(function Item({
     case "user":
       return (
         <>
-          <div className={userClass(item)}>
+          <div className={item.failed !== undefined ? "cm-user is-failed" : "cm-user"}>
             {item.text ? <p>{item.text}</p> : null}
             {item.comments.length > 0 ? (
               <SentComments
@@ -68,7 +68,6 @@ export const Item = memo(function Item({
                 round={item.round}
               />
             ) : null}
-            {item.delivery === "steer" ? <span className="cm-meta">Sent while working</span> : null}
           </div>
           {item.failed !== undefined ? <Unsent item={item} chat={chat} offer={idle} /> : null}
         </>
@@ -93,7 +92,7 @@ export const Item = memo(function Item({
         </div>
       );
     case "turn":
-      return null;
+      return item.durationMs === null ? null : <p className="cm-turn">Worked for {duration(item.durationMs)}</p>;
     case "request":
       return <Request item={item} chat={chat} store={context.store} />;
     case "notice":
@@ -111,7 +110,7 @@ export const Item = memo(function Item({
   }
 });
 
-/** A turn's steps under one line that opens them. */
+/** A run of the agent's steps under one line that opens them. */
 export const Fold = memo(function Fold({
   fold,
   chat,
@@ -166,11 +165,6 @@ export function FoldedItems({
       ))}
     </ol>
   );
-}
-
-function userClass(item: Extract<ChatItem, { kind: "user" }>): string {
-  if (item.failed !== undefined) return "cm-user is-failed";
-  return item.delivery === "steer" ? "cm-user is-steer" : "cm-user";
 }
 
 /** Under a message that never reached the agent, with a way to send it again once nothing else runs. */

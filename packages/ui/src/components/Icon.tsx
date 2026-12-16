@@ -12,6 +12,12 @@ const paths = {
       <path d="M8 12h8M12 8v8" />
     </>
   ),
+  commentHistory: (
+    <>
+      <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+      <path d="M12 7v5l3.5 2" />
+    </>
+  ),
   lit: (
     <>
       <circle cx="12" cy="12" r="4" />

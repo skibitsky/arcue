@@ -119,7 +119,7 @@ export function ChatPanel({
   const exists = useSelect(chat.state, () => !chat.isEmpty()) || summary !== null;
   const named = renamed ?? summary?.title ?? state?.title ?? null;
   const chatName = named ?? (state ? firstLine(state) : null) ?? (summary ? listedName(summary) : null);
-  const title = showsHistory ? "History" : setup || status === null ? "Agent chat" : (chatName ?? "New chat");
+  const title = showsHistory ? "Comment history" : setup || status === null ? "Agent chat" : (chatName ?? "New chat");
   const agentName = useCallback(
     (id: AgentProviderId) => agentStatus(agents.state.get(), id)?.name ?? agentInfo(id).account,
     [agents],
@@ -201,8 +201,8 @@ export function ChatPanel({
             )}
             <IconButton
               small
-              icon="history"
-              label="History"
+              icon="commentHistory"
+              label="Comment history"
               className="chat-head-btn"
               pressed={showsHistory}
               onClick={() => store.showChatHistory(!history)}
@@ -577,13 +577,13 @@ function Conversation({
       ((latest?.kind === "model" && latest.asset === sent.item.asset) ||
         all.some((item) => item.id === lineIdOf(sent.item.id)));
     if (sent) items.push(sent.item);
-    const shownEntries: ShownEntry[] = foldTurns(items, running);
+    const shownEntries: ShownEntry[] = foldTurns(items);
     if (sent?.line && !lined) shownEntries.splice(-1, 0, { kind: "line", id: PENDING_LINE, name: sent.line });
     if (pending !== null) {
       shownEntries.push({ kind: "line", id: sent?.line ? `${PENDING_LINE}:next` : PENDING_LINE, name: pending });
     }
     return shownEntries;
-  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, running, pending]);
+  }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, pending]);
   const lastItem = entries.findLastIndex((entry) => entry.kind !== "line");
   const lastLine = entries.findLastIndex((entry) => entry.kind === "item" && entry.item.kind === "model");
   const chatModel = state?.model ?? null;

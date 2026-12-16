@@ -7,6 +7,7 @@ export const VIEWPORT_CSS = `
   position: absolute;
   inset: 0;
   overflow: hidden;
+  isolation: isolate;
   background: radial-gradient(120% 95% at 50% 32%, ${cssVar("viewportGlow")}, ${cssVar("viewportEdge")} 78%);
 }
 .arcue-vp-canvas {

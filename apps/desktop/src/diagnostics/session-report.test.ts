@@ -117,9 +117,9 @@ const rollout = lines([
       type: "item_completed",
       item: {
         type: "CommandExecution",
-        command: ["/bin/zsh", "-lc", "pkill -f find || true"],
-        exit_code: 0,
-        aggregated_output: "pkill: Cannot get process list\n",
+        command: ["/bin/zsh", "-lc", "kill 4242"],
+        exit_code: 1,
+        aggregated_output: "kill: kill 4242 failed: operation not permitted\n",
       },
       started_at_ms: ms("10:27:43.730"),
       completed_at_ms: ms("10:27:43.730"),
@@ -197,7 +197,7 @@ describe("sessionReport", () => {
     expect(needs).toContain("10:25:19 window-1 sent a message Arcue can't read: null");
     expect(needs).toContain("10:25:19 The agent gave up on arcue.screenshot after 2 min 14 s: it never answered.");
     expect(needs).toContain("10:27:00 A command ran 1 min 51 s past the end of its turn: find ~ -name Blender");
-    expect(needs).toContain("10:27:43 The sandbox stopped part of a command: pkill -f find || true");
+    expect(needs).toContain("10:27:43 The sandbox stopped part of a command: kill 4242");
     expect(needs).toContain("10:26:00 Reviewing a request for the person took 21 s.");
     expect(needs).toContain('UI: click on button "Model details" took 240 ms to show');
     expect(needs).toContain("UI: 1 frames took 100 ms or more, 1 of them while the agent worked");
@@ -306,6 +306,49 @@ describe("sessionReport", () => {
       "13:55:33 A step took 20 s while its commands ran 1.2 s: 19 s went to something else, such as macOS asking",
     );
     expect(report).not.toContain("13:56:00 A step took");
+  });
+
+  it("says the sandbox stopped a command only when Codex would: the command failed with a refusal", () => {
+    const command = (time: string, script: string, exitCode: number, output: string) => ({
+      timestamp: at(time),
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "CommandExecution",
+          command: ["/bin/zsh", "-lc", script],
+          status: exitCode === 0 ? "completed" : "failed",
+          exit_code: exitCode,
+          aggregated_output: output,
+        },
+        started_at_ms: ms(time),
+        completed_at_ms: ms(time),
+      },
+    });
+    const commands = lines([
+      { timestamp: at("14:00:00.000"), type: "session_meta", payload: { id: "019b-ffff", originator: "arcue" } },
+      command(
+        "14:00:01.000",
+        "grep -n arcue MEMORY.md; cat '/skills/arcue-app/SKILL.md'",
+        0,
+        "Codex runs in a sandbox: the arcue command can't reach Arcue.\n",
+      ),
+      command("14:00:02.000", "pkill -f find || true", 0, "pkill: Cannot get process list\n"),
+      command("14:00:03.000", "ls missing", 1, "ls: missing: No such file or directory\n"),
+      command(
+        "14:00:04.000",
+        "touch ~/Desktop/notes.txt",
+        1,
+        "touch: /Users/p/Desktop/notes.txt: Operation not permitted\n",
+      ),
+      command("14:00:05.000", "mkdir /work/out", 1, "mkdir: /work/out: Read-only file system\n"),
+    ]);
+    const report = sessionReport({ logs: [], rollouts: new Map([["019b-ffff", commands]]), since: 0, time });
+    const flagged = report.split("\n").filter((line) => line.includes("The sandbox stopped"));
+    expect(flagged).toEqual([
+      "- 14:00:04 The sandbox stopped part of a command: touch ~/Desktop/notes.txt",
+      "- 14:00:05 The sandbox stopped part of a command: mkdir /work/out",
+    ]);
   });
 
   it("says when nothing stood out", () => {
