@@ -1,5 +1,12 @@
 import type { AgentProblem, AgentUsage, ChatAnswer, ChatItem, Unsubscribe } from "@arcue/protocol";
-import { type AgentClock, type JsonRpcConnection, METHOD_NOT_FOUND, RpcError, RpcTimeoutError } from "../json-rpc";
+import {
+  type AgentClock,
+  ChannelClosedError,
+  type JsonRpcConnection,
+  METHOD_NOT_FOUND,
+  RpcError,
+  RpcTimeoutError,
+} from "../json-rpc";
 import {
   type AgentInput,
   AgentProblemError,
@@ -83,6 +90,18 @@ interface PendingRequest {
   lapse: unknown;
 }
 
+interface PendingSteer {
+  input: AgentInput;
+  taken: boolean | null;
+  settled: PromiseWithResolvers<void>;
+}
+
+interface PendingStart extends PromiseWithResolvers<void> {
+  tag: string | null;
+  announced?: string;
+  ended?: { outcome: TurnOutcome; reason: AgentProblem | null; durationMs?: number | null };
+}
+
 /** How long Arcue waits for Codex to confirm a stop before it treats the turn as stopped. */
 const INTERRUPT_GRACE_MS = 15_000;
 const START_TIMEOUT_MS = 60_000;
@@ -107,13 +126,11 @@ export class CodexThread implements AgentThread {
   readonly #listeners = new Set<(event: ThreadEvent) => void>();
   readonly #pending = new Map<string, PendingRequest>();
   /** Steered inputs by tag, until Codex shows them in the turn. */
-  readonly #steers = new Map<string, AgentInput>();
+  readonly #steers = new Map<string, PendingSteer>();
   /** The files each file change in the running turn touches, by Codex's item id. */
   readonly #changes = new Map<string, string[]>();
   /** Turns Arcue ended without Codex, whose late items and end it drops. */
   readonly #abandoned = new Set<string>();
-  /** Steered inputs a turn's end gave back as unsent, so a late answer to their steer doesn't also count them as taken. */
-  readonly #givenBack = new WeakSet<AgentInput>();
   /** The chat ids of summaries Codex started in the running turn and has not finished. */
   readonly #compacting = new Set<string>();
   /**
@@ -128,7 +145,7 @@ export class CodexThread implements AgentThread {
   readonly server: ToolServer | null;
   #toolsAvailable = true;
   /** A turn/started notification also confirms the start if the RPC reply is late or lost. */
-  #starting: PromiseWithResolvers<void> | null = null;
+  #starting: PendingStart | null = null;
   #stopWanted = false;
   /** The tag of the message whose start Codex answered too late, until a turn starts. */
   #late: string | null = null;
@@ -238,10 +255,10 @@ export class CodexThread implements AgentThread {
     if (this.running) throw new AgentProblemError(problem("other", "Codex is still working."));
     const blocked = this.#host.blocked();
     if (blocked) throw new AgentProblemError(blocked);
-    const attempt = Promise.withResolvers<void>();
+    const attempt: PendingStart = { ...Promise.withResolvers<void>(), tag: input.tag };
     this.#starting = attempt;
     this.#stopWanted = false;
-    this.#late = null;
+    if (this.#late === input.tag) this.#late = null;
     let turnId: string | undefined;
     const folders = input.folders === undefined ? null : this.#turnFolders(input.folders);
     try {
@@ -276,6 +293,8 @@ export class CodexThread implements AgentThread {
     } catch (error) {
       const current = this.#starting === attempt;
       if (current) {
+        if (attempt.announced && this.#late !== null && error instanceof RpcError)
+          this.#began(attempt.announced, this.#late);
         this.#starting = null;
         this.#stopWanted = false;
       }
@@ -334,17 +353,23 @@ export class CodexThread implements AgentThread {
   async steer(input: AgentInput): Promise<boolean> {
     const turnId = this.#turnId;
     if (this.#closed || turnId === null) return false;
+    const steer: PendingSteer = { input, taken: null, settled: Promise.withResolvers<void>() };
+    if (input.tag !== null) this.#steers.set(input.tag, steer);
     try {
-      if (input.tag !== null) this.#steers.set(input.tag, input);
-      await this.#host.rpc.request("turn/steer", {
+      const reply = this.#host.rpc.request("turn/steer", {
         threadId: this.id,
         expectedTurnId: turnId,
         input: userInput(input),
         ...(input.tag ? { clientUserMessageId: input.tag } : {}),
       });
-      return !this.#givenBack.has(input);
+      await Promise.race([reply, steer.settled.promise]);
+      return steer.taken ?? true;
     } catch (error) {
+      if (steer.taken !== null) return steer.taken;
       if (input.tag !== null) this.#steers.delete(input.tag);
+      if (error instanceof RpcTimeoutError || error instanceof ChannelClosedError) {
+        throw new AgentProblemError(requestProblem(error), { deliveryUnknown: true });
+      }
       this.#host.log(`Codex did not take a message into its turn: ${String(error)}`);
       return false;
     }
@@ -436,7 +461,10 @@ export class CodexThread implements AgentThread {
       case "turn/started": {
         const parsed = turnStarted.safeParse(params);
         if (!parsed.success || this.#abandoned.has(parsed.data.turn.id)) return;
-        if (this.#turnId !== parsed.data.turn.id) this.#began(parsed.data.turn.id);
+        const { id } = parsed.data.turn;
+        if (this.#turnId === id) return;
+        if (this.#starting && this.#late !== null) this.#starting.announced = id;
+        else this.#began(id);
         return;
       }
       case "turn/completed": {
@@ -452,7 +480,8 @@ export class CodexThread implements AgentThread {
         }
         const { turn } = parsed.data;
         if (this.#abandoned.delete(turn.id)) return;
-        if (!this.running || (this.#turnId !== null && this.#turnId !== turn.id)) return;
+        const active = this.#turnId ?? this.#starting?.announced;
+        if (!this.running || (active !== undefined && active !== turn.id)) return;
         const duration = turn.durationMs ?? null;
         if (turn.status === "completed") this.#ended("completed", null, duration);
         else if (turn.status === "interrupted") this.#ended("interrupted", null, duration);
@@ -474,7 +503,7 @@ export class CodexThread implements AgentThread {
         if (!this.#current(turnId)) return;
         this.#clearRetry();
         if (raw.type === "userMessage") {
-          this.#received(raw);
+          this.#received(raw, turnId);
           return;
         }
         const id = itemKey(turnId ?? this.#turnId, raw.id);
@@ -656,10 +685,19 @@ export class CodexThread implements AgentThread {
   }
 
   /** Codex shows a message Arcue sent; a steered one has arrived. */
-  #received(item: RawItem): void {
+  #received(item: RawItem, turnId: string | null | undefined): void {
     const tag = clientIdOf(item);
     if (tag === null) return;
     this.#echoesTags = true;
+    if (this.#starting && this.#late !== null && !this.#turnId) {
+      const turn = turnId ?? this.#starting.announced;
+      if (turn && tag === this.#late) this.#began(turn, tag);
+      else if (turn && tag === this.#starting.tag) this.#began(turn);
+    }
+    const steer = this.#steers.get(tag);
+    if (!steer) return;
+    steer.taken = true;
+    steer.settled.resolve();
     this.#steers.delete(tag);
   }
 
@@ -673,16 +711,19 @@ export class CodexThread implements AgentThread {
    * A turn runs. One Codex starts on its own after a start that timed out is the turn for that message. Codex adds a
    * message to a turn that still runs, even one Arcue stopped waiting for, so that turn counts again.
    */
-  #began(turnId: string): void {
-    const late = this.#starting !== null ? null : this.#late;
-    this.#starting?.resolve();
+  #began(turnId: string, late = this.#starting === null ? this.#late : null): void {
+    const ended = this.#starting?.announced === turnId ? this.#starting.ended : undefined;
+    if (late === null) {
+      this.#starting?.resolve();
+      this.#starting = null;
+    }
     this.#late = null;
     this.#abandoned.delete(turnId);
-    this.#starting = null;
     this.#turnId = turnId;
     this.#turnStartedAt = this.#host.clock.monotonicMs();
     this.#emit(late === null ? { type: "turn-started", turn: turnId } : { type: "turn-started", turn: turnId, late });
-    if (this.#stopWanted) {
+    if (ended) this.#ended(ended.outcome, ended.reason, ended.durationMs);
+    else if (this.#stopWanted) {
       this.#stopWanted = false;
       void this.interrupt();
     }
@@ -694,8 +735,12 @@ export class CodexThread implements AgentThread {
     durationMs?: number | null,
   ): void {
     const turnId = this.#turnId;
+    if (turnId === null && this.#starting?.announced && this.#late !== null) {
+      this.#starting.ended = { outcome, reason, durationMs };
+      return;
+    }
     const measured = this.#turnStartedAt === null ? null : this.#host.clock.monotonicMs() - this.#turnStartedAt;
-    this.#starting = null;
+    if (turnId === null) this.#starting = null;
     this.#stopWanted = false;
     this.#turnId = null;
     this.#turnStartedAt = null;
@@ -711,8 +756,14 @@ export class CodexThread implements AgentThread {
     this.#compacting.clear();
     for (const item of this.#startedOnly.values()) this.#emit({ type: "item", item });
     this.#startedOnly.clear();
-    const unsent = this.#echoesTags ? [...this.#steers.values()] : [];
-    for (const input of unsent) this.#givenBack.add(input);
+    const unsent: AgentInput[] = [];
+    if (this.#echoesTags) {
+      for (const steer of this.#steers.values()) {
+        steer.taken = false;
+        steer.settled.resolve();
+        unsent.push(steer.input);
+      }
+    }
     this.#steers.clear();
     if (turnId !== null) this.#emit({ type: "item", item: turnItem(turnId, outcome, durationMs ?? measured) });
     this.#emit({ type: "turn-ended", outcome, problem: reason, unsent });

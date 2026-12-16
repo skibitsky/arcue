@@ -1365,6 +1365,8 @@ export class ChatService {
     };
     let sent = withNotes(news);
     if (chat.stopWanted || chat.closed) return stopped();
+    if (turn && thread.running)
+      return unsent(new ArcueError("conflict", `${chat.provider.name} started your earlier message.`));
     if (!turn && thread.running && folders.cwd === chat.cwd) {
       const steering = { ...lined, input, ...carried, itemId };
       chat.steeringNow = steering;
@@ -1376,6 +1378,23 @@ export class ChatService {
           return this.#hold(chat, steering);
         }
         taken = await this.#unlessClosed(chat, thread.steer(sent));
+      } catch (error) {
+        if (!(error instanceof AgentProblemError && error.deliveryUnknown)) throw error;
+        const failed = `${chat.provider.name} didn't confirm this message. Check before sending it again.`;
+        const line = this.#lineFor(chat, key, itemId);
+        chat.queue.unshift({ ...steering, failed, ...(line ? { line: line.name } : {}) });
+        this.#showMessage(chat, line, {
+          kind: "user",
+          id: itemId,
+          text,
+          ...carried,
+          ...about,
+          delivery: "steer",
+          failed,
+        });
+        this.#setState(chat, { paused: true });
+        this.#save(chat);
+        return "queue";
       } finally {
         if (chat.steeringNow === steering) chat.steeringNow = null;
       }
@@ -1435,7 +1454,6 @@ export class ChatService {
       if (error instanceof AgentProblemError && (thread.closed || error.problem.code === "stopped")) {
         this.#closeThread(chat);
       }
-      this.#endTurn(chat);
       return this.#unsentMessage(chat, { ...lined, input, ...carried, itemId }, error);
     }
     if (chat.inFlight?.itemId === itemId) chat.inFlight = null;
@@ -1949,7 +1967,7 @@ export class ChatService {
     this.#trace.startFailed(chat.id, this.#name(chat), failed, deliveryUnknown);
     chat.queue.unshift({ ...message, id: this.#id("queued"), failed });
     this.#refreshModel(chat);
-    this.#setState(chat, { status: "idle", startedAt: null, paused: true });
+    this.#setState(chat, chat.thread?.turn ? { paused: true } : { status: "idle", startedAt: null, paused: true });
     this.#save(chat);
     return "queue";
   }
@@ -2154,12 +2172,16 @@ export class ChatService {
         this.#save(chat);
         return;
       case "turn-started": {
-        const started = chat.inFlight?.itemId;
-        chat.inFlight = null;
-        if (started !== undefined) this.#startedTurn(chat, started, event.turn);
-        if (event.late !== undefined) this.#arrived(chat, event.late, event.turn);
+        if (event.late !== undefined) {
+          if (chat.inFlight) this.#endTurn(chat);
+          this.#arrived(chat, event.late, event.turn);
+        } else {
+          const started = chat.inFlight?.itemId;
+          chat.inFlight = null;
+          if (started !== undefined) this.#startedTurn(chat, started, event.turn);
+        }
         if (chat.state.status === "idle") this.#setState(chat, { status: "working", startedAt: this.#clock.now() });
-        this.#trace.started(chat.id, this.#name(chat), thread.id);
+        this.#trace.started(chat.id, this.#name(chat), thread.id, event.late !== undefined);
         return;
       }
       case "turn-ended": {

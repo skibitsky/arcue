@@ -64,6 +64,8 @@ export class ChatTrace {
   readonly #log: (line: string) => void;
   readonly #ids = new Ulids("trace_");
   readonly #turns = new Map<string, TurnTrace>();
+  /** One newer start can be waiting when the preceding, timed-out turn is finally confirmed. */
+  readonly #pending = new Map<string, TurnTrace>();
 
   constructor(clock: Clock, log: (line: string) => void) {
     this.#clock = clock;
@@ -72,8 +74,7 @@ export class ChatTrace {
 
   sent(chat: string, asset: string, record: Extract<TraceRecord, { event: "sent" }>): void {
     if (record.mode === "turn") {
-      this.close(chat);
-      this.#turns.set(chat, {
+      const turn: TurnTrace = {
         id: this.#ids.next(this.#clock.now()),
         sentAt: this.#clock.monotonicMs(),
         started: new Map(),
@@ -83,12 +84,17 @@ export class ChatTrace {
         steps: 0,
         failed: 0,
         stopped: 0,
-      });
+      };
+      if (this.#turns.get(chat)?.unconfirmed) this.#pending.set(chat, turn);
+      else this.#turns.set(chat, turn);
+      this.#write(chat, asset, record, turn);
+      return;
     }
     this.#write(chat, asset, record);
   }
 
-  started(chat: string, asset: string, thread: string): void {
+  started(chat: string, asset: string, thread: string, late = false): void {
+    if (!late) this.#promote(chat);
     const turn = this.#turns.get(chat);
     if (!turn || turn.startedAt !== null) return;
     delete turn.unconfirmed;
@@ -169,6 +175,13 @@ export class ChatTrace {
   }
 
   startFailed(chat: string, asset: string, reason: string, deliveryUnknown: boolean): void {
+    const pending = this.#pending.get(chat);
+    if (pending && (!deliveryUnknown || this.#turns.get(chat)?.startedAt != null)) {
+      this.#write(chat, asset, { event: "notice", tone: "error", text: reason }, pending);
+      this.#finish(chat, asset, deliveryUnknown ? "unconfirmed" : "not sent", null, pending);
+      return;
+    }
+    this.#promote(chat);
     const turn = this.#turns.get(chat);
     if (deliveryUnknown && turn) {
       turn.unconfirmed = { asset, at: this.#clock.monotonicMs() };
@@ -184,19 +197,25 @@ export class ChatTrace {
     asset: string,
     outcome: "completed" | "interrupted" | "failed" | "not sent" | "unconfirmed",
     agentMs: number | null,
+    turn = this.#turns.get(chat),
   ): void {
-    const turn = this.#turns.get(chat);
     if (!turn) return;
-    this.#write(chat, asset, {
-      event: "turn",
-      outcome,
-      ms: (turn.unconfirmed?.at ?? this.#clock.monotonicMs()) - turn.sentAt,
-      agentMs,
-      steps: turn.steps,
-      failed: turn.failed,
-      stopped: turn.stopped,
-    });
-    this.#turns.delete(chat);
+    this.#write(
+      chat,
+      asset,
+      {
+        event: "turn",
+        outcome,
+        ms: (turn.unconfirmed?.at ?? this.#clock.monotonicMs()) - turn.sentAt,
+        agentMs,
+        steps: turn.steps,
+        failed: turn.failed,
+        stopped: turn.stopped,
+      },
+      turn,
+    );
+    if (turn === this.#pending.get(chat)) this.#pending.delete(chat);
+    else this.#turns.delete(chat);
   }
 
   notice(chat: string, asset: string, tone: string, text: string): void {
@@ -211,10 +230,18 @@ export class ChatTrace {
     const waiting = this.#turns.get(chat)?.unconfirmed;
     if (waiting) this.#finish(chat, waiting.asset, "unconfirmed", null);
     else this.#turns.delete(chat);
+    this.#pending.delete(chat);
   }
 
-  #write(chatId: string, asset: string, record: TraceRecord): void {
-    const traceId = this.#turns.get(chatId)?.id ?? null;
+  #promote(chat: string): void {
+    const pending = this.#pending.get(chat);
+    if (!pending) return;
+    this.close(chat);
+    this.#turns.set(chat, pending);
+  }
+
+  #write(chatId: string, asset: string, record: TraceRecord, turn = this.#turns.get(chatId)): void {
+    const traceId = turn?.id ?? null;
     this.#log(`${TRACE_PREFIX}${JSON.stringify({ chatId, traceId, asset, ...record })}`);
   }
 }
