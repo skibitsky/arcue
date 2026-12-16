@@ -10,6 +10,7 @@ import type {
   ChatChange,
   ChatItem,
   ChatModel,
+  ChatQueued,
   ChatState,
   ChatStatus,
   ChatSummary,
@@ -172,6 +173,10 @@ export class FakeCoreClient implements CoreClient {
   #changeNumber = 0;
   #nextComment = 1;
   #lastPrompt: string | null = null;
+  /** Why the next message that starts a turn fails to reach the agent, or null when it reaches it. */
+  #refusal: string | null = null;
+  /** The chat work running, which the next send or resume waits for. */
+  #chatWork: Promise<void> = Promise.resolve();
   #eventsMuted = false;
   #settings: Settings = { coordinates: "y-up" };
   #agents: AgentStatus[];
@@ -434,7 +439,22 @@ export class FakeCoreClient implements CoreClient {
     this.#emit("chat.model", { model });
   }
 
-  #send(args: CommandArgs<"chat.send">): CommandOutput<"chat.send"> {
+  /** Makes the next message that starts a turn fail to reach the agent, as when its plan ran out, with why. */
+  refuseNextTurn(why: string): void {
+    this.#refusal = why;
+  }
+
+  /** Sends one message at a time, as the core runs a chat's work in order. */
+  #send(args: CommandArgs<"chat.send">): Promise<CommandOutput<"chat.send">> {
+    const run = this.#chatWork.then(() => this.#sendNow(args));
+    this.#chatWork = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #sendNow(args: CommandArgs<"chat.send">): Promise<CommandOutput<"chat.send">> {
     const chat = this.#chat(args.chatId);
     const asset = args.assetId === null ? null : this.#asset(args.assetId);
     const itemId = args.itemId ?? `arcue:user:${chat.state.items.length + 1}`;
@@ -446,51 +466,142 @@ export class FakeCoreClient implements CoreClient {
     const key = asset === null ? null : this.#keyOf(asset);
     const before = summaryOf(args.chatId, chat);
     if (!idle && args.when === "queue") {
-      chat.state = { ...chat.state, queue: [...chat.state.queue, { id: itemId, text: args.text }] };
+      const queued: ChatQueued = { id: itemId, text: args.text, ...(key === null ? {} : { asset: key }) };
+      chat.state = { ...chat.state, queue: [...chat.state.queue, queued] };
       this.#changeChat(args.chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
       return { delivered: "queue" };
     }
-    const sent = asset === null || asset.review.queue.length === 0 ? null : this.#saveRound(asset);
+    const refused = idle ? this.#refusal : null;
+    this.#refusal = null;
+    const queued = asset?.review.queue ?? [];
+    const sent = asset === null || queued.length === 0 || refused !== null ? null : this.#saveRound(asset);
     const item: ChatItem = {
       kind: "user",
       id: itemId,
       text: args.text,
-      comments: sent?.comments ?? [],
+      comments: refused === null ? (sent?.comments ?? []) : [...queued],
       ...(sent ? { round: sent.round } : {}),
       delivery: idle ? "turn" : "steer",
       ...(key === null ? {} : { asset: key }),
     };
-    const model: ChatModel | null =
-      asset === null || key === null ? null : { asset: key, name: asset.summary.name, path: asset.summary.path };
-    const line: ChatItem | null =
-      model === null || chat.state.model?.asset === model.asset
-        ? null
-        : { kind: "model", id: `model:${itemId}`, asset: model.asset, name: model.name };
     const now = this.#now().getTime();
-    chat.state = {
-      ...chat.state,
-      items: [...chat.state.items, ...(line ? [line] : []), item],
-      status: "working",
-      startedAt: idle ? now : chat.state.startedAt,
-      model: model ?? chat.state.model,
-    };
     const count = item.comments.length;
     if (chat.preview === "") chat.preview = args.text.slice(0, 200) || `${count} comment${count === 1 ? "" : "s"}`;
+    const model: ChatModel | null =
+      asset === null || key === null ? null : { asset: key, name: asset.summary.name, path: asset.summary.path };
     if (model) chat.models = [model, ...chat.models.filter((entry) => entry.asset !== model.asset)];
     chat.updatedAt = Math.max(chat.updatedAt + 1, now);
-    this.#changeChat(
-      args.chatId,
-      chat,
-      [
-        ...(line ? [{ type: "item" as const, item: line }] : []),
-        { type: "item", item },
-        { type: "state", ...stateOf(chat.state) },
-      ],
-      before,
-    );
-    const delay = this.#options.replyDelayMs;
-    if (delay !== undefined && idle) setTimeout(() => this.#reply(args.chatId), delay);
+    await this.#showMessage(args.chatId, chat, item, before);
+    if (idle) {
+      await nextTask();
+      chat.state = { ...chat.state, status: "working", startedAt: now, paused: false };
+      this.#changeChat(args.chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+    }
+    if (refused !== null) setTimeout(() => this.#refuse(args.chatId, itemId, refused), 0);
+    else {
+      const delay = this.#options.replyDelayMs;
+      if (delay !== undefined && idle) setTimeout(() => this.#reply(args.chatId), delay);
+    }
     return { delivered: idle ? "turn" : "steer" };
+  }
+
+  /**
+   * Shows a message last in the conversation as the core does, one event at a time, each of which the window takes
+   * before the next: the conversation without it when it showed before, its model line when it moves the chat on to
+   * another model, the message, then the chat's model.
+   */
+  async #showMessage(
+    chatId: string,
+    chat: FakeChat,
+    item: Extract<ChatItem, { kind: "user" }>,
+    before: ChatSummary,
+  ): Promise<void> {
+    const lineId = `${item.id}:model`;
+    if (chat.state.items.some((entry) => entry.id === item.id || entry.id === lineId)) {
+      const items = chat.state.items.filter((entry) => entry.id !== item.id && entry.id !== lineId);
+      chat.state = { ...chat.state, items };
+      this.#changeChat(chatId, chat, [{ type: "reset", state: chat.state }], before);
+      await nextTask();
+    }
+    const key = item.asset ?? null;
+    const on = this.#lineKey(chat);
+    if (key !== null && key !== on) {
+      const line: ChatItem = { kind: "model", id: lineId, asset: key, name: this.#keyed.get(key)?.name ?? "Model" };
+      chat.state = { ...chat.state, items: [...chat.state.items, line] };
+      this.#changeChat(chatId, chat, [{ type: "item", item: line }], before);
+      await nextTask();
+    }
+    chat.state = { ...chat.state, items: [...chat.state.items, item] };
+    this.#changeChat(chatId, chat, [{ type: "item", item }], before);
+    const latest = chat.state.items.findLast((entry) => entry.kind === "model");
+    const model = latest?.kind === "model" ? (this.#keyed.get(latest.asset) ?? chat.state.model) : chat.state.model;
+    const was = chat.state.model;
+    if (model?.asset !== was?.asset || model?.name !== was?.name || model?.path !== was?.path) {
+      await nextTask();
+      chat.state = { ...chat.state, model };
+      this.#changeChat(chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+    }
+  }
+
+  /**
+   * The model a new message goes on from without a line: that of the latest line that stays before it, leaving out the
+   * line of a message that failed to send, which moves with it; the chat's model when it has no line yet.
+   */
+  #lineKey(chat: FakeChat): string | null {
+    const moving = new Set<string>();
+    for (const item of [...chat.state.items].reverse()) {
+      if (item.kind === "user" && item.failed !== undefined) moving.add(`${item.id}:model`);
+      if (item.kind === "model" && !moving.has(item.id)) return item.asset;
+    }
+    return chat.state.items.some((item) => item.kind === "model") ? null : (chat.state.model?.asset ?? null);
+  }
+
+  /** The message never reached the agent: it stays with why, and the chat waits for the person. */
+  #refuse(chatId: string, itemId: string, why: string): void {
+    const chat = this.#chats.get(chatId);
+    const item = chat?.state.items.find((entry) => entry.id === itemId);
+    if (!chat || chat.deleted || item?.kind !== "user") return;
+    const before = summaryOf(chatId, chat);
+    const failed: ChatItem = { ...item, failed: why };
+    chat.state = {
+      ...chat.state,
+      items: chat.state.items.map((entry) => (entry.id === itemId ? failed : entry)),
+      status: "idle",
+      startedAt: null,
+      paused: true,
+    };
+    this.#changeChat(chatId, chat, [{ type: "item", item: failed }], before);
+    this.#changeChat(chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+  }
+
+  /** Sends a message that failed to send again, last in the conversation, or starts the queue after a stop. */
+  #resume(args: CommandArgs<"chat.resume">): Promise<void> {
+    const run = this.#chatWork.then(() => this.#resumeNow(args));
+    this.#chatWork = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #resumeNow({ chatId, itemId }: CommandArgs<"chat.resume">): Promise<void> {
+    const chat = this.#chat(chatId);
+    const before = summaryOf(chatId, chat);
+    const item = itemId === undefined ? undefined : chat.state.items.find((entry) => entry.id === itemId);
+    if (item?.kind !== "user" || item.failed === undefined) {
+      if (!chat.state.paused) return;
+      chat.state = { ...chat.state, paused: false };
+      this.#changeChat(chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+      return;
+    }
+    if (chat.state.status !== "idle") throw new ArcueError("conflict", "Wait until the agent is done.");
+    const { failed: _failed, ...again } = item;
+    await this.#showMessage(chatId, chat, again, before);
+    await nextTask();
+    chat.state = { ...chat.state, status: "working", startedAt: this.#now().getTime(), paused: false };
+    this.#changeChat(chatId, chat, [{ type: "state", ...stateOf(chat.state) }], before);
+    const delay = this.#options.replyDelayMs;
+    if (delay !== undefined) setTimeout(() => this.#reply(chatId), delay);
   }
 
   /** Saves the asset's queue as its next round, its comments sent, as copying its prompt or a chat message does. */
@@ -1173,7 +1284,7 @@ export class FakeCoreClient implements CoreClient {
         chat.state = { ...chat.state, status: "idle", startedAt: null };
         return [{ type: "state", ...stateOf(chat.state) }];
       }),
-    "chat.resume": () => noAgents(),
+    "chat.resume": (args) => this.#resume(args),
     "chat.unqueue": () => noAgents(),
     "chat.answer": ({ chatId, itemId, answer }) =>
       this.#setChat(chatId, (chat) => {
@@ -1329,6 +1440,11 @@ export class FakeCoreClient implements CoreClient {
   };
 }
 
+/** Lets the window take one event before the next, as a core's events arrive one message at a time. */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function noAgents(): never {
   throw new ArcueError("unavailable", "Agents don't run here.");
 }
@@ -1352,8 +1468,8 @@ function emptyChat(provider: AgentProviderId): ChatState {
 }
 
 function stateOf(state: ChatState): Omit<Extract<ChatChange, { type: "state" }>, "type"> {
-  const { status, startedAt, queue, paused, loading, retrying } = state;
-  return { status, startedAt, queue, paused, loading, retrying };
+  const { status, startedAt, queue, paused, loading, retrying, model } = state;
+  return { status, startedAt, queue, paused, loading, retrying, model };
 }
 
 function summaryOf(id: string, chat: FakeChat): ChatSummary {

@@ -1,4 +1,4 @@
-import type { AgentProblem, ChatItem, Comment, ReviewFile } from "@arcue/protocol";
+import type { AgentProblem, ChatItem, ChatModel, Comment, ReviewFile } from "@arcue/protocol";
 import { fileNameOf } from "@arcue/scene";
 import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { plural } from "../format";
@@ -30,7 +30,9 @@ export interface ItemContext {
 
 /**
  * One entry of the conversation. `session` is the model on screen, or null on a tab without one. `last` says whether
- * nothing came after it, so a failed reply can be tried again.
+ * nothing came after it, so a failed reply can be tried again. `chatModel` is the chat's model for a message after the
+ * chat's latest model line, which its comments are on when no tab has the key it names, as after a relink handed the
+ * key over.
  */
 export const Item = memo(function Item({
   item,
@@ -39,6 +41,7 @@ export const Item = memo(function Item({
   last,
   idle,
   context,
+  chatModel = null,
 }: {
   item: ChatItem;
   chat: ChatSession;
@@ -46,6 +49,7 @@ export const Item = memo(function Item({
   last: boolean;
   idle: boolean;
   context: ItemContext;
+  chatModel?: ChatModel | null;
 }) {
   switch (item.kind) {
     case "user":
@@ -59,6 +63,7 @@ export const Item = memo(function Item({
                 chat={chat}
                 shown={session}
                 asset={item.asset}
+                chatModel={chatModel}
                 ids={item.comments}
                 round={item.round}
               />
@@ -254,15 +259,16 @@ export function ModelLine({ name }: { name: string }) {
 }
 
 /**
- * The comments a message carried, as chips from the open model it was about: the one with its key, or the model on
- * screen for a message that names none. A model that no tab shows gives their count, which opens it when the chat
- * knows where it is.
+ * The comments a message carried, as chips from the open model it was about: the one with its key, else the chat's
+ * model when the message comes after its latest line, or the model on screen for a message that names none. A model
+ * that no tab shows gives their count, which opens it when the chat knows where it is.
  */
 function SentComments({
   store,
   chat,
   shown,
   asset,
+  chatModel,
   ids,
   round,
 }: {
@@ -270,12 +276,15 @@ function SentComments({
   chat: ChatSession;
   shown: AssetSession | null;
   asset: string | undefined;
+  chatModel: ChatModel | null;
   ids: readonly string[];
   round: number | undefined;
 }) {
-  const openId = useSelect(store.models, () =>
-    asset === undefined ? null : (store.openModel(asset)?.assetId ?? null),
-  );
+  const openId = useSelect(store.models, () => {
+    if (asset === undefined) return null;
+    const open = store.openModel(asset) ?? (chatModel ? store.openModel(chatModel.asset) : null);
+    return open?.assetId ?? null;
+  });
   const session = asset === undefined ? shown : openId === null ? null : store.session(openId);
   if (session) {
     return (
@@ -290,7 +299,7 @@ function SentComments({
   return asset === undefined ? (
     <span className="cm-meta">{plural(ids.length, "comment")}</span>
   ) : (
-    <ClosedComments store={store} chat={chat} asset={asset} count={ids.length} />
+    <ClosedComments store={store} chat={chat} asset={asset} chatModel={chatModel} count={ids.length} />
   );
 }
 
@@ -333,16 +342,21 @@ function OpenComments({
   );
 }
 
-/** How many comments a message carried on a model no tab shows, which opens it where the chat last saw it. */
+/**
+ * How many comments a message carried on a model no tab shows, which opens it where the chat last saw it: by its key,
+ * or as the chat's model for a message after the chat's latest line.
+ */
 function ClosedComments({
   store,
   chat,
   asset,
+  chatModel,
   count,
 }: {
   store: WorkspaceStore;
   chat: ChatSession;
   asset: string;
+  chatModel: ChatModel | null;
   count: number;
 }) {
   const listed = useSelect(
@@ -350,7 +364,7 @@ function ClosedComments({
     () => store.chats.summary(chat.chatId)?.models.find((model) => model.asset === asset)?.path ?? null,
   );
   const latest = useSelect(chat.state, (view) => (view.chat?.model?.asset === asset ? view.chat.model.path : null));
-  const path = listed ?? latest;
+  const path = listed ?? latest ?? chatModel?.path ?? null;
   const label = plural(count, "comment");
   if (path === null) return <span className="cm-meta">{label}</span>;
   return (

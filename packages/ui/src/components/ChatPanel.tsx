@@ -253,13 +253,7 @@ export function ChatPanel({
         {list || (!session && copy) ? null : (
           <div className="panel-foot chat-foot">
             {!setup && state ? (
-              <Queue
-                chat={chat}
-                session={session}
-                queue={state.queue}
-                paused={state.paused}
-                carrier={carrierOf(state)}
-              />
+              <Queue store={store} chat={chat} queue={state.queue} paused={state.paused} carriers={carriersOf(state)} />
             ) : null}
             {status && blocker ? (
               <BlockerBanner
@@ -574,7 +568,8 @@ function Conversation({
   const sendsTurn = (outgoing !== null && outgoing.item.delivery === "turn") || retrying !== null;
   const running = (state !== null && state.status !== "idle") || sendsTurn;
   const comes = useSelect(store.bringing, (view) => view.chatId === chat.chatId);
-  const pending = useSelect(chat.state, (view) => (comes ? null : pendingModelLine(view, model)));
+  const models = useSelect(store.models, (open) => open);
+  const pending = useSelect(chat.state, (view) => (comes ? null : pendingModelLine(view, model, models)));
   const entries = useMemo(() => {
     const items = [...earlierItems, ...(stateItems ?? [])].flatMap((item) =>
       hiddenNotices.has(item.id) ? [] : item.id === retrying ? [sending(item)] : [item],
@@ -591,6 +586,8 @@ function Conversation({
     return shownEntries;
   }, [earlierItems, stateItems, hiddenNotices, outgoing, retrying, running, pending]);
   const lastItem = entries.findLastIndex((entry) => entry.kind !== "line");
+  const lastLine = entries.findLastIndex((entry) => entry.kind === "item" && entry.item.kind === "model");
+  const chatModel = state?.model ?? null;
   useLayoutEffect(() => {
     if (!outgoing) return;
     pinned.current = true;
@@ -648,7 +645,11 @@ function Conversation({
     >
       <div className="chat-content" ref={contentRef}>
         {lastItem === -1 ? (
-          <p className="chat-empty">{name} sees the model you have open and the comments you send with a message.</p>
+          <p className="chat-empty">
+            {model
+              ? `${name} sees the model you have open and the comments you send with a message.`
+              : `Ask ${name} anything, or open a model to send it comments.`}
+          </p>
         ) : null}
         {more ? <EarlierSkeleton /> : null}
         <ol className="chat-items" aria-label="Conversation">
@@ -670,6 +671,7 @@ function Conversation({
                   last={index === lastItem}
                   idle={idle && !waiting}
                   context={context}
+                  chatModel={entry.item.kind === "user" && index > lastLine ? chatModel : null}
                 />
               </li>
             ),
@@ -751,20 +753,20 @@ function Retrying({ text, company }: { text: string; company: string }) {
 }
 
 const Queue = memo(function Queue({
+  store,
   chat,
-  session,
   queue,
   paused,
-  carrier,
+  carriers,
 }: {
+  store: WorkspaceStore;
   chat: ChatSession;
-  session: AssetSession | null;
   queue: readonly ChatQueued[];
   paused: boolean;
-  /** The queued message that takes the queued comments when it goes, as `carrierOf` tells. */
-  carrier: string | null;
+  /** The queued messages that take their model's queued comments when they go, as `carriersOf` tells. */
+  carriers: string;
 }) {
-  const waiting = useQueuedCount(session);
+  const carrying = useMemo(() => new Set(carriers.split(" ")), [carriers]);
   if (queue.length === 0) return null;
   return (
     <div className="chat-queue">
@@ -779,7 +781,7 @@ const Queue = memo(function Queue({
       <ol aria-label="Queued messages">
         {queue.map((entry) => (
           <li key={entry.id} className="chat-queued">
-            <QueuedText entry={entry} comments={entry.id === carrier ? waiting : 0} />
+            <QueuedText store={store} entry={entry} carries={carrying.has(entry.id)} />
             {entry.held ? null : (
               <IconButton small icon="trash" label="Remove from queue" onClick={() => void chat.unqueue(entry.id)} />
             )}
@@ -790,8 +792,14 @@ const Queue = memo(function Queue({
   );
 });
 
-/** A queued message's text, and how many queued comments it takes with it. */
-function QueuedText({ entry, comments }: { entry: ChatQueued; comments: number }) {
+/**
+ * A queued message's text, and how many queued comments of its model it takes with it, when it carries them and a tab
+ * shows that model.
+ */
+function QueuedText({ store, entry, carries }: { store: WorkspaceStore; entry: ChatQueued; carries: boolean }) {
+  const key = carries ? entry.asset : undefined;
+  const assetId = useSelect(store.models, () => (key === undefined ? null : (store.openModel(key)?.assetId ?? null)));
+  const comments = useQueuedCount(assetId === null ? null : store.session(assetId));
   if (comments === 0) return <span>{entry.text || "Comments only"}</span>;
   if (entry.text === "") return <span>{plural(comments, "comment")}</span>;
   return (
@@ -1006,7 +1014,8 @@ const Composer = memo(function Composer({
   const sending = useSelect(chat.state, (view) => view.sending);
   const modelComing = useSelect(store.bringing, (view) => view.chatId === chatId);
   const frozen = useSelect(chat.state, (view) => view.chat?.frozen ?? null);
-  const onTheirWay = useSelect(chat.state, commentsOnTheirWay);
+  const key = model?.key ?? null;
+  const onTheirWay = useSelect(chat.state, (view) => commentsOnTheirWay(view, key));
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (focusRequest > 0) fieldRef.current?.focus();
@@ -1200,26 +1209,36 @@ const Composer = memo(function Composer({
 const NO_REVIEW = new Store<{ review: ReviewFile | null }>({ review: null });
 
 /**
- * The queued comments a message already carries on its way to the agent, which the composer stops showing: the message
- * on its way to the core, every one while a queued message will take them, and the ones of the message the agent works
- * on before its round is saved. Ids joined by spaces, or `ALL_QUEUED`, so the composer renders only when they change.
+ * The queued comments of the model on screen, by its key, that a message already carries on its way to the agent, which
+ * the composer stops showing: the message on its way to the core, every one while a queued message about the model will
+ * take them, and the ones of the message the agent works on before its round is saved. Ids joined by spaces, or
+ * `ALL_QUEUED`, so the composer renders only when they change.
  */
-function commentsOnTheirWay(view: ChatView): string {
+function commentsOnTheirWay(view: ChatView, key: string | null): string {
   if (view.outgoing) return view.outgoing.item.comments.join(" ");
   const chat = view.chat;
   if (!chat || chat.status === "idle") return "";
-  if (carrierOf(chat) !== null) return ALL_QUEUED;
+  if (key !== null && chat.queue.some((entry) => !entry.held && entry.asset === key)) return ALL_QUEUED;
   const last = chat.items.findLast((item) => item.kind === "user" && item.delivery === "turn");
   return last?.kind === "user" && last.failed === undefined ? last.comments.join(" ") : "";
 }
 
 /**
- * The queued message that takes the queued comments when it goes, once the running turn ends: the first that carries no
- * comments of its own. Null while no turn runs, since the next message the person sends takes them then.
+ * The queued messages that take their model's queued comments when they go, once the running turn ends: for each
+ * model, the first about it that carries no comments of its own. Ids joined by spaces, so the queue renders only when
+ * they change. None while no turn runs, since the next message the person sends takes them then, and none about no
+ * model.
  */
-function carrierOf(chat: ChatState): string | null {
-  if (chat.status === "idle") return null;
-  return chat.queue.find((entry) => !entry.held)?.id ?? null;
+function carriersOf(chat: Pick<ChatState, "status" | "queue">): string {
+  if (chat.status === "idle") return "";
+  const models = new Set<string>();
+  const carriers: string[] = [];
+  for (const entry of chat.queue) {
+    if (entry.held || entry.asset === undefined || models.has(entry.asset)) continue;
+    models.add(entry.asset);
+    carriers.push(entry.id);
+  }
+  return carriers.join(" ");
 }
 
 /** Whether the chat has something to show: it read its file, or it holds messages while it reads it again. */

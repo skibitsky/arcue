@@ -71,6 +71,16 @@ export interface ChatRenaming {
 const NOT_RENAMING: ChatRenaming = { chatId: null, name: "" };
 const NOT_BRINGING = { chatId: null, path: null } as const;
 
+/**
+ * A chat's model on its way into a tab: the chat that asked last and the tab that was active then. It takes the active
+ * tab as it lands only while the person stays on both.
+ */
+interface BringAsk {
+  chatId: string;
+  active: string | null;
+  stays: boolean;
+}
+
 /** Answers started for the agent's questions in one chat, by the request's item id and the question's id. */
 export type ChatAnswers = Readonly<Record<string, Readonly<Record<string, string>>>>;
 
@@ -244,8 +254,10 @@ export class WorkspaceStore {
   /** The chats the window read, the one shown last at the end. */
   readonly #chats = new Map<string, ChatSession>();
   readonly #visibility: WindowVisibility;
-  /** The models a chat brings forward that are opening. */
-  readonly #bringing = new Set<string>();
+  /** The models chats bring forward that are opening, by path. */
+  readonly #asks = new Map<string, BringAsk>();
+  /** Stops watching whether the person moved on from the chats that bring a model forward. */
+  #stopAsks: (() => void) | null = null;
   /** The new chats the window named, which the core has nothing of until their first message. */
   readonly #named = new Set<string>();
   /** The chats that left the list for good while the window had them, whose returned text goes to the chat it shows. */
@@ -365,7 +377,7 @@ export class WorkspaceStore {
   chat(chatId: string): ChatSession {
     let chat = this.#chats.get(chatId);
     if (chat) return chat;
-    chat = new ChatSession(chatId, this.client);
+    chat = new ChatSession(chatId, this.client, this.models);
     this.#chats.set(chatId, chat);
     this.#trimChats();
     return chat;
@@ -663,7 +675,8 @@ export class WorkspaceStore {
 
   /**
    * Brings the chat's model forward, so the next message is about it: the tab that shows it, by key or else by path, or
-   * a new tab, quietly when the file is gone.
+   * a new tab, quietly when the file is gone. A new tab takes the active tab as it lands only while the chat still
+   * shows and the person stayed on the tab they were on; otherwise it opens behind it.
    */
   #bringForward(chatId: string): void {
     const model = this.#modelOfChat(chatId);
@@ -677,16 +690,45 @@ export class WorkspaceStore {
     }
     const { path } = model;
     if (!path) return;
+    const opening = this.#asks.has(path);
+    this.#asks.set(path, { chatId, active: this.state.get().active, stays: true });
     this.bringing.set({ chatId, path });
-    if (this.#bringing.has(path)) return;
-    this.#bringing.add(path);
+    this.#watchAsks();
+    if (opening) return;
     void this.client
       .execute("asset.open", { path })
       .catch(() => undefined)
       .finally(() => {
-        this.#bringing.delete(path);
+        this.#asks.delete(path);
         if (this.bringing.get().path === path) this.bringing.set(NOT_BRINGING);
+        if (this.#asks.size === 0) {
+          this.#stopAsks?.();
+          this.#stopAsks = null;
+        }
       });
+  }
+
+  /**
+   * Lets a model on its way go behind the active tab once the person moves on from the chat that asked for it or from
+   * the tab they were on, and lets that chat send again at once.
+   */
+  #watchAsks(): void {
+    if (this.#stopAsks) return;
+    this.#stopAsks = this.state.subscribe(() => {
+      const { active, chat } = this.state.get();
+      for (const [path, ask] of this.#asks) {
+        if (!ask.stays || (ask.active === active && ask.chatId === chat.id)) continue;
+        ask.stays = false;
+        const bringing = this.bringing.get();
+        if (bringing.path === path && bringing.chatId === ask.chatId) this.bringing.set(NOT_BRINGING);
+      }
+    });
+  }
+
+  /** Whether an asset that opens at `path` lands behind the active tab, as a model the person moved on from. */
+  #landsBehind(path: string | undefined): boolean {
+    const ask = path === undefined ? undefined : this.#asks.get(path);
+    return ask !== undefined && !ask.stays;
   }
 
   /** Follows the model a new tab shows, as its file is renamed or gets its key. */
@@ -939,7 +981,8 @@ export class WorkspaceStore {
   showAsset(args: CommandArgs<"view.showAsset">): void {
     const { assetId, path } = args;
     let session = this.#sessions.get(assetId);
-    let focus = true;
+    const behind = session === undefined && this.#landsBehind(path);
+    let focus = !behind;
     if (!session) {
       const summary = this.#summaries.get(assetId) ?? {
         assetId,
@@ -962,12 +1005,14 @@ export class WorkspaceStore {
       } else if (opening) {
         this.#openings.delete(opening.id);
         this.#openedFrom.set(assetId, opening);
-        focus = active === opening.id;
+        focus = !behind && active === opening.id;
         next = tabs.map((tab) => (tab.id === opening.id ? entry : tab));
       } else {
         const activeTab = tabs.find((tab) => tab.id === active);
         next =
-          activeTab?.kind === "empty" ? tabs.map((tab) => (tab.id === activeTab.id ? entry : tab)) : [...tabs, entry];
+          activeTab?.kind === "empty" && !behind
+            ? tabs.map((tab) => (tab.id === activeTab.id ? entry : tab))
+            : [...tabs, entry];
       }
       this.state.patch({ tabs: next });
       void session.refresh();
