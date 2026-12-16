@@ -17,7 +17,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { CoreConnection } from "@arcue/platform-node";
-import { connectToCore, fromNativePath, NodePlatform, runningCore } from "@arcue/platform-node";
+import { connectToCore, fromNativePath, NodePlatform, runningCore, toNativePath } from "@arcue/platform-node";
 import type { FakeCore } from "@arcue/platform-node/test";
 import { startFakeCore } from "@arcue/platform-node/test";
 import type { AssetSummary, CommandInput, CoreClient, ReviewFile } from "@arcue/protocol";
@@ -330,10 +330,13 @@ beforeEach(() => {
   userData = join(temp, "data");
   project = join(temp, "game");
   mkdirSync(join(project, ".git"), { recursive: true });
-  crate = join(project, "crate.fbx");
-  beetle = join(project, "beetle.fbx");
-  copyFileSync(join(repo, "samples", "crate.fbx"), crate);
-  copyFileSync(join(repo, "samples", "beetle.fbx"), beetle);
+  const sample = (name: string) => {
+    const path = join(project, name);
+    copyFileSync(join(repo, "samples", name), path);
+    return fromNativePath(path);
+  };
+  crate = sample("crate.fbx");
+  beetle = sample("beetle.fbx");
   app = null;
   connections = [];
   fakes = [];
@@ -386,11 +389,16 @@ describe("the desktop app beside Arcue in the browser", () => {
     const page = await connectedWindow(electron);
     const servePid = await detach();
 
-    expect(await arcue(["open", crate], { ARCUE_VIEW: VIEW })).toMatchObject({
+    const crateFile = toNativePath(crate);
+    const beetleFile = toNativePath(beetle);
+    expect(await arcue(["open", crateFile], { ARCUE_VIEW: VIEW })).toMatchObject({
       code: 0,
-      out: expect.stringContaining(`Arcue holds ${crate} as`),
+      out: expect.stringContaining(`Arcue holds ${crateFile} as`),
     });
-    expect(await arcue(["open", beetle])).toMatchObject({ code: 0, out: expect.stringContaining(`Opened ${beetle}`) });
+    expect(await arcue(["open", beetleFile])).toMatchObject({
+      code: 0,
+      out: expect.stringContaining(`Opened ${beetleFile}`),
+    });
 
     await readyIn(() => windowAssets(page), beetle);
     expect((await windowAssets(page)).map((asset) => asset.path)).toEqual([beetle]);
@@ -577,7 +585,11 @@ dialog.showMessageBox = (options) => {
     await detach();
     await arcue(["stop"]);
 
-    expect(await arcue(["open", crate], { ARCUE_VIEW: VIEW })).toEqual({ code: 1, out: "", err: BROWSER_STOPPED });
+    expect(await arcue(["open", toNativePath(crate)], { ARCUE_VIEW: VIEW })).toEqual({
+      code: 1,
+      out: "",
+      err: BROWSER_STOPPED,
+    });
 
     await sleep(5000);
     expect(existsSync(join(userData, BRIDGE_INFO_FILE))).toBe(false);

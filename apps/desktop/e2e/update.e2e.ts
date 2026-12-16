@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { connectToCore } from "@arcue/platform-node";
+import { connectToCore, fromNativePath } from "@arcue/platform-node";
 import type { AssetSummary, CoreClient, ViewState } from "@arcue/protocol";
 import type { Browser, ElectronApplication, Page } from "playwright";
 import { _electron, chromium } from "playwright";
@@ -65,8 +65,9 @@ async function core(): Promise<{ client: CoreClient; pid: number; close(): void 
 beforeAll(async () => {
   workDir = realpathSync(mkdtempSync(join(tmpdir(), "arcue-update-e2e-")));
   userData = join(workDir, "user-data");
-  beetle = join(workDir, "beetle.fbx");
-  cpSync(join(repo, "samples", "beetle.fbx"), beetle);
+  const file = join(workDir, "beetle.fbx");
+  cpSync(join(repo, "samples", "beetle.fbx"), file);
+  beetle = fromNativePath(file);
   server = createServer((request, response) => {
     if (request.url === "/update.json") response.end(signManifest(manifest(), key.privateKey));
     else if (request.url === "/installer") response.end(installer);

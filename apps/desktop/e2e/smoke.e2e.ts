@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { connectToCore } from "@arcue/platform-node";
+import { locateComposition, MemoryPlatform } from "@arcue/core";
+import { connectToCore, fromNativePath, toNativePath } from "@arcue/platform-node";
 import type { AssetInspection, AssetSummary, CommandInput, ViewState } from "@arcue/protocol";
 import type { BrowserWindow } from "electron";
 import type { ElectronApplication, Page } from "playwright";
@@ -183,7 +184,7 @@ beforeEach(() => {
   const sample = (name: string) => {
     const path = join(samples, name);
     cpSync(join(repo, "samples", name), path);
-    return path;
+    return fromNativePath(path);
   };
   crate = sample("crate.fbx");
   beetle = sample("beetle.fbx");
@@ -279,11 +280,13 @@ describe("the desktop app", () => {
     await page.getByRole("button", { name: "Add file" }).click();
     await expect.poll(() => page.getByText("Elsewhere.fbx is outside the asset's workspace.").count()).toBe(1);
 
-    await answer([turn]);
+    await answer([toNativePath(turn)]);
     await page.getByRole("button", { name: "Add file" }).click();
     await expect.poll(async () => (await sceneOf(page, crateId)).clips).toEqual(["beetle-turn.fbx//Armature|Turn"]);
-    const composition = (await assets(page)).find((asset) => asset.assetId === crateId)?.composition ?? "";
-    expect(composition).toBe(join(userData, "reviews", crate.slice(1), "composition.json"));
+    const compositionPath = (await assets(page)).find((asset) => asset.assetId === crateId)?.composition ?? "";
+    const standalone = new MemoryPlatform({ appDataDir: fromNativePath(userData) });
+    expect(compositionPath).toBe(await locateComposition(standalone, crate));
+    const composition = toNativePath(compositionPath);
     expect(JSON.parse(readFileSync(composition, "utf8"))).toEqual({ version: 1, animations: ["beetle-turn.fbx"] });
     expect(readdirSync(join(workDir, "samples")).sort()).toEqual([
       "beetle-turn.fbx",
@@ -321,7 +324,7 @@ describe("the desktop app", () => {
       [cli, "open", "samples/beetle.fbx", "--clip", "Armature|Walk", "--frame", "12"],
       { cwd: workDir, env: desktopEnv(userData) },
     );
-    expect(opened.stdout).toContain(`Opened ${beetle}`);
+    expect(opened.stdout).toContain(`Opened ${toNativePath(beetle)}`);
     const list = await settled(page, 2);
     const beetleSummary = list.find((asset) => asset.path === beetle);
     expect(beetleSummary?.status).toBe("ready");
@@ -342,7 +345,7 @@ describe("the desktop app", () => {
 
   it("forwards a second launch's file to the running app", async () => {
     const { page } = await withWalk();
-    await run(electronPath, [appDir, blob], {
+    await run(electronPath, [appDir, toNativePath(blob)], {
       env: desktopEnv(userData),
     });
     const list = await settled(page, 3);
@@ -440,8 +443,8 @@ describe("the desktop app", () => {
   it.skipIf(process.platform === "win32")("starts the stopped app with its built windows for arcue open", async () => {
     await connectedWindow(await launch());
     await quit();
-    const opened = await run(process.execPath, [cli, "open", crate], { env: desktopEnv(userData) });
-    expect(opened.stdout).toContain(`Opened ${crate}`);
+    const opened = await run(process.execPath, [cli, "open", toNativePath(crate)], { env: desktopEnv(userData) });
+    expect(opened.stdout).toContain(`Opened ${toNativePath(crate)}`);
     const mainPid = Number((await run("ps", ["-o", "ppid=", "-p", String(await corePid())])).stdout.trim());
     expect(mainPid).toBeGreaterThan(1);
     process.kill(mainPid, "SIGTERM");
