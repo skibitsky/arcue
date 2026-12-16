@@ -102,6 +102,21 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
   }
 }
 
+const PNG_URL = "data:image/png;base64,";
+
+/**
+ * The canvas as PNG bytes, encoded at once, or null when the browser could not encode it. `toBlob` encodes only when
+ * the page is idle, which a hidden or covered window reaches only after a second.
+ */
+export function pngBytes(canvas: HTMLCanvasElement): Uint8Array | null {
+  const url = canvas.toDataURL("image/png");
+  if (!url.startsWith(PNG_URL)) return null;
+  const binary = atob(url.slice(PNG_URL.length));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
 function drawBackground(context: CanvasRenderingContext2D, width: number, height: number, palette: Palette): void {
   context.save();
   context.fillStyle = palette.viewportEdge;
