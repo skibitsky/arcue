@@ -196,5 +196,6 @@ it("preserves the SQLite layout and sample records after each migration", () => 
     "f9787526da09559c",
     "3d270ce1656c0636",
     "358e2d9fadba6e76",
+    "a76e5d23c8b408c3",
   ]);
 });

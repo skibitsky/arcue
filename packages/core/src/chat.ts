@@ -473,10 +473,15 @@ export class ChatService {
     for (const chat of this.#chats.values()) {
       if (chat.turnModels.get(key)?.baseline === version || uses(chat.inFlight) || uses(chat.steeringNow)) return true;
       if (chat.queue.some(uses)) return true;
-      if (chat.state.items.some((item) => item.kind === "user" && uses(item))) return true;
+      if (chat.blocks.some((block) => block.items.some((item) => item.kind === "user" && uses(item)))) return true;
       for (const entry of chat.steering.values()) if (uses(entry)) return true;
     }
-    return false;
+    try {
+      return this.#store?.needsVersion(key, version) ?? true;
+    } catch (error) {
+      this.#options.log(`Arcue kept version ${version} because it couldn't check saved comparisons: ${String(error)}`);
+      return true;
+    }
   }
 
   /** The chats, the one that changed last first, a page at a time. Empty where chats don't work. */
