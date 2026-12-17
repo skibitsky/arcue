@@ -1,8 +1,7 @@
 import type { TimeSelection } from "@arcue/protocol";
 import type { Clip } from "@arcue/scene";
-import { frameToSeconds, secondsToFrame } from "@arcue/scene";
+import { clampToClip, frameToSeconds, secondsToFrame } from "@arcue/scene";
 import type { PlaybackRange } from "../viewport";
-import { clampToClip } from "./pose";
 
 const MIN_SPEED = 0.25;
 const MAX_SPEED = 2;

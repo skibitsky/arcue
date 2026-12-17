@@ -1,4 +1,5 @@
-import type { Clip, SceneDescription } from "@arcue/scene";
+import type { Clip, Pose, SceneDescription } from "@arcue/scene";
+import { createPose, poseAt } from "@arcue/scene";
 import type { Material, Object3D } from "three";
 import {
   Color,
@@ -12,8 +13,6 @@ import {
   Mesh as ThreeMesh,
   Vector3,
 } from "three";
-import type { Pose } from "../math/pose";
-import { createPose, poseAt } from "../math/pose";
 import { patchShaders, pickAlphaTest } from "./materials";
 import type { MeshRuntime, Model } from "./model";
 import { buildHierarchy, MODEL_STENCIL, poseObjects } from "./model";

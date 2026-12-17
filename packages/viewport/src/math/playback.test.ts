@@ -1,3 +1,4 @@
+import { stripScene } from "@arcue/scene/testing";
 import { describe, expect, it } from "vitest";
 import {
   advancePlayback,
@@ -8,7 +9,6 @@ import {
   resolveTimeSelection,
   shownTime,
 } from "./playback";
-import { stripScene } from "./test-fixture";
 
 const loop = { speed: 1, loop: true, range: null };
 

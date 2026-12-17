@@ -1,6 +1,6 @@
-import type { SceneDescription } from "@arcue/scene";
 import { describe, expect, it } from "vitest";
 import { poseAt, worldMatrices } from "./pose";
+import type { SceneDescription } from "./scene";
 import type { MeshPose } from "./skinning";
 import { jointMatrices, meshSkinMatrices, PosedVertexCache, posedVertex, representativeVertices } from "./skinning";
 import { stripScene } from "./test-fixture";

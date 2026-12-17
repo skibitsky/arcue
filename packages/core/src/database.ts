@@ -96,6 +96,27 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE asset ADD COLUMN look_claim TEXT;
       ALTER TABLE asset ADD COLUMN look_claim_until INTEGER;
     `),
+  (db) =>
+    db.exec(`
+      CREATE TABLE chat_baseline (
+        asset_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        chat_id TEXT NOT NULL REFERENCES chat (id) ON DELETE CASCADE,
+        PRIMARY KEY (asset_id, version, chat_id)
+      ) STRICT;
+      INSERT OR IGNORE INTO chat_baseline
+        SELECT item.value ->> '$.asset', item.value ->> '$.comparison.version', block.chat_id
+        FROM chat_block AS block, json_each(CASE WHEN json_valid(block.items) THEN block.items END) AS item
+        WHERE instr(block.items, '"comparison"') AND item.type = 'object' AND item.value ->> '$.kind' = 'user';
+      CREATE TRIGGER chat_block_baselines AFTER INSERT ON chat_block
+      WHEN instr(NEW.items, '"comparison"') AND json_valid(NEW.items)
+      BEGIN
+        INSERT OR IGNORE INTO chat_baseline
+          SELECT item.value ->> '$.asset', item.value ->> '$.comparison.version', NEW.chat_id
+          FROM json_each(NEW.items) AS item
+          WHERE item.type = 'object' AND item.value ->> '$.kind' = 'user';
+      END;
+    `),
 ];
 
 /** Why a database takes no writes, as a write that it refuses says to the person. */

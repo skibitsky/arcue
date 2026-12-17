@@ -50,6 +50,8 @@ export interface TurnScript {
   readonly threadId: string;
   readonly turnId: string;
   readonly input: unknown[];
+  /** Exactly the configuration given when this thread started or resumed, including its own MCP servers. */
+  readonly config: unknown;
   item(item: Json, phase?: "started" | "completed"): void;
   delta(itemId: string, delta: string): void;
   notify(method: string, params: Json): void;
@@ -118,7 +120,7 @@ export class FakeCodex {
   /** The folder and sandbox each turn in a kept thread ran with, in the order the turns started. */
   readonly turns: TurnSettings[] = [];
   /** The folder and sandbox of each thread, which `turn/start` changes for that turn and the ones after it. */
-  readonly #threadSettings = new Map<string, { cwd: string | null; sandbox: Json | null }>();
+  readonly #threadSettings = new Map<string, { cwd: string | null; sandbox: Json | null; config: unknown }>();
   readonly #home: CodexHome;
   readonly archived = new Set<string>();
   onTurn: (turn: TurnScript) => void | Promise<void> = (turn) => {
@@ -359,7 +361,7 @@ export class FakeCodex {
                 excludeSlashTmp: false,
               });
         const cwd = typeof params.cwd === "string" ? params.cwd : null;
-        this.#threadSettings.set(threadId, { cwd, sandbox });
+        this.#threadSettings.set(threadId, { cwd, sandbox, config: params.config });
         return { thread: { id: threadId, turns: [], status: { type: "idle" } }, model: "gpt-5.5", cwd, sandbox };
       }
       case "thread/unarchive":
@@ -377,13 +379,13 @@ export class FakeCodex {
         const turnId = `turn-${++this.#home.ids}`;
         this.#active.set(String(params.threadId), turnId);
         const threadId = String(params.threadId);
-        const settings = this.#threadSettings.get(threadId) ?? { cwd: null, sandbox: null };
+        const settings = this.#threadSettings.get(threadId) ?? { cwd: null, sandbox: null, config: undefined };
         if (typeof params.cwd === "string") settings.cwd = params.cwd;
         if (typeof params.sandboxPolicy === "object" && params.sandboxPolicy !== null) {
           settings.sandbox = params.sandboxPolicy as Json;
         }
         this.#threadSettings.set(threadId, settings);
-        this.turns.push({ threadId, turnId, ...settings });
+        this.turns.push({ threadId, turnId, cwd: settings.cwd, sandbox: settings.sandbox });
         return { turn: { id: turnId, status: "inProgress", items: [], error: null } };
       }
       case "turn/steer": {
@@ -449,6 +451,7 @@ export class FakeCodex {
       threadId,
       turnId,
       input,
+      config: this.#threadSettings.get(threadId)?.config,
       item: (item, phase = "completed") => {
         if (phase === "completed") {
           const index = stored.items.findIndex((entry) => entry.id === item.id);

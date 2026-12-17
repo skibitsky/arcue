@@ -1,5 +1,6 @@
 import type { SceneDescription, Material as SceneMaterial } from "@arcue/scene";
 import { describeParts, visibleMeshes } from "@arcue/scene";
+import { stripScene } from "@arcue/scene/testing";
 import type { Camera, Group, Material, Scene, WebGLRenderer } from "three";
 import {
   MeshBasicMaterial,
@@ -10,7 +11,6 @@ import {
   Vector3,
 } from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { stripScene } from "../math/test-fixture";
 import { facesCamera, resolveAnchor } from "./anchor-points";
 import { SEE_THROUGH_CUTOFF } from "./materials";
 import type { MeshRuntime } from "./model";

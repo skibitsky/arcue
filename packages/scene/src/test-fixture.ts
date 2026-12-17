@@ -1,5 +1,6 @@
-import type { SceneDescription } from "@arcue/scene";
-import { SCENE_SPACE, topologyFingerprint } from "@arcue/scene";
+import { topologyFingerprint } from "./fingerprint";
+import type { SceneDescription } from "./scene";
+import { SCENE_SPACE } from "./source";
 
 const HALF_TURN_Z = Math.SQRT1_2;
 

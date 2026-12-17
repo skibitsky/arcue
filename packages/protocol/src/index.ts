@@ -16,6 +16,7 @@ export type {
   ChatStatus,
   ChatStepTool,
   ChatSummary,
+  ComparisonStart,
 } from "./agents";
 export {
   ARCUE_CHAT_HIDDEN_TOOLS,
@@ -31,9 +32,11 @@ export {
   chatChangeSchema,
   chatIdSchema,
   chatItemSchema,
+  chatMessageIdSchema,
   chatModelSchema,
   chatStateSchema,
   chatSummarySchema,
+  comparisonStartSchema,
 } from "./agents";
 export type { FrameRange, TimeSelection } from "./anchors";
 export {

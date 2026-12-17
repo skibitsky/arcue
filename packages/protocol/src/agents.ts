@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cameraAnchorSchema, indexSchema } from "./anchors";
 import { commentIdSchema } from "./assets";
 
 /** The agents Arcue can talk to. Each one runs as its own program on the person's computer. */
@@ -117,11 +118,23 @@ const itemIdSchema = z.string().min(1);
 /** The id of a chat: "chat_" and a lowercase ULID. A window picks it for a new chat, which starts with its first message. */
 export const chatIdSchema = z.string().regex(/^chat_[0-9a-hjkmnp-tv-z]{26}$/);
 
+/** Stable within a chat, including before the provider acknowledges the turn. */
+export const chatMessageIdSchema = z.string().regex(/^arcue:user:[\w-]{1,64}$/);
+
+/** The model and view at Send. A later report or queued delivery must not change the comparison. */
+export const comparisonStartSchema = z.object({
+  version: z.string().min(1),
+  clip: z.string().min(1).nullable(),
+  frame: indexSchema,
+  camera: cameraAnchorSchema,
+});
+export type ComparisonStart = z.output<typeof comparisonStartSchema>;
+
 /**
  * The version of a chat's head and blocks in Arcue's database. A build that adds a chat item kind or a field raises it,
  * so that an older build leaves a newer chat as it is instead of dropping what it can't read.
  */
-export const CHAT_FORMAT = 3;
+export const CHAT_FORMAT = 4;
 
 /** What a step did, which picks its icon. */
 export const chatStepToolSchema = z.enum(["command", "edit", "search", "tool", "image", "think", "other"]);
@@ -146,6 +159,7 @@ export const chatItemSchema = z.discriminatedUnion("kind", [
      * no model was on screen.
      */
     asset: z.string().min(1).optional(),
+    comparison: comparisonStartSchema.optional(),
   }),
   z.object({ kind: z.literal("agent"), id: itemIdSchema, text: z.string() }),
   /**

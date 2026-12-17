@@ -163,7 +163,7 @@ export function ChatPanel({
       retry: () => {
         const review = session?.state.get().review ?? null;
         const comments = review ? queuedComments(review).map((comment) => comment.id) : [];
-        void chat.send(shown, "Continue", "now", comments);
+        void chat.send(shown, "Continue", "now", comments, session?.comparisonStart());
       },
       restart: () => {
         const last = chat.state.get().chat?.items.findLast((item) => item.kind === "user");
@@ -1046,6 +1046,7 @@ const Composer = memo(function Composer({
       sent,
       when,
       drafts.map((comment) => comment.id),
+      session?.comparisonStart(),
     );
     if (!taken) store.returnDraft(chatId, sent);
   };

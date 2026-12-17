@@ -1,5 +1,7 @@
-import type { Clip, Mesh, SceneNode, Track } from "@arcue/scene";
+import type { Clip, Track } from "./clip";
 import { composeInto, multiplyInto } from "./mat4";
+import type { Mesh } from "./mesh";
+import type { SceneNode } from "./node";
 
 export interface PoseScene {
   nodes: readonly SceneNode[];

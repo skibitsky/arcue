@@ -1,4 +1,12 @@
-import type { AssetStatus, AssetSummary, Comment, ReviewCandidate, ReviewFile, ViewState } from "@arcue/protocol";
+import type {
+  AssetStatus,
+  AssetSummary,
+  Comment,
+  QueryArgs,
+  ReviewCandidate,
+  ReviewFile,
+  ViewState,
+} from "@arcue/protocol";
 import { ArcueError } from "@arcue/protocol";
 import type { SceneDescription, SceneDiff } from "@arcue/scene";
 import { diffScenes } from "@arcue/scene";
@@ -9,6 +17,7 @@ import type { EarlierReview } from "./relink";
 import type { ReviewSession } from "./review-session";
 import type { ReviewLocation } from "./review-store";
 import { compositionFilePath } from "./review-store";
+import { resolveTime } from "./scene-lookup";
 import { Serial } from "./serial";
 import { type ChatCause, TURN_GRACE_MS } from "./version-history";
 
@@ -30,7 +39,7 @@ export interface Retry {
 /** How many earlier versions an asset keeps for `view.compare`, besides the one on screen. */
 export const HELD_VERSIONS = 3;
 
-/** How many ended agent turns on an asset it keeps besides those that run, so a late write still finds its turn. */
+/** Keep at least this many ended turns, and all turns still in the grace period. */
 const TURNS_KEPT = 8;
 
 /** Where to show an asset in its tab, as `asset.open` asks. */
@@ -166,12 +175,6 @@ export class OpenAsset {
   }
 
   /**
-   * The version on screen when the agent started on the person's latest message. It stays held while the agent writes
-   * the file several times, so a comparison shows the change as a whole.
-   */
-  #baseline: string | null = null;
-
-  /**
    * The composition file Arcue itself last wrote, by its id, or null where Arcue removed it, and when, until a version
    * shows that file: that version is Arcue's own change, unless another of its files was written later.
    */
@@ -181,45 +184,52 @@ export class OpenAsset {
    * The latest agent turns on the asset, of every chat that works on it, oldest first: when each started, and when it
    * ended, or null while it runs.
    */
-  #turns: { cause: ChatCause; startedAt: number; endedAt: number | null }[] = [];
+  #turns: { cause: ChatCause; baseline: string | null; startedAt: number; endedAt: number | null }[] = [];
 
-  /**
-   * An agent started a turn at `startedAt`: a version whose files were written from then until it ends, and a little
-   * while after, is the turn's change. Ends the chat's turn before it, and holds the version on screen as the one a
-   * comparison starts from, until the next turn.
-   */
-  startTurn(cause: ChatCause, startedAt: number): void {
+  /** A message id is unique within its chat. A new turn ends only that chat's preceding turn. */
+  startTurn(cause: ChatCause, startedAt: number, baseline: string | null): void {
     for (const turn of this.#turns) {
       if (turn.cause.chat === cause.chat && turn.endedAt === null) turn.endedAt = startedAt;
     }
-    const others = this.#turns.filter((turn) => turn.cause.message !== cause.message);
+    const others = this.#turns.filter((turn) => turn.cause.chat !== cause.chat || turn.cause.message !== cause.message);
     const ended = others.filter((turn) => turn.endedAt !== null).slice(-TURNS_KEPT);
     this.#turns = [
-      ...others.filter((turn) => turn.endedAt === null || ended.includes(turn)),
-      { cause, startedAt, endedAt: null },
+      ...others.filter(
+        (turn) => turn.endedAt === null || startedAt - turn.endedAt <= TURN_GRACE_MS || ended.includes(turn),
+      ),
+      { cause, baseline, startedAt, endedAt: null },
     ];
-    this.#baseline = this.version;
+  }
+
+  /** Compatibility for unscoped callers. An agent uses chat.comparison, even after this tab closes. */
+  get #baseline(): string | null {
+    const active = this.#turns.filter((turn) => turn.endedAt === null);
+    if (active.length > 1) return null;
+    return (active[0] ?? this.#turns.at(-1))?.baseline ?? null;
   }
 
   /** The turn for the message ended. */
-  endTurn(message: string, nowMs: number): void {
+  endTurn(cause: ChatCause, nowMs: number): void {
     for (const turn of this.#turns) {
-      if (turn.cause.message === message && turn.endedAt === null) turn.endedAt = nowMs;
+      if (turn.cause.chat === cause.chat && turn.cause.message === cause.message && turn.endedAt === null) {
+        turn.endedAt = nowMs;
+      }
     }
   }
 
   /**
-   * The turn a version comes from, by when its files were last written: of the turns that had started by then and had
-   * not ended long before, the latest to start. Null for a version written while no agent worked on the model.
+   * File timestamps cannot distinguish writers in different chats. Within one chat, a new turn ends the
+   * previous turn's grace period.
    */
   turnAt(writtenMs: number): ChatCause | null {
-    let found: { cause: ChatCause; startedAt: number } | null = null;
+    let found: ChatCause | null = null;
     for (const turn of this.#turns) {
       if (writtenMs < turn.startedAt) continue;
       if (turn.endedAt !== null && writtenMs - turn.endedAt > TURN_GRACE_MS) continue;
-      if (found === null || turn.startedAt >= found.startedAt) found = turn;
+      if (found && found.chat !== turn.cause.chat) return null;
+      found = turn.cause;
     }
-    return found?.cause ?? null;
+    return found;
   }
 
   get summary(): AssetSummary {
@@ -237,7 +247,8 @@ export class OpenAsset {
     if (this.held.size > 0) {
       summary.earlierVersions = [...this.held.keys()].reverse();
       summary.exportedAt = Object.fromEntries(this.#exportedAt);
-      if (this.#baseline !== null && this.held.has(this.#baseline)) summary.baseline = this.#baseline;
+      const baseline = this.#baseline;
+      if (baseline !== null && this.held.has(baseline)) summary.baseline = baseline;
     }
     return summary;
   }
@@ -252,10 +263,7 @@ export class OpenAsset {
       this.held.delete(version);
       this.held.delete(this.version);
       this.held.set(this.version, this.scene);
-      for (const id of this.held.keys()) {
-        if (this.held.size <= HELD_VERSIONS) break;
-        if (id !== this.#baseline) this.held.delete(id);
-      }
+      this.#trimHeld();
     }
     this.held.delete(version);
     this.version = version;
@@ -269,7 +277,7 @@ export class OpenAsset {
 
   /**
    * Holds an earlier version read back from its copies, for comparisons, letting go of the least recent one when it
-   * holds more than `HELD_VERSIONS`, though never of the baseline.
+   * holds more than `HELD_VERSIONS`, preferring to keep the starting versions of running turns.
    */
   hold(version: string, scene: SceneDescription, exportedAt: string | null): void {
     if (version === this.version) return;
@@ -277,15 +285,22 @@ export class OpenAsset {
     this.held.delete(version);
     this.held.set(version, scene);
     if (exportedAt !== null) this.#exportedAt.set(version, exportedAt);
-    for (const id of this.held.keys()) {
-      if (this.held.size <= HELD_VERSIONS) break;
-      if (id !== this.#baseline && id !== version) {
-        this.held.delete(id);
-        this.#exportedAt.delete(id);
-      }
-    }
+    this.#trimHeld(version);
     for (const [key, entry] of this.#diffs) {
       if (!this.#holds(entry.from) || !this.#holds(entry.to)) this.#diffs.delete(key);
+    }
+  }
+
+  /** A turn can always request an evicted scene by id from the history, subject to the user's retention limits. */
+  #trimHeld(requested?: string): void {
+    if (this.held.size <= HELD_VERSIONS) return;
+    const keep = new Set(this.#turns.filter((turn) => turn.endedAt === null).map((turn) => turn.baseline));
+    keep.add(this.#baseline);
+    const candidates = [...this.held.keys()].filter((id) => id !== requested);
+    for (const id of candidates.sort((a, b) => Number(keep.has(a)) - Number(keep.has(b)))) {
+      if (this.held.size <= HELD_VERSIONS) break;
+      this.held.delete(id);
+      this.#exportedAt.delete(id);
     }
   }
 
@@ -294,10 +309,19 @@ export class OpenAsset {
     return this.#holds(version);
   }
 
-  /** What changed from one version on screen or held to another, measured once per pair. */
-  diffOf(from: string, to: string | undefined): { from: string; to: string; diff: SceneDiff } {
+  /** Cache the rest heatmap per pair. Never retain a full set of vertex distances for every animation frame. */
+  diffOf(
+    from: string,
+    to: string | undefined,
+    pose?: QueryArgs<"scene.diff">["pose"],
+  ): { from: string; to: string; diff: SceneDiff } {
     const older = this.sceneOf(from);
     const newer = this.sceneOf(to);
+    if (pose) {
+      resolveTime(older.scene, { kind: "frame", ...pose });
+      resolveTime(newer.scene, { kind: "frame", ...pose });
+      return { from: older.version, to: newer.version, diff: diffScenes(older.scene, newer.scene, pose) };
+    }
     const key = `${older.version} ${newer.version}`;
     const known = this.#diffs.get(key);
     if (known) return known;

@@ -34,15 +34,15 @@ Run `pnpm install --frozen-lockfile` on Node 24, then `pnpm verify` for the loca
 
 | What changed | Start here | Evidence |
 |---|---|---|
-| Desktop agent chat | `pnpm verify desktop chat-overlap` | [Electron scenario](apps/desktop/e2e/chat-overlap.e2e.ts), pin and prompt, MCP render, restored messages, timings and outcomes |
+| Desktop agent chat and comparisons | `pnpm verify desktop chat` | [Electron scenario](apps/desktop/e2e/chat-overlap.e2e.ts), pin, overlapping edits and questions, before/after renders, restart and timing |
 | File opening, windows, restart | `pnpm verify desktop smoke` | [Nine independently selectable cases](apps/desktop/e2e/smoke.e2e.ts) with fresh data and copied samples |
 | Shared controls and timeline | `pnpm dev`, then [Walk at frame 12](http://localhost:5173/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12) | Browser screenshot or trace at the affected pose. The same query opens the PR preview. |
 | Picking, cameras and rendering | `pnpm verify viewport` | Screenshots and checks under `packages/viewport/dev/out/` |
 | Chat ownership and recovery | `pnpm verify chat recovery` | [Bounded model](tools/verification/ChatRecovery.tla) and [implementation replay](packages/core/src/chat-recovery.test.ts) |
 
-The desktop chat scenario builds both programs, launches a temporary profile with [fake Codex](packages/platform-node/dev/fake-codex-server.ts) and disables updates and Blender discovery. It needs no account. One chat waits for an answer while another finishes. A separate client checks the actual server configuration received by the fixture, retrieves the pin image and renders the requested frame. The replies and agent actions are scripted. The app, file import, MCP, SQLite history and relaunch are real.
+The desktop chat scenario builds both programs and launches a temporary profile with [fake Codex](apps/desktop/e2e/edit-codex.ts), updates off and Blender discovery disabled. It needs no account or Blender installation. The fixture edits a copy of the animated beetle and calls the configured desktop MCP server. A second chat inspects the file between two 10 mm saves. The first chat must see the full 20 mm change at its original frame and camera. A separate edit lifts only frame 12 of the walk by 25 mm. The test reopens SQLite history after relaunch, rejects a stale comparison and repeats the render.
 
-Open `apps/desktop/test-results/chat-overlap/` after the run. Compare `before.png`, `question.png`, `overlap.png` and `restored.png` with `round.json`, its PNG and `frame-12.png`. Read `result.json` for click-to-visible time as observed by the driver, `report.md` for turn timing and `trace.json` for individual events. The first turn includes the wait for the test to answer. Compare timing samples on the same renderer and machine. CI retains `desktop-chat-evidence` for seven days.
+In `apps/desktop/test-results/chat-overlap/`, open `body.png` and `animation.png` for the split views. Each also has `-before.png` and `-after.png` renders. Check `comparisons.json` for turn and version IDs, vertex counts, pin coordinates and replay differences. `round.json` records the original pin. Read `result.json` for click-to-visible timing, `report.md` for turn timing and `trace.json` for individual events. The first turn includes the wait for the test to answer. Compare timings on the same renderer and machine. CI retains `desktop-chat-evidence` for seven days.
 
 For browser suites, install Chromium once with `pnpm --filter @arcue/web exec playwright install chromium`. The desktop verification commands use Xvfb on Linux without a display. For updates, run the full desktop suite.
 

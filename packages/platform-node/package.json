@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./import-worker": "./src/import-worker.ts",
     "./session-env": "./src/session-env.ts",
+    "./test/fake-codex": "./dev/fake-codex-server.ts",
     "./test": "./src/test-cores.ts"
   },
   "scripts": {

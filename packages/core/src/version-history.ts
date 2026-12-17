@@ -140,7 +140,7 @@ export class VersionHistory {
   /**
    * Plans the change that puts `version` on screen, with the reviews lock held: none when the log's newest change ends
    * at it already. A version that comes during the turn of the newest change moves that change on, or drops it when
-   * the turn brought the model back to where it started.
+   * the turn brought the model back to where it started. Preserve an intermediate version a message starts from.
    */
   async plan(
     writer: ReviewWriter,
@@ -148,6 +148,7 @@ export class VersionHistory {
     read: PreparedVersion,
     cause: KnownCause | null,
     holds: (version: string) => boolean,
+    startsComparison: (version: string) => boolean,
   ): Promise<PlannedChange | null> {
     const location = writer.location;
     const folder = changesFolder(location);
@@ -159,10 +160,12 @@ export class VersionHistory {
     const sameTurn =
       cause?.kind === "chat" &&
       latest?.cause.kind === "chat" &&
+      latest.cause.chat === cause.chat &&
       latest.cause.message === cause.message &&
       latest.from !== null &&
       last !== undefined &&
-      parseChange(last)?.id === latest.id;
+      parseChange(last)?.id === latest.id &&
+      !startsComparison(latest.to);
     if (sameTurn && latest.from === version) {
       let undo: () => Promise<void> = async () => undefined;
       return {
