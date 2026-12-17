@@ -35,6 +35,7 @@ Run `pnpm install --frozen-lockfile` on Node 24, then `pnpm verify` for the loca
 | What changed | Start here | Evidence |
 |---|---|---|
 | Desktop agent chat | `pnpm verify desktop chat-overlap` | [Electron scenario](apps/desktop/e2e/chat-overlap.e2e.ts), pin and prompt, MCP render, restored messages, timings and outcomes |
+| Desktop viewport latency | `pnpm verify desktop viewport` | [Electron scenario](apps/desktop/e2e/viewport.e2e.ts), pin, save, paint, scrub, orbit and reload during fake Codex streaming |
 | File opening, windows, restart | `pnpm verify desktop smoke` | [Nine independently selectable cases](apps/desktop/e2e/smoke.e2e.ts) with fresh data and copied samples |
 | Shared controls and timeline | `pnpm dev`, then [Walk at frame 12](http://localhost:5173/?sample=stone-striker&clip=StoneResonatorRig%7CWalk&frame=12) | Browser screenshot or trace at the affected pose. The same query opens the PR preview. |
 | Picking, cameras and rendering | `pnpm verify viewport` | Screenshots and checks under `packages/viewport/dev/out/` |
@@ -43,6 +44,12 @@ Run `pnpm install --frozen-lockfile` on Node 24, then `pnpm verify` for the loca
 The desktop chat scenario builds both programs, launches a temporary profile with [fake Codex](packages/platform-node/dev/fake-codex-server.ts) and disables updates and Blender discovery. It needs no account. One chat waits for an answer while another finishes. A separate client checks the actual server configuration received by the fixture, retrieves the pin image and renders the requested frame. The replies and agent actions are scripted. The app, file import, MCP, SQLite history and relaunch are real.
 
 Open `apps/desktop/test-results/chat-overlap/` after the run. Compare `before.png`, `question.png`, `overlap.png` and `restored.png` with `round.json`, its PNG and `frame-12.png`. Read `result.json` for click-to-visible time as observed by the driver, `report.md` for turn timing and `trace.json` for individual events. The first turn includes the wait for the test to answer. Compare timing samples on the same renderer and machine. CI retains `desktop-chat-evidence` for seven days.
+
+The desktop viewport scenario copies the beetle and Stone Striker into a temporary project. It needs no account or Blender installation. Open `apps/desktop/test-results/viewport/` or the seven-day CI artifact `desktop-viewport-evidence`. The `*-first.png` files show the first matching canvas draw under load. The window screenshots include the controls and pins. Compare the frame 5 capture with the live scrub to frame 20.
+
+`result.json` separates the first interaction in a fresh profile, three warm repeats and the streaming run. `readyMs` runs from the input timestamp until both the GPU fence and the next animation frame after the matching draw or pin placement have been observed. It estimates readiness before display. Reload starts just before file replacement. `trace.json` records the view, source targets and individual stages. Nested times overlap. `reload-pick.json` checks that a hit on the outgoing mesh cannot attach to the incoming version.
+
+CI checks the geometry, rendered colors, blocking GPU reads and buffer resizes. For a timing comparison on the same machine, keep a copy of `result.json` and run `ARCUE_VIEWPORT_BASELINE=/absolute/path/to/result.json pnpm verify desktop viewport`. The driver requires matching hardware, renderer, pixel ratio and viewport dimensions. It flags a regression only if all three warm repeats exceed the slowest reference sample by more than the reference spread or one 60 Hz frame, whichever is larger.
 
 For browser suites, install Chromium once with `pnpm --filter @arcue/web exec playwright install chromium`. The desktop verification commands use Xvfb on Linux without a display. For updates, run the full desktop suite.
 

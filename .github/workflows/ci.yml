@@ -131,6 +131,14 @@ jobs:
       - name: Let Electron's sandbox create the user namespaces it runs in
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: xvfb-run -a pnpm --filter @arcue/desktop test:e2e
+      - name: Save viewport frames, input timings and GPU reads
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-viewport-evidence
+          path: apps/desktop/test-results/viewport/
+          retention-days: 7
+          if-no-files-found: error
       - name: Save chat state, screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

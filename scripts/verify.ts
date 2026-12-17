@@ -12,6 +12,11 @@ const routes = [
     proof: "two chats, MCP render, restart and session report",
   },
   {
+    name: "desktop viewport",
+    args: ["--filter", "@arcue/desktop", "test:e2e", "e2e/viewport.e2e.ts"],
+    proof: "input to rendered frame, picking accuracy and GPU reads",
+  },
+  {
     name: "desktop smoke",
     args: ["--filter", "@arcue/desktop", "test:e2e", "e2e/smoke.e2e.ts"],
     proof: "file open, tabs, reconnect and restore",
@@ -34,6 +39,7 @@ if (!route) {
   const args = headless ? ["-a", "pnpm", ...route.args] : route.args;
   const run = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
   if (route.name === "desktop chat-overlap") console.log("Evidence in apps/desktop/test-results/chat-overlap/");
+  if (route.name === "desktop viewport") console.log("Evidence in apps/desktop/test-results/viewport/");
   if (run.error) throw run.error;
   process.exitCode = run.status ?? 1;
 }
