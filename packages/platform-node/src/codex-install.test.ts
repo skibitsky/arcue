@@ -146,7 +146,7 @@ describe("installCodex", () => {
     expect(failure).toBeInstanceOf(AgentInstallError);
     expect(failure).toMatchObject({
       reason: "other",
-      message: "The Codex download didn't match the version Arcue expects.",
+      message: "The ChatGPT download didn't match the version Arcue expects.",
     });
     expect(await readdir(folder)).toEqual([]);
   });
@@ -171,7 +171,7 @@ describe("installCodex", () => {
     });
     await expect(
       installCodex({ folder, fetch: serving(archive, { status: 503 }).fetch, release, platform: "linux-x64" }),
-    ).rejects.toMatchObject({ reason: "network", message: "The npm registry answered 503 for Codex." });
+    ).rejects.toMatchObject({ reason: "network", message: "The download server answered 503." });
     await expect(
       installCodex({
         folder,
@@ -180,7 +180,7 @@ describe("installCodex", () => {
         platform: "linux-x64",
         stallMs: 50,
       }),
-    ).rejects.toMatchObject({ reason: "network", message: "The Codex download stopped: It stopped receiving data." });
+    ).rejects.toMatchObject({ reason: "network", message: "The ChatGPT download stopped: It stopped receiving data." });
     expect(await readdir(folder)).toEqual([]);
   });
 
@@ -200,6 +200,25 @@ describe("installCodex", () => {
     setTimeout(() => controller.abort(), 20);
     await expect(installing).rejects.toMatchObject({ reason: "network" });
     expect(progress).toEqual([null]);
+  });
+
+  it("places nothing when asked to stop once the download arrived", async () => {
+    const folder = await tempFolder();
+    const archive = codexPackage();
+    const controller = new AbortController();
+    const installing = installCodex({
+      folder,
+      fetch: serving(archive).fetch,
+      release: releaseOf(archive),
+      platform: "linux-x64",
+      signal: controller.signal,
+      progress: (fraction) => {
+        if (fraction === 1) controller.abort();
+      },
+    });
+    await expect(installing).rejects.toMatchObject({ reason: "network", message: "The download stopped." });
+    expect(await readdir(folder)).toEqual([]);
+    expect(await installedCodex(folder, "linux-x64")).toEqual([]);
   });
 
   it("stops at once, without reaching the registry, when asked to before the download starts", async () => {
@@ -269,7 +288,7 @@ describe("installCodex", () => {
 
   it("refuses a platform Codex has no build for", async () => {
     await expect(installCodex({ folder: await tempFolder(), platform: "freebsd-x64" })).rejects.toThrow(
-      "Codex doesn't run on this computer.",
+      "ChatGPT doesn't run on this computer.",
     );
   });
 });

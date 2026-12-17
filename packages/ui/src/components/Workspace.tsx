@@ -2,7 +2,7 @@ import type { ConnectionState } from "@arcue/protocol";
 import type { CreateViewport } from "@arcue/viewport";
 import { Tooltip } from "radix-ui";
 import type { ReactNode } from "react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { handleCopyKey, handleShortcut, isChatKey } from "../shortcuts";
 import { watchSlowness } from "../slowness";
 import { keepSpinnersInStep } from "../spinners";
@@ -23,6 +23,8 @@ import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
 import type { TabDragHandlers, TabFileActions } from "./TitleBar";
 import { panelDomId, TitleBar, tabDomId } from "./TitleBar";
+import type { WelcomeHost } from "./Welcome";
+import { Welcome } from "./Welcome";
 
 export interface WorkspaceProps extends TabDragHandlers {
   store: WorkspaceStore;
@@ -59,9 +61,18 @@ export interface WorkspaceProps extends TabDragHandlers {
    * whose native Edit menu takes those keys turns it off, so one key press never undoes twice.
    */
   historyKeys?: boolean;
+  /**
+   * Shows the first-run setup, Blender and an agent, until the person finished it, where the core looks for Blender and
+   * runs agents.
+   */
+  welcome?: WelcomeHost;
 }
 
 const systemNow = () => new Date();
+/** How long the window waits for the core to say whether the first-run setup shows before it shows the workspace. */
+const WELCOME_WAIT_MS = 4000;
+/** How long the first-run setup takes to fade out. */
+const WELCOME_LEAVE_MS = 320;
 const NO_FILE_ACTIONS: TabFileActions = {};
 
 /** The Workspace window: tab strip, and for the active asset the toolbar, 3D view, timeline, comments and status. */
@@ -97,12 +108,15 @@ export function Workspace(props: WorkspaceProps) {
   }, [store]);
 
   const agents = useSelect(store.agents.state, (state) => (state.providers?.length ?? 0) > 0);
+  const welcome = useWelcome(store, props.welcome !== undefined);
+  const [leaving, setLeaving] = useState(false);
+  store.setupShowing = welcome !== "none";
   const chatOpen = useSelect(store.state, (state) => state.chatOpen);
   const activeAsset = activeTab?.kind === "asset" ? store.session(activeTab.id) : null;
   const toggleFocus = useRef(false);
 
   useEffect(() => {
-    if (!agents) return;
+    if (!agents || welcome !== "none") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isChatKey(event)) return;
       event.preventDefault();
@@ -110,7 +124,20 @@ export function Workspace(props: WorkspaceProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [store, agents]);
+  }, [store, agents, welcome]);
+
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => setLeaving(false), WELCOME_LEAVE_MS);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+
+  const start = () => {
+    setLeaving(true);
+    void store.finishSetup().then((done) => {
+      if (!done) setLeaving(false);
+    });
+  };
 
   const toggle = agents ? <ChatToggle store={store} open={chatOpen} focus={toggleFocus} /> : null;
   const end =
@@ -124,7 +151,7 @@ export function Workspace(props: WorkspaceProps) {
   return (
     <Tooltip.Provider delayDuration={420} skipDelayDuration={500}>
       <div className={toggle ? "arcue-window has-agents" : "arcue-window"}>
-        <div className="window-row">
+        <div className="window-row" hidden={welcome !== "none"}>
           <div className="window-main">
             <TitleBar
               store={store}
@@ -169,12 +196,41 @@ export function Workspace(props: WorkspaceProps) {
           </div>
           {toggle && chatOpen ? <ChatPanel store={store} session={activeAsset} toggle={toggle} now={now} /> : null}
         </div>
+        {props.welcome && (welcome === "show" || leaving) ? (
+          <Welcome store={store} host={props.welcome} leaving={leaving} onStart={start} />
+        ) : null}
         <ToastView store={store} />
         <CopySheet store={store} />
         {agents ? <SettingsDialog store={store} /> : null}
       </div>
     </Tooltip.Provider>
   );
+}
+
+/**
+ * Whether the window shows the first-run setup: "show" until the person finished it, where the core looks for Blender
+ * and runs agents; "wait" while the core hasn't said, briefly, so the workspace doesn't flash before it; "none" else.
+ * Once shown, it stays until the person finishes it.
+ */
+function useWelcome(store: WorkspaceStore, enabled: boolean): "none" | "wait" | "show" {
+  const settings = useSelect(store.state, (state) => state.settings);
+  const blender = useSelect(store.blender.state, (view) => view.setup);
+  const blenderLoaded = useSelect(store.blender.state, (view) => view.loaded);
+  const providers = useSelect(store.agents.state, (state) => state.providers);
+  const [gaveUp, setGaveUp] = useState(false);
+  const shown = useRef(false);
+  const known = settings !== null && blenderLoaded && providers !== null;
+  useEffect(() => {
+    if (!enabled || known) return;
+    const timer = setTimeout(() => setGaveUp(true), WELCOME_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [enabled, known]);
+  if (!enabled || settings?.setupDone === true) return "none";
+  if (shown.current) return "show";
+  if (!known) return gaveUp ? "none" : "wait";
+  if (blender === null || providers.length === 0) return "none";
+  shown.current = true;
+  return "show";
 }
 
 /**

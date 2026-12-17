@@ -3,8 +3,12 @@ import { constants as fsConstants } from "node:fs";
 import { access, mkdir, open, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir, constants as osConstants, setPriority, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
-import type { BlenderHost, BlenderInstall } from "@arcue/core";
+import { type BlenderHost, type BlenderInstall, BlenderInstallError, type BlenderOffer } from "@arcue/core";
 import { ArcueError } from "@arcue/protocol";
+import { type BlenderUnpacker, blenderPlatform, installBlender, partialBlenderBytes } from "./blender-install";
+import { BLENDER_RELEASE, type BlenderRelease } from "./blender-release";
+import type { Fetch } from "./codex-install";
+import { acquireFileLock } from "./file-lock";
 import { renameWithRetry } from "./rename-retry";
 
 /** Runs a system program for what it prints; null when it can't start, fails, or takes too long. */
@@ -20,6 +24,8 @@ export interface BlenderSearch {
   run: ProgramRunner;
   /** Folders whose Blenders don't count, such as temporary folders anyone may write to, by their real paths. */
   ignored: readonly string[];
+  /** The folder Arcue downloads Blender into, whose installs count first. */
+  arcue?: string;
 }
 
 /** A Blender found on this computer, with what tells it apart and whether it changed since. */
@@ -266,7 +272,8 @@ async function candidates(search: BlenderSearch): Promise<string[]> {
   const program = platform === "win32" ? "blender.exe" : "blender";
   const separator = platform === "win32" ? ";" : ":";
   const pathFolders = (env.PATH ?? env.Path ?? "").split(separator).filter((folder) => isAbsolute(folder));
-  const found = pathFolders.map((folder) => join(folder, program));
+  const found = search.arcue === undefined ? [] : await arcueInstalls(search.arcue, platform);
+  found.push(...pathFolders.map((folder) => join(folder, program)));
   if (platform === "darwin") {
     for (const folder of [system("Applications"), join(home, "Applications")]) found.push(...(await appsIn(folder)));
     for (const steam of await steamLibraries([join(home, "Library", "Application Support", "Steam")])) {
@@ -318,6 +325,18 @@ async function candidates(search: BlenderSearch): Promise<string[]> {
     );
     unpacked.push(system("opt"), system("usr", "local"), system("usr", "local", "share"));
     found.push(...(await unpackedIn(unpacked, program)));
+  }
+  return found;
+}
+
+/** The programs of the Blenders Arcue downloaded, each in a folder named as blender.org names its download. */
+async function arcueInstalls(folder: string, platform: NodeJS.Platform): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of await folders(folder)) {
+    if (!/^blender-\d/.test(name)) continue;
+    const install = join(folder, name);
+    if (platform === "darwin") found.push(await programAt(join(install, "Blender.app"), "darwin"));
+    else found.push(join(install, platform === "win32" ? "blender.exe" : "blender"));
   }
   return found;
 }
@@ -473,8 +492,13 @@ export function runProgram(command: string, args: readonly string[], env: NodeJS
 }
 
 interface Remembered extends FoundBlender {
-  /** An agent found it; a search doesn't, so later searches keep it while it is still Blender. */
+  /**
+   * An agent found it, Arcue downloaded it or the person showed Arcue where it is, which a search may not find, so later
+   * searches keep it while it is still Blender. Builds before Arcue downloaded Blender keep only these.
+   */
   byAgent?: boolean;
+  /** The person showed Arcue where it is, so later searches keep it while it is still Blender. */
+  byPerson?: boolean;
 }
 
 /** What `blender.json` remembers, or null when it holds something else. */
@@ -490,10 +514,18 @@ function rememberedIn(text: string): Remembered[] | null {
   const remembered: Remembered[] = [];
   for (const entry of installs as unknown[]) {
     if (typeof entry !== "object" || entry === null) return null;
-    const { path, version, key, size, modifiedMs, byAgent } = entry as Record<string, unknown>;
+    const { path, version, key, size, modifiedMs, byAgent, byPerson } = entry as Record<string, unknown>;
     if (typeof path !== "string" || typeof version !== "string" || typeof key !== "string") return null;
     if (typeof size !== "number" || typeof modifiedMs !== "number") return null;
-    remembered.push({ path, version, key, size, modifiedMs, ...(byAgent === true ? { byAgent } : {}) });
+    remembered.push({
+      path,
+      version,
+      key,
+      size,
+      modifiedMs,
+      ...(byAgent === true ? { byAgent } : {}),
+      ...(byPerson === true ? { byPerson } : {}),
+    });
   }
   return remembered;
 }
@@ -511,9 +543,21 @@ export interface NodeBlenderHostOptions {
   /** How long a search counts before `installs` starts another in the background. Defaults to 10 minutes. */
   freshMs?: number;
   now?: () => number;
+  /** How the download of Blender reaches the internet, such as Electron's `net.fetch`. */
+  fetch?: Fetch;
+  /** The Blender Arcue downloads; the pinned release by default. */
+  release?: BlenderRelease;
+  /** The computer Arcue downloads Blender for, as `${process.platform}-${process.arch}` names it. */
+  downloadPlatform?: string;
+  /** Unpacks the download; the system's own tools by default. */
+  unpack?: BlenderUnpacker;
 }
 
 const FRESH_MS = 10 * 60_000;
+const NO_BUILDS: Readonly<Record<string, string>> = {
+  "linux-arm64": "Blender has no download for Linux on Arm.",
+  "darwin-x64": "Blender has no download for Macs with Intel chips.",
+};
 const STORE_BLENDER =
   "This is the Microsoft Store's Blender, which runs scripts without printing anything and returns before it ends. Ask the person to install Blender from blender.org.";
 
@@ -528,7 +572,15 @@ export class NodeBlenderHost implements BlenderHost {
   readonly #freshMs: number;
   readonly #now: () => number;
   readonly #searchPath: (() => Promise<string>) | null;
+  /** Where Arcue downloads Blender, or null without a data folder. */
+  readonly #downloads: string | null;
+  readonly #fetch: Fetch | undefined;
+  readonly #release: BlenderRelease;
+  readonly #downloadPlatform: string;
+  readonly #unpack: BlenderUnpacker | undefined;
   #installs: Remembered[] | null = null;
+  /** The real path of the folder Arcue downloads Blender to, which installs' keys use, once it exists. */
+  #realDownloads: string | null = null;
   #loading: Promise<void> | null = null;
   #searching: Promise<void> | null = null;
   #checking: Promise<Remembered[]> | null = null;
@@ -540,12 +592,18 @@ export class NodeBlenderHost implements BlenderHost {
   constructor(options: NodeBlenderHostOptions = {}) {
     const env = options.env ?? process.env;
     this.#file = options.dataFolder ? join(options.dataFolder, "agents", "blender.json") : null;
+    this.#downloads = options.dataFolder ? join(options.dataFolder, "blender") : null;
+    this.#fetch = options.fetch;
+    this.#release = options.release ?? BLENDER_RELEASE;
+    this.#downloadPlatform = options.downloadPlatform ?? `${process.platform}-${process.arch}`;
+    this.#unpack = options.unpack;
     this.#log = options.log ?? (() => undefined);
     this.#search = {
       platform: process.platform,
       env,
       root: "/",
       run: (command, args) => runProgram(command, args, env),
+      ...(this.#downloads === null ? {} : { arcue: this.#downloads }),
       ...options.search,
       ignored: options.search?.ignored ?? null,
     };
@@ -568,10 +626,76 @@ export class NodeBlenderHost implements BlenderHost {
     this.#checking ??= this.#check(this.#installs).finally(() => {
       this.#checking = null;
     });
-    return (await this.#checking).map(({ path, version }) => ({ path, version }));
+    return (await this.#checking).map((install) => this.#described(install));
   }
 
-  async remember(given: string, outside: readonly string[] = []): Promise<BlenderInstall> {
+  /** Resolves once the search running now ends, after the first search when none ran yet. */
+  async searched(): Promise<void> {
+    await this.#loaded();
+    if (this.#searching !== null) await this.#searching;
+    else if (this.#installs === null) await this.#searchAgain();
+  }
+
+  get offer(): BlenderOffer | null {
+    const platform = blenderPlatform(this.#downloadPlatform);
+    if (this.#downloads === null || platform === null) return null;
+    return { version: this.#release.version, bytes: this.#release.files[platform].bytes };
+  }
+
+  get noOffer(): string | null {
+    if (this.offer !== null) return null;
+    if (this.#downloads === null) return "Arcue can't download Blender here.";
+    return NO_BUILDS[this.#downloadPlatform] ?? "Blender has no download for this computer.";
+  }
+
+  async partial(): Promise<number> {
+    if (this.#downloads === null) return 0;
+    return partialBlenderBytes(this.#downloads, this.#release, this.#downloadPlatform);
+  }
+
+  /**
+   * Downloads the pinned Blender into Arcue's own folder, one download at a time on this computer, and knows it from
+   * then on.
+   */
+  async install(options: {
+    progress(received: number, total: number): void;
+    signal: AbortSignal;
+  }): Promise<BlenderInstall> {
+    const folder = this.#downloads;
+    if (folder === null) throw new BlenderInstallError("unsupported", "Arcue can't download Blender here.");
+    const unlock = await lockDownloads(folder);
+    try {
+      const program = await installBlender({
+        folder,
+        progress: options.progress,
+        signal: options.signal,
+        release: this.#release,
+        platform: this.#downloadPlatform,
+        ...(this.#fetch ? { fetch: this.#fetch } : {}),
+        ...(this.#unpack ? { unpack: this.#unpack } : {}),
+      });
+      const described = await describeBlender(program, await this.#searchIn());
+      if (described === null) {
+        throw new BlenderInstallError("other", "The Blender download isn't the build Arcue expects.");
+      }
+      const found: Remembered = { ...described, byAgent: true };
+      this.#realDownloads = await realpath(folder).catch(() => null);
+      await this.#loaded();
+      this.#installs = merged([...(this.#installs ?? []).filter((install) => install.key !== found.key), found]);
+      if (this.#searching !== null) this.#rememberedSince.push(found);
+      await this.#save();
+      this.#log(`Arcue downloaded Blender ${found.version} to ${found.path}`);
+      return this.#described(found);
+    } finally {
+      await unlock();
+    }
+  }
+
+  async remember(
+    given: string,
+    outside: readonly string[] = [],
+    by: "agent" | "person" = "agent",
+  ): Promise<BlenderInstall> {
     const path = given.trim().replace(/^(["'])(.*)\1$/, "$2");
     const platform = this.#search.platform;
     if (!isAbsolute(path)) throw new ArcueError("invalid-input", "Give Blender's absolute path.");
@@ -598,13 +722,25 @@ export class NodeBlenderHost implements BlenderHost {
     }
     await this.#loaded();
     const known = this.#installs?.find((install) => install.key === found.key && install.version === found.version);
-    if (known !== undefined) return { path: known.path, version: known.version };
-    const remembered: Remembered = { ...found, byAgent: true };
+    if (known !== undefined && (by === "agent" || known.byPerson)) return this.#described(known);
+    const remembered: Remembered =
+      by === "person" ? { ...(known ?? found), byAgent: true, byPerson: true } : { ...found, byAgent: true };
     this.#installs = merged([...(this.#installs ?? []).filter((install) => install.key !== found.key), remembered]);
     if (this.#searching !== null) this.#rememberedSince.push(remembered);
     await this.#save();
-    this.#log(`Arcue remembers Blender ${found.version} at ${found.path}, which an agent found`);
-    return { path: found.path, version: found.version };
+    this.#log(
+      `Arcue remembers Blender ${found.version} at ${found.path}, which ${by === "person" ? "the person showed it" : "an agent found"}`,
+    );
+    return this.#described(remembered);
+  }
+
+  /** An install as callers see it, with where Arcue got it from. */
+  #described(install: Remembered): BlenderInstall {
+    const downloads = [this.#downloads, this.#realDownloads].filter((folder) => folder !== null);
+    const work = { ...this.#search, ignored: downloads };
+    const source =
+      downloads.length > 0 && ignored(install.key, work) ? "downloaded" : install.byPerson ? "located" : undefined;
+    return { path: install.path, version: install.version, ...(source ? { source } : {}) };
   }
 
   /** Stops writing what it finds until `find` is called again, as when the core stops. */
@@ -640,8 +776,9 @@ export class NodeBlenderHost implements BlenderHost {
   }
 
   #loaded(): Promise<void> {
-    this.#loading ??= this.#read().then((remembered) => {
+    this.#loading ??= this.#read().then(async (remembered) => {
       if (remembered !== null && this.#installs === null) this.#installs = remembered;
+      if (this.#downloads !== null) this.#realDownloads ??= await realpath(this.#downloads).catch(() => null);
     });
     return this.#loading;
   }
@@ -681,12 +818,13 @@ export class NodeBlenderHost implements BlenderHost {
       if (this.#installs === null) this.#installs = [];
       return;
     }
-    const byAgent = await this.#stillBlender(
-      [...(this.#installs ?? []), ...((await this.#read()) ?? []), ...this.#rememberedSince],
-      found,
-      search,
-    );
-    const next = merged([...found, ...byAgent]);
+    const earlier = [...(this.#installs ?? []), ...((await this.#read()) ?? []), ...this.#rememberedSince];
+    const kept = await this.#stillBlender(earlier, found, search);
+    const shown = new Set(earlier.filter((install) => install.byPerson).map((install) => install.key));
+    const next = merged([
+      ...found.map((install) => (shown.has(install.key) ? { ...install, byPerson: true } : install)),
+      ...kept,
+    ]);
     const text = (list: readonly BlenderInstall[]) =>
       list.map((install) => `${install.version} ${install.path}`).join("\n");
     if (text(next) !== text(this.#installs ?? [])) {
@@ -698,7 +836,10 @@ export class NodeBlenderHost implements BlenderHost {
     await this.#save();
   }
 
-  /** The installs agents found that a search didn't, described again from their files, while they are Blender. */
+  /**
+   * The installs agents found or the person showed Arcue that a search didn't, described again from their files, while
+   * they are Blender.
+   */
   async #stillBlender(
     installs: readonly Remembered[],
     found: readonly FoundBlender[],
@@ -706,9 +847,15 @@ export class NodeBlenderHost implements BlenderHost {
   ): Promise<Remembered[]> {
     const kept: Remembered[] = [];
     for (const install of installs) {
-      if (!install.byAgent || [...found, ...kept].some((other) => other.key === install.key)) continue;
+      if (!install.byAgent && !install.byPerson) continue;
+      if ([...found, ...kept].some((other) => other.key === install.key)) continue;
       const now = await describeBlender(install.path, search).catch(() => null);
-      if (now !== null) kept.push({ ...now, byAgent: true });
+      if (now === null) continue;
+      kept.push({
+        ...now,
+        ...(install.byAgent ? { byAgent: true } : {}),
+        ...(install.byPerson ? { byPerson: true } : {}),
+      });
     }
     return kept;
   }
@@ -724,6 +871,20 @@ export class NodeBlenderHost implements BlenderHost {
     } catch (error) {
       this.#log(`Arcue couldn't remember where Blender is in ${file}: ${String(error)}`);
     }
+  }
+}
+
+/** Takes the download folder for one download at a time, from any Arcue on this computer. */
+async function lockDownloads(folder: string): Promise<() => Promise<void>> {
+  try {
+    await mkdir(folder, { recursive: true });
+    return await acquireFileLock(join(folder, ".download.lock"), { timeoutMs: 0, label: "the Blender download" });
+  } catch (error) {
+    if (error instanceof ArcueError && error.code === "timeout") {
+      throw new BlenderInstallError("other", "Arcue is getting Blender in another window already.");
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new BlenderInstallError("other", `Arcue can't write to its data folder: ${message}`);
   }
 }
 

@@ -46,6 +46,7 @@ import {
 import type { SceneDescription, SceneNode } from "@arcue/scene";
 import { findNode, materialSlots, splitMemberPath } from "@arcue/scene";
 import { AssetKeys } from "./asset-keys";
+import { BlenderSetupService } from "./blender-setup";
 import { changesFolder, changesNewestFirst } from "./change-log";
 import { blockedBy, type ChatAsset, ChatService, type SentRound } from "./chat";
 import { describeHistory, describeScreen, names, sceneFacts } from "./chat-context";
@@ -292,11 +293,17 @@ export class ArcueCore {
   readonly #providers = new Map<AgentProviderId, AgentProvider>();
   /** Agents whose sign-in `agent.connect` started, which become connected once it ends. */
   readonly #connecting = new Set<AgentProviderId>();
-  /** Agents that `agent.connect` or `agent.signOut` is setting up, whose sign-in the settings don't choose meanwhile. */
-  readonly #settingUp = new Set<AgentProviderId>();
+  /**
+   * Agents that `agent.connect` or `agent.signOut` is setting up, whose sign-in the settings don't choose meanwhile, by
+   * how many setups run.
+   */
+  readonly #settingUp = new Map<AgentProviderId, number>();
+  /** The setups `agent.connect` runs for each agent before a sign-in, which `agent.cancelInstall` stops. */
+  readonly #preparing = new Map<AgentProviderId, Set<AbortController>>();
   /** Agents whose sign-in `agent.connect` is starting. */
   readonly #startingSignIn = new Set<AgentProviderId>();
   readonly #chats: ChatService;
+  readonly #blenderSetup: BlenderSetupService;
   /** Arcue's own database, where the host keeps one; null in a browser. */
   #database: ArcueDatabase | null = null;
   /** The chats of the database, as this core reads and writes them. */
@@ -414,6 +421,12 @@ export class ArcueCore {
       removed: (chatId) => this.registry.emit("chat.removed", { chatId }),
       onError: (error) => this.#onError(error),
     });
+    this.#blenderSetup = new BlenderSetupService({
+      host: options.platform.agents?.blender ?? null,
+      emit: (setup) => this.registry.emit("blender.changed", { setup }),
+      log,
+      locate: (path) => this.#chats.locateBlender(path),
+    });
     this.#registerHandlers();
   }
 
@@ -483,6 +496,7 @@ export class ArcueCore {
    */
   dispose(): void {
     this.#chats.dispose();
+    this.#blenderSetup.dispose();
     this.#platform.agents?.blender?.dispose?.();
     this.#looks.dispose();
     this.#history.dispose();
@@ -703,7 +717,11 @@ export class ArcueCore {
           await provider.useOwnSignIn(this.#ownSignIn(args.provider));
         });
       }),
-      registry.handleCommand("agent.connect", (args) => this.#connect(args.provider)),
+      registry.handleCommand("agent.connect", (args) => this.#connect(args.provider, args.signIn)),
+      registry.handleCommand("agent.cancelInstall", async (args) => {
+        for (const stop of this.#preparing.get(args.provider) ?? []) stop.abort();
+        await this.#agent(args.provider, async (provider) => provider.cancelInstall());
+      }),
       registry.handleCommand("agent.configure", async (args) => {
         const provider = this.#providers.get(args.provider);
         if (!provider) throw new ArcueError("unavailable", "Agents don't run here. Use the Arcue desktop app to chat.");
@@ -751,6 +769,10 @@ export class ArcueCore {
         await this.#agent(args.provider, (provider) => provider.restart());
       }),
       registry.handleCommand("blender.remember", (args) => this.#chats.rememberBlender(args.path)),
+      registry.handleQuery("blender.setup", async () => ({ setup: await this.#blenderSetup.current() })),
+      registry.handleCommand("blender.download", () => this.#blenderSetup.download()),
+      registry.handleCommand("blender.cancelDownload", () => this.#blenderSetup.cancelDownload()),
+      registry.handleCommand("blender.locate", (args) => this.#blenderSetup.locate(args.path)),
       registry.handleQuery("chat.get", (args) => {
         const state = this.#chats.get(args.chatId);
         const key = state.model?.asset;
@@ -1070,11 +1092,23 @@ export class ArcueCore {
 
   /**
    * Gets the agent ready to chat: downloads its program when it can and needs to, then takes the account it is signed
-   * in to, or starts a sign-in that `#settleConnect` finishes.
+   * in to, or starts a sign-in that `#settleConnect` finishes. Without `signIn` it stops before a sign-in, so that the
+   * window asks for one with its own button, and after a download the person stopped.
    */
-  #connect(id: AgentProviderId): Promise<{ url: string | null }> {
+  #connect(id: AgentProviderId, signIn = true): Promise<{ url: string | null }> {
     return this.#settingUpAgent(id, async (provider) => {
-      let status = await readied(provider);
+      const stop = new AbortController();
+      const preparing = this.#preparing.get(id) ?? new Set();
+      this.#preparing.set(id, preparing.add(stop));
+      let status: AgentStatus;
+      try {
+        status = await readied(provider, stop.signal);
+      } finally {
+        preparing.delete(stop);
+        if (preparing.size === 0 && this.#preparing.get(id) === preparing) this.#preparing.delete(id);
+      }
+      if (stop.signal.aborted) return { url: null };
+      if (!signIn && (status.state === "signed-out" || status.state === "signing-in")) return { url: null };
       if (status.state === "signed-out" && !status.ownSignIn) {
         await provider.useOwnSignIn(true);
         status = await readied(provider);
@@ -1114,10 +1148,10 @@ export class ArcueCore {
     const id = status.provider;
     this.#connecting.delete(id);
     if (status.state !== "ready") return;
-    this.#settingUp.add(id);
+    const release = this.#holdSetUp(id);
     this.#agentSettings(id, { connected: true, ownSignIn: status.ownSignIn || undefined })
       .catch(this.#onError)
-      .finally(() => this.#settingUp.delete(id));
+      .finally(release);
   }
 
   /**
@@ -1129,10 +1163,8 @@ export class ArcueCore {
     if (status.state !== "ready" || status.ownSignIn || this.#stopping) return;
     if (this.#connecting.has(id) || this.#settingUp.has(id)) return;
     if (this.#settings.current.agents?.[id]?.connected !== undefined) return;
-    this.#settingUp.add(id);
-    this.#agentSettings(id, { connected: true })
-      .catch(this.#onError)
-      .finally(() => this.#settingUp.delete(id));
+    const release = this.#holdSetUp(id);
+    this.#agentSettings(id, { connected: true }).catch(this.#onError).finally(release);
   }
 
   /**
@@ -1165,12 +1197,25 @@ export class ArcueCore {
     id: AgentProviderId,
     task: (provider: AgentProvider) => Promise<Result>,
   ): Promise<Result> {
-    this.#settingUp.add(id);
+    const release = this.#holdSetUp(id);
     try {
       return await this.#agent(id, task);
     } finally {
-      this.#settingUp.delete(id);
+      release();
     }
+  }
+
+  /** Counts one more setup of the agent until the returned function is called. */
+  #holdSetUp(id: AgentProviderId): () => void {
+    this.#settingUp.set(id, (this.#settingUp.get(id) ?? 0) + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const left = (this.#settingUp.get(id) ?? 1) - 1;
+      if (left > 0) this.#settingUp.set(id, left);
+      else this.#settingUp.delete(id);
+    };
   }
 
   /** Changes one agent's settings, keeping what `change` leaves out. */
@@ -3038,10 +3083,15 @@ function usedUp(status: AgentStatus, now: number): boolean {
   return status.usage?.windows.some((window) => window.usedPercent >= 100 && until(window.resetsAt)) ?? false;
 }
 
-/** Where the agent stands once it runs: started again after it gave up, and downloaded when missing or outdated. */
-async function readied(provider: AgentProvider): Promise<AgentStatus> {
+/**
+ * Where the agent stands once it runs: started again after it gave up, and downloaded when missing or outdated. Once
+ * `stop` aborts, it goes no further.
+ */
+async function readied(provider: AgentProvider, stop?: AbortSignal): Promise<AgentStatus> {
   let status = await provider.check();
+  if (stop?.aborted) return status;
   if (status.state === "failed") status = await provider.restart();
+  if (stop?.aborted) return status;
   if ((status.state === "missing" || status.state === "outdated") && status.installable) {
     status = await provider.install();
   }

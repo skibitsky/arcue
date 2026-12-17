@@ -191,6 +191,10 @@ export class WindowHost {
   }
 
   #menu(command: MenuCommand): void {
+    if (this.store.setupShowing) {
+      if ((command === "undo" || command === "redo") && this.#options.inTextField?.()) this.#bridge.editText(command);
+      return;
+    }
     if (command === "undo" || command === "redo") {
       this.#history(command);
       return;

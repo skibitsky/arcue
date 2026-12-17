@@ -1056,14 +1056,14 @@ const Composer = memo(function Composer({
   });
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!isPromptKey(event)) return;
+      if (!isPromptKey(event) || store.setupShowing) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) promptKey.current();
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, []);
+  }, [store]);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent;
     if (native.isComposing) return;

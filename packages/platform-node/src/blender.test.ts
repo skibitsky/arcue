@@ -1,9 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type BlenderSearch, findBlenders, NodeBlenderHost, type ProgramRunner } from "./blender";
+import {
+  type BlenderSearch,
+  findBlenders,
+  NodeBlenderHost,
+  type NodeBlenderHostOptions,
+  type ProgramRunner,
+} from "./blender";
+import { BLENDER_RELEASE, type BlenderRelease } from "./blender-release";
 
 const folders: string[] = [];
 const hosts: NodeBlenderHost[] = [];
@@ -307,8 +315,9 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
     const file = join(data, "agents", "blender.json");
     let searches = 0;
     let gate: Promise<void> = Promise.resolve();
-    const host = (run = runner()) => {
+    const host = (run = runner(), extra: Partial<NodeBlenderHostOptions> = {}) => {
       const made = new NodeBlenderHost({
+        ...extra,
         dataFolder: data,
         search: {
           platform: more.platform ?? "linux",
@@ -537,5 +546,108 @@ describe.skipIf(process.platform === "win32")("NodeBlenderHost", () => {
     );
     await expect(windows.host().remember(store)).rejects.toThrow("Microsoft Store's Blender");
     await expect(windows.host().remember("//server/share/Blender/blender.exe")).rejects.toThrow("own drives");
+  });
+
+  /** A download that stands for blender.org's, and how to unpack it as its Linux archive unpacks. */
+  function download(): Partial<NodeBlenderHostOptions> & { requests: string[] } {
+    const bytes = Buffer.from("not really Blender");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const url = "https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz";
+    const release: BlenderRelease = {
+      version: "5.2.6",
+      files: { ...BLENDER_RELEASE.files, "linux-x64": { url, sha256, bytes: bytes.length } },
+    };
+    const requests: string[] = [];
+    return {
+      requests,
+      release,
+      downloadPlatform: "linux-x64",
+      fetch: async (requested) => {
+        requests.push(requested);
+        return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+      },
+      unpack: async (_archive, into) => {
+        await unpacked(join(into, "blender-5.2.6-linux-x64"), "5.2");
+      },
+    };
+  }
+
+  it("downloads Blender into its own folder only when asked, and finds it there after a restart", async () => {
+    const test = await setup();
+    const options = download();
+    const host = test.host(runner(), options);
+    host.find();
+    await knows(host, []);
+    expect(host.offer).toEqual({ version: "5.2.6", bytes: 18 });
+    expect(host.noOffer).toBeNull();
+    expect(options.requests).toEqual([]);
+
+    const progress: number[] = [];
+    const controller = new AbortController();
+    const installed = await host.install({
+      progress: (received) => progress.push(received),
+      signal: controller.signal,
+    });
+    const path = join(test.data, "blender", "blender-5.2.6-linux-x64", "blender");
+    expect(installed).toEqual({ path, version: "5.2.6", source: "downloaded" });
+    expect(progress.at(-1)).toBe(18);
+    expect(await host.installs()).toEqual([{ path, version: "5.2.6", source: "downloaded" }]);
+    expect(await host.partial()).toBe(0);
+    expect(JSON.parse(await test.saved())).toMatchObject({ installs: [{ path, byAgent: true }] });
+
+    await rm(test.file);
+    const later = test.host();
+    later.find();
+    await later.searched();
+    expect(await later.installs()).toEqual([{ path, version: "5.2.6", source: "downloaded" }]);
+  });
+
+  it("says when there is nothing to download for this computer", async () => {
+    const test = await setup();
+    const arm = test.host(runner(), { downloadPlatform: "linux-arm64" });
+    expect(arm.offer).toBeNull();
+    expect(arm.noOffer).toBe("Blender has no download for Linux on Arm.");
+    await expect(
+      arm.install({ progress: () => undefined, signal: new AbortController().signal }),
+    ).rejects.toMatchObject({ reason: "unsupported" });
+    const nowhere = new NodeBlenderHost({ search: { ignored: [] } });
+    hosts.push(nowhere);
+    expect(nowhere.offer).toBeNull();
+    expect(nowhere.noOffer).toBe("Arcue can't download Blender here.");
+  });
+
+  it("keeps a Blender the person showed it through later searches, also one a search finds", async () => {
+    const test = await setup();
+    const shown = await unpacked(join(test.root, "mnt", "tools", "b42"), "4.2");
+    const found = await unpacked(join(test.home, "blender-5.3.1-linux-x64"), "5.3");
+    const host = test.host();
+    host.find();
+    await knows(host, [{ path: found, version: "5.3.1" }]);
+
+    await expect(host.remember(shown, [], "person")).resolves.toEqual({
+      path: shown,
+      version: "4.2",
+      source: "located",
+    });
+    await expect(host.remember(found, [], "person")).resolves.toEqual({
+      path: found,
+      version: "5.3.1",
+      source: "located",
+    });
+    await expect(
+      host.remember(join(test.home, "work", "blender"), [join(test.home, "work")], "person"),
+    ).rejects.toThrow("can't tell");
+    expect(JSON.parse(await test.saved()).installs).toEqual([
+      expect.objectContaining({ path: found, byAgent: true, byPerson: true }),
+      expect.objectContaining({ path: shown, byAgent: true, byPerson: true }),
+    ]);
+
+    const later = test.host();
+    later.find();
+    await later.searched();
+    expect(await later.installs()).toEqual([
+      { path: found, version: "5.3.1", source: "located" },
+      { path: shown, version: "4.2", source: "located" },
+    ]);
   });
 });

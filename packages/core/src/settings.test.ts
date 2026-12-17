@@ -25,6 +25,7 @@ const UNSET: FileValues = {
   authorName: null,
   versionHistory: { maxVersionsPerModel: null, maxMegabytesPerModel: null },
   agents: { codex: { model: null, effort: null, connected: null, ownSignIn: null } },
+  setupDone: null,
 };
 
 /** What the file holds once written: every setting Arcue knows, null when unset, with `values` over them. */
@@ -294,13 +295,17 @@ describe("settings.json with comments", () => {
             // sign-in of its other apps on this computer. Arcue sets it.
             "ownSignIn": null
           }
-        }
+        },
+
+        // true once you finished setting up Blender and an agent when Arcue first started. Set it to null to see that
+        // setup again.
+        "setupDone": null
       }
       "
     `);
     const lines = text.split("\n");
     const keys = lines.flatMap((line, index) => (/^\s*"\w+": /.test(line) ? [index] : []));
-    expect(keys).toHaveLength(11);
+    expect(keys).toHaveLength(12);
     for (const index of keys) expect(lines[index - 1]).toMatch(/^\s*\/\/ /);
     await expect(onDisk(platform)).resolves.toEqual(UNSET);
   });

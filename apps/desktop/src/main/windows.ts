@@ -54,6 +54,23 @@ const DEFAULT_SIZE = { width: 1440, height: 900 };
 const MODEL_FILTER = { name: "Models", extensions: ASSET_EXTENSIONS.map((extension) => extension.slice(1)) };
 const IMAGE_FILTER = { name: "Images", extensions: IMAGE_FILE_EXTENSIONS.map((extension) => extension.slice(1)) };
 const CLOSE_TIMEOUT_MS = 5000;
+
+/** The open dialog for the Blender the person has: its app on macOS, its program on Windows, any file on Linux. */
+export function blenderDialog(platform: NodeJS.Platform): Electron.OpenDialogOptions {
+  const title = "Locate Blender";
+  if (platform === "darwin") {
+    return {
+      title,
+      defaultPath: "/Applications",
+      properties: ["openFile"],
+      filters: [{ name: "Apps", extensions: ["app"] }],
+    };
+  }
+  if (platform === "win32") {
+    return { title, properties: ["openFile"], filters: [{ name: "Programs", extensions: ["exe"] }] };
+  }
+  return { title, properties: ["openFile"] };
+}
 const CASCADE = 28;
 
 const emptyTabs = (): WindowTabs => ({ tabs: [], active: null });
@@ -355,6 +372,12 @@ export class WindowManager {
     );
   }
 
+  /** The open dialog for the Blender the person has: its app on macOS, its program elsewhere. */
+  async #pickBlender(parent: BrowserWindow): Promise<string | null> {
+    const [path] = await this.#showOpenDialog(parent, blenderDialog(process.platform));
+    return path ?? null;
+  }
+
   async #showOpenDialog(parent: BrowserWindow | null, options: Electron.OpenDialogOptions): Promise<string[]> {
     const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
     return result.canceled ? [] : result.filePaths;
@@ -415,6 +438,10 @@ export class WindowManager {
       const entry = this.#sender(event);
       const kind = fileKindSchema.safeParse(payload);
       return entry && kind.success ? this.#pickViewFiles(entry.window, kind.data) : [];
+    });
+    ipcMain.handle(channels.pickBlender, async (event) => {
+      const entry = this.#sender(event);
+      return entry ? this.#pickBlender(entry.window) : null;
     });
     ipcMain.handle(channels.revealFile, async (event, payload: unknown) => {
       const entry = this.#sender(event);

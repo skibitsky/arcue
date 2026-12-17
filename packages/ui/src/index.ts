@@ -4,6 +4,7 @@ export type { IconName } from "./components/Icon";
 export { Icon } from "./components/Icon";
 export type { TabDragHandlers, TabFileActions } from "./components/TitleBar";
 export { TAB_DRAG_TYPE } from "./components/TitleBar";
+export type { WelcomeHost } from "./components/Welcome";
 export type { WorkspaceProps } from "./components/Workspace";
 export { Workspace } from "./components/Workspace";
 export type { ImageUrls } from "./image-urls";

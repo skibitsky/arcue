@@ -63,6 +63,7 @@ const storedSettingsSchema = z
     authorName: settingsSchema.shape.authorName.catch(undefined),
     versionHistory: storedVersionHistorySchema,
     agents: storedAgentsSchema,
+    setupDone: settingsSchema.shape.setupDone.catch(undefined),
   } satisfies { [Key in keyof Settings]-?: z.ZodType })
   .transform((settings): Settings => definedOnly(settings));
 
@@ -249,6 +250,9 @@ const SETTING_NOTES: Notes<Settings> = {
   agents:
     "The agents that chat beside the model, by name. Arcue sets connected and ownSignIn as you sign in and out: " +
     "leave those two as they are.",
+  setupDone:
+    "true once you finished setting up Blender and an agent when Arcue first started. Set it to null to see that " +
+    "setup again.",
 };
 
 const VERSION_HISTORY_NOTES: Notes<VersionHistorySettings> = {
@@ -301,6 +305,7 @@ function settingsFileText(settings: Settings, file: Record<string, unknown>): st
         ...unknownEntries(agents, agentProviderIdSchema.options),
       ],
     },
+    { key: "setupDone", note: SETTING_NOTES.setupDone, value: settings.setupDone },
   ];
   return formatJsonc(FILE_NOTE, [...entries, ...unknownEntries(file, Object.keys(SETTING_NOTES))]);
 }

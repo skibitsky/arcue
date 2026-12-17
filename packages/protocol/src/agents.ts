@@ -96,6 +96,8 @@ export const agentStatusSchema = z.object({
   installable: z.boolean(),
   /** How much of the program has downloaded while it installs, from 0 to 1; null when the size is not known yet. */
   progress: z.number().min(0).max(1).nullable(),
+  /** How many bytes the program's download takes, while it installs and the size is known. */
+  downloadBytes: z.number().int().positive().optional(),
   /** True when the running program is the copy Arcue downloaded, not one installed on the computer. */
   bundled: z.boolean(),
   /**

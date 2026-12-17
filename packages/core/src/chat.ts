@@ -1764,6 +1764,16 @@ export class ChatService {
     return blender.remember(path, this.#workFolders());
   }
 
+  /**
+   * Keeps a Blender the person showed Arcue, beside those Arcue knows. Never one in a folder agents change files in,
+   * where an agent could change it.
+   */
+  locateBlender(path: string): Promise<BlenderInstall> {
+    const blender = this.#blender;
+    if (blender === null) return Promise.reject(new ArcueError("unavailable", "Arcue doesn't look for Blender here."));
+    return blender.remember(path, this.#workFolders(), "person");
+  }
+
   /** The folders chats' agents change files in: each model's repository, or its folder outside one. */
   #workFolders(): string[] {
     const data = this.#options.platform.appDataDir;

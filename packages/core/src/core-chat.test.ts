@@ -1,3 +1,4 @@
+import { AgentInstallError } from "@arcue/agents";
 import { FakeRpcError } from "@arcue/agents/testing";
 import type { ChatItem, EventPayload } from "@arcue/protocol";
 import { CHAT_FORMAT } from "@arcue/protocol";
@@ -220,6 +221,56 @@ describe("agents", () => {
     expect(await connected()).toEqual({ connected: true, ownSignIn: true });
     expect(test.starts.at(-1)).toBe(true);
     expect(test.fakes.slice(0, 1).flatMap((fake) => fake.calls("account/login/start"))).toHaveLength(0);
+  });
+
+  it("stops before a sign-in when the window asks, so the person starts it with their own click", async () => {
+    const test = await setup({ signedIn: false, connected: false });
+    await expect(test.window.client.execute("agent.connect", { provider: "codex", signIn: false })).resolves.toEqual({
+      url: null,
+    });
+    await test.settle();
+    expect(test.fakes.flatMap((fake) => fake.calls("account/login/start"))).toHaveLength(0);
+    expect((await test.window.client.query("agent.status", {})).providers[0]).toMatchObject({ state: "signed-out" });
+    expect((await test.window.client.query("settings.get", {})).agents?.codex).toBeUndefined();
+
+    const { url } = await test.window.client.execute("agent.connect", { provider: "codex" });
+    expect(url).toMatch(/^https:\/\/auth\.openai\.com\//);
+  });
+
+  it("stops a setup the person cancels, and says so when ChatGPT is still missing after its download", async () => {
+    let finish = () => {};
+    const test = await setup({
+      connected: false,
+      missing: true,
+      install: ({ signal }) =>
+        new Promise<void>((resolve, reject) => {
+          finish = resolve;
+          signal.addEventListener("abort", () => reject(new AgentInstallError("network", "The download stopped.")));
+        }),
+    });
+    const installing = async () => {
+      for (let tries = 0; tries < 200; tries++) {
+        const [status] = (await test.window.client.query("agent.status", {})).providers;
+        if (status?.state === "installing") return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error("The download never started.");
+    };
+
+    const cancelled = test.window.client.execute("agent.connect", { provider: "codex", signIn: false });
+    await installing();
+    await test.window.client.execute("agent.cancelInstall", { provider: "codex" });
+    await expect(cancelled).resolves.toEqual({ url: null });
+    expect((await test.window.client.query("agent.status", {})).providers[0]).toMatchObject({
+      state: "missing",
+      problem: null,
+    });
+
+    const finished = test.window.client.execute("agent.connect", { provider: "codex", signIn: false });
+    await installing();
+    finish();
+    await expect(finished).rejects.toThrow();
+    expect((await test.window.client.query("settings.get", {})).agents?.codex).toBeUndefined();
   });
 
   it("asks for the chosen model on each turn, and for the default one by name once the person goes back to it", async () => {

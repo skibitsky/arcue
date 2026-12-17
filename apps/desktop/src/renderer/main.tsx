@@ -9,6 +9,7 @@ import { handlingMessage, inTextField, Workspace } from "@arcue/ui";
 import { createViewport } from "@arcue/viewport";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import logo from "../../../../assets/branding/png/arcue-256.png";
 import { CORE_PORT_MESSAGE } from "../shared/ipc";
 import { UpdateButton } from "./UpdateButton";
 import { WindowHost } from "./window-host";
@@ -58,6 +59,8 @@ function revealLabel(userAgent: string): string {
   return "Open containing folder";
 }
 
+const welcome = { logo, locateBlender: () => bridge.pickBlender() };
+
 const fileActions = {
   rename: true,
   reveal: { label: revealLabel(navigator.userAgent), run: (path: string) => void host.revealFile(path) },
@@ -78,6 +81,7 @@ createRoot(root).render(
       onTabDrop={(assetId, index) => void host.moveHere(assetId, index)}
       historyKeys={false}
       fileActions={fileActions}
+      welcome={welcome}
     />
   </StrictMode>,
 );

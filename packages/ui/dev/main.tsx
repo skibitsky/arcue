@@ -3,7 +3,7 @@ import "../src/tokens.css";
 import "../src/base.css";
 import "../src/workspace.css";
 import "./dev.css";
-import type { AgentStatus } from "@arcue/protocol";
+import type { AgentStatus, BlenderSetup } from "@arcue/protocol";
 import type { ViewportOptions } from "@arcue/viewport";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,6 +13,8 @@ import { devChatModelGone, devChats } from "./chat-seeds";
 import { FakeCoreClient } from "./fake-core";
 import { FakeViewport } from "./fake-viewport";
 import { STONE_RESONATOR_PATH } from "./sample-data";
+
+const LOGO = new URL("../../../assets/branding/png/arcue-256.png", import.meta.url).href;
 
 const params = new URLSearchParams(location.search);
 const CODEX: AgentStatus = {
@@ -48,9 +50,45 @@ const CODEX: AgentStatus = {
     },
   ],
 };
+/**
+ * The first-run welcome: `?welcome` with nothing set up, `?welcome=found` with Blender found, `?welcome=ready` with
+ * both ready, and `?welcome=nobuild` where blender.org has no Blender for the computer.
+ */
+const welcome = params.get("welcome");
+const BLENDER_OFFER = { version: "5.2.6", bytes: 386_000_000 };
+const WELCOME_BLENDER: BlenderSetup =
+  welcome === "found" || welcome === "ready"
+    ? {
+        state: "found",
+        installs: [{ path: "/Applications/Blender.app", version: "5.2.6", source: "found" }],
+        download: BLENDER_OFFER,
+        received: null,
+        problem: null,
+      }
+    : {
+        state: "missing",
+        installs: [],
+        download: welcome === "nobuild" ? null : BLENDER_OFFER,
+        received: null,
+        problem: null,
+      };
+const WELCOME_CODEX: AgentStatus =
+  welcome === "ready"
+    ? CODEX
+    : { ...CODEX, state: "missing", version: null, account: null, usage: null, models: [], bundled: false };
 const client = new FakeCoreClient({
   catalog: sampleCatalog,
   loadDelayMs: 250,
+  ...(welcome !== null
+    ? {
+        agents: [WELCOME_CODEX],
+        settings: { coordinates: "y-up", agents: { codex: { connected: welcome === "ready" } } },
+        chats: [],
+        blender: WELCOME_BLENDER,
+        simulateSetup: true,
+        replyDelayMs: 2500,
+      }
+    : {}),
   ...(params.has("agents")
     ? {
         agents: [CODEX],
@@ -66,6 +104,11 @@ const store = createWorkspaceStore({ client });
 client.connectWindow(store.handleRequest);
 
 const createViewport = (options: ViewportOptions) => new FakeViewport(options);
+
+async function pickBlender(): Promise<string | null> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return "/Applications/Blender 4.5.app";
+}
 
 function WindowLights() {
   return (
@@ -88,6 +131,7 @@ createRoot(root).render(
           createViewport={createViewport}
           samples={SAMPLES}
           windowControls={<WindowLights />}
+          {...(welcome !== null ? { welcome: { logo: LOGO, locateBlender: pickBlender } } : {})}
           onOpenFile={() => store.notify({ message: "The harness has no file picker. Open a sample.", kind: "info" })}
           onDropFiles={(files) =>
             store.notify({ message: `Dropped ${files.map((file) => file.name).join(", ")}`, kind: "info" })
@@ -106,7 +150,7 @@ declare global {
 window.arcue = { store, client };
 
 async function start() {
-  if (params.has("empty")) return;
+  if (params.has("empty") || welcome !== null) return;
   await client.execute("asset.open", { path: SAMPLES[1].path });
   await client.execute("asset.open", { path: SAMPLES[2].path });
   const { assetId } = await client.execute("asset.open", {

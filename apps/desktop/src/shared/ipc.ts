@@ -15,6 +15,7 @@ export const channels = {
   reportTabs: "arcue:report-tabs",
   openDialog: "arcue:open-dialog",
   pickFiles: "arcue:pick-files",
+  pickBlender: "arcue:pick-blender",
   openPaths: "arcue:open-paths",
   adoptTab: "arcue:adopt-tab",
   tabDragEnd: "arcue:tab-drag-end",
@@ -58,6 +59,9 @@ export const menuCommandSchema = z.enum(["new-tab", "close-tab", "undo", "redo"]
 export const textEditSchema = z.enum(["undo", "redo"]);
 
 export const openDialogResultSchema = z.array(pathSchema);
+
+/** The Blender the person picked in the open dialog, or null when they cancelled. */
+export const pickBlenderResultSchema = pathSchema.nullable();
 
 /** What the open dialog offers when a file is added to a view: models, or images for a texture slot. */
 export const fileKindSchema = z.enum(["model", "image"]);
@@ -108,6 +112,8 @@ export interface DesktopBridge {
   openDialog(): Promise<string[]>;
   /** Shows the open dialog for files to add to a view: several models, or one image. */
   pickFiles(kind: FileKind): Promise<string[]>;
+  /** Shows the open dialog for Blender's app or program; the path picked, or null when the person cancelled. */
+  pickBlender(): Promise<string | null>;
   onOpenPaths(listener: (paths: string[]) => void): () => void;
   /** Asks this window to take an asset's tab from the window that shows it. */
   onAdoptTab(listener: (assetId: string) => void): () => void;

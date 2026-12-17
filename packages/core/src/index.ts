@@ -1,3 +1,4 @@
+export { BlenderInstallError } from "./blender-setup";
 export type { ArcueCoreOptions } from "./core";
 export { ArcueCore } from "./core";
 export { ManualClock } from "./manual-clock";
@@ -8,6 +9,7 @@ export type {
   AgentHost,
   BlenderHost,
   BlenderInstall,
+  BlenderOffer,
   Clock,
   Database,
   DirectoryEntry,

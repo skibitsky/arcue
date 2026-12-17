@@ -11,6 +11,7 @@ import {
 } from "./agents";
 import { indexSchema } from "./anchors";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
+import { blenderSetupSchema } from "./blender";
 import { changeEntrySchema } from "./changes";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
 import type { QueryDefinition } from "./definitions";
@@ -78,6 +79,12 @@ export const queries = {
       "Where each agent this host runs stands: installed, signed in, its usage and any problem. Empty where agents don't run, as in a browser.",
     input: z.object({}),
     output: z.object({ providers: z.array(agentStatusSchema) }),
+  }),
+  "blender.setup": query({
+    description:
+      "Where getting Blender for chats' agents stands: the Blenders Arcue knows, what it can download for this computer, and a download's progress. Null where this host doesn't look for Blender, as in a browser.",
+    input: z.object({}),
+    output: z.object({ setup: blenderSetupSchema.nullable() }),
   }),
   "chat.get": query({
     description:

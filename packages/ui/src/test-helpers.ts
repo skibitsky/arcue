@@ -1,5 +1,6 @@
 import type {
   AgentStatus,
+  BlenderSetup,
   CommandInput,
   CommandName,
   CommandOutput,
@@ -520,6 +521,8 @@ interface SetupOptions {
   missing?: (path: string) => boolean;
   /** Whether the person can see the window. */
   visibility?: WindowVisibility;
+  /** Where getting Blender stands, as the core reports it. */
+  blender?: BlenderSetup | null;
 }
 
 export function setup(options: SetupOptions = {}) {
@@ -532,6 +535,7 @@ export function setup(options: SetupOptions = {}) {
     ...(options.settings ? { settings: options.settings } : {}),
     ...(options.chats ? { chats: options.chats } : {}),
     ...(options.missing ? { missing: options.missing } : {}),
+    ...(options.blender ? { blender: options.blender } : {}),
   });
   const copied: string[] = [];
   const store = createWorkspaceStore({

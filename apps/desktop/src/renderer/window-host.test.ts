@@ -123,6 +123,7 @@ class FakeDesktop {
     },
     openDialog: async () => [],
     pickFiles: async () => [],
+    pickBlender: async () => null,
     onOpenPaths: () => () => undefined,
     onAdoptTab: () => () => undefined,
     pathForFile: () => "",

@@ -116,6 +116,8 @@ export class AgentsStore {
   readonly #openUrl: (url: string) => boolean;
   readonly #checking = new Map<AgentProviderId, Promise<void>>();
   readonly #running = new Map<string, Promise<void>>();
+  /** Counts the sign-ins each agent was asked for, so one the person stopped or started again opens no browser. */
+  readonly #attempts = new Map<AgentProviderId, number>();
   #busy = 0;
 
   constructor(client: CoreClient, openUrl: (url: string) => boolean) {
@@ -162,14 +164,34 @@ export class AgentsStore {
 
   /**
    * Sets the agent up to chat: the core downloads its program when needed and takes the account it is signed in to,
-   * or when signed out, returns a sign-in address, which opens in the browser.
+   * or when signed out, returns a sign-in address, which opens in the browser. Without `signIn` it stops before a
+   * sign-in, which the person then starts with a click of its own.
    */
-  connect(provider: AgentProviderId): Promise<void> {
-    return this.#run(`connect:${provider}`, async () => {
-      const { url } = await this.#client.execute("agent.connect", { provider });
-      if (url === null) return;
+  connect(provider: AgentProviderId, options: { signIn?: boolean } = {}): Promise<void> {
+    const signIn = options.signIn ?? true;
+    const attempt = this.#attempt(provider);
+    return this.#run(`${signIn ? "connect" : "prepare"}:${provider}`, async () => {
+      const { url } = await this.#client.execute("agent.connect", { provider, signIn });
+      if (url === null || this.#attempts.get(provider) !== attempt) return;
       this.state.patch({ signInUrl: url, signInOpened: this.#open(provider, url) });
     });
+  }
+
+  #attempt(provider: AgentProviderId): number {
+    const attempt = (this.#attempts.get(provider) ?? 0) + 1;
+    this.#attempts.set(provider, attempt);
+    return attempt;
+  }
+
+  /** Stops downloading the agent's program. */
+  cancelInstall(provider: AgentProviderId): Promise<void> {
+    this.#attempt(provider);
+    return this.#run(`cancelInstall:${provider}`, () => this.#client.execute("agent.cancelInstall", { provider }));
+  }
+
+  /** Forgets what the last action failed with, as when the person goes back to the start. */
+  clearError(): void {
+    this.state.patch({ error: null });
   }
 
   /** Opens the waiting sign-in page again, as when the browser blocked it. */
@@ -203,6 +225,7 @@ export class AgentsStore {
   }
 
   cancelSignIn(provider: AgentProviderId): Promise<void> {
+    this.#attempt(provider);
     return this.#run(`cancelSignIn:${provider}`, () => this.#client.execute("agent.cancelSignIn", { provider }));
   }
 

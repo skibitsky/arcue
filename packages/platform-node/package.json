@@ -13,7 +13,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "pin-codex": "node scripts/pin-codex.ts"
+    "pin-codex": "node scripts/pin-codex.ts",
+    "pin-blender": "node scripts/pin-blender.ts"
   },
   "dependencies": {
     "@arcue/agents": "workspace:*",

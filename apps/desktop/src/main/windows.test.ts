@@ -105,3 +105,12 @@ describe("closing a window", () => {
     expect(log.error).toHaveBeenCalledWith("A window did not close its assets in time");
   });
 });
+
+describe("blenderDialog", () => {
+  it("looks for Blender's app on macOS, its program on Windows and any file on Linux", async () => {
+    const { blenderDialog } = await import("./windows");
+    expect(blenderDialog("darwin")).toMatchObject({ defaultPath: "/Applications", filters: [{ extensions: ["app"] }] });
+    expect(blenderDialog("win32")).toMatchObject({ filters: [{ extensions: ["exe"] }] });
+    expect(blenderDialog("linux").filters).toBeUndefined();
+  });
+});

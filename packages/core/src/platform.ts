@@ -56,6 +56,14 @@ export interface BlenderInstall {
   path: string;
   /** Such as "4.2.3", or "4.2" when only the version's folder tells it. */
   version: string;
+  /** "downloaded" when Arcue downloaded it, "located" when the person showed Arcue where it is; absent when found. */
+  source?: "downloaded" | "located";
+}
+
+/** The Blender Arcue can download for this computer, with how many bytes its download takes. */
+export interface BlenderOffer {
+  version: string;
+  bytes: number;
 }
 
 /** Knows where Blender is on this computer. */
@@ -71,7 +79,20 @@ export interface BlenderHost {
    * Keeps a Blender that an agent found, after checking by its files, without running it, that it is Blender. Rejects
    * "invalid-input" when it isn't, or when it is in one of the `outside` folders, which agents change files in.
    */
-  remember(path: string, outside: readonly string[]): Promise<BlenderInstall>;
+  remember(path: string, outside: readonly string[], by?: "agent" | "person"): Promise<BlenderInstall>;
+  /** Resolves once the search running now ends, at once when none runs. */
+  searched?(): Promise<void>;
+  /** The Blender this host can download for this computer, or null when there is none for it. */
+  readonly offer?: BlenderOffer | null;
+  /** Why there is nothing to download, in words for the person, such as "Blender has no download for Linux on Arm." */
+  readonly noOffer?: string | null;
+  /** How many bytes a download that stopped left, which the next one picks up from. */
+  partial?(): Promise<number>;
+  /**
+   * Downloads the offered Blender into Arcue's own folder and keeps it, once the person asked. Rejects with a
+   * `BlenderInstallError`.
+   */
+  install?(options: { progress(received: number, total: number): void; signal: AbortSignal }): Promise<BlenderInstall>;
   /** Stops writing what it finds until `find` is called again, as when the core stops. */
   dispose?(): void;
 }
