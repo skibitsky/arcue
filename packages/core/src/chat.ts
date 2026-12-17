@@ -71,7 +71,7 @@ export interface ChatAsset {
   /** A few sentences on what the model depicts, once Arcue has them; null until then. */
   look: string | null;
   /** The model on screen and what the person looks at, for each message. */
-  screen: string;
+  screen(sent?: ComparisonStart): string;
   /**
    * What the model's change log says made the changes from `version` to the version on screen, in a line for the agent
    * of the chat; null when it says nothing of them.
@@ -468,10 +468,12 @@ export class ChatService {
 
   /** Keep an intermediate save when another message already refers to it, even before delivery. */
   needsVersion(key: string, version: string): boolean {
-    const uses = (entry: Queued | Steered | null) => entry?.asset === key && entry.comparison?.version === version;
+    const uses = (entry: Queued | Steered | ChatUserItem | null) =>
+      entry?.asset === key && entry.comparison?.version === version;
     for (const chat of this.#chats.values()) {
       if (chat.turnModels.get(key)?.baseline === version || uses(chat.inFlight) || uses(chat.steeringNow)) return true;
       if (chat.queue.some(uses)) return true;
+      if (chat.state.items.some((item) => item.kind === "user" && uses(item))) return true;
       for (const entry of chat.steering.values()) if (uses(entry)) return true;
     }
     return false;
@@ -1397,7 +1399,7 @@ export class ChatService {
     if (reviewFolder !== null && carried.round !== undefined) {
       input = withRoundImagesIn(input, roundFolder(reviewFolder, carried.round));
     }
-    let news = await this.#news(chat, thread, key, carried.comments, turn);
+    let news = await this.#news(chat, thread, key, carried.comments, turn, message.comparison);
     const withNotes = (told: Told): AgentInput => {
       told.tools = thread.tools;
       const current = key === null ? undefined : chat.turnModels.get(key);
@@ -1499,7 +1501,7 @@ export class ChatService {
       return "queue";
     }
     if (!turn) {
-      news = await this.#news(chat, thread, key, carried.comments, true);
+      news = await this.#news(chat, thread, key, carried.comments, true, message.comparison);
       sent = withNotes(news);
       if (chat.stopWanted || chat.closed) return stopped();
     }
@@ -1644,12 +1646,13 @@ export class ChatService {
     key: string | null,
     carried: readonly string[],
     turn: boolean,
+    sent?: ComparisonStart,
   ): Promise<Told> {
     const conversation = `${thread.id}#${chat.compactions}`;
     const asset = key === null ? null : this.#options.asset(key);
     const model = asset === null ? this.#modelOf(chat, key) : null;
     const notes: string[] = [];
-    if (asset !== null) notes.push(asset.screen);
+    if (asset !== null) notes.push(asset.screen(sent));
     else if (key === null) notes.push("No model is on the person's screen.");
     else if (model === null) notes.push("The person sent this about a model that is closed now.");
     else

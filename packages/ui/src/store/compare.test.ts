@@ -24,6 +24,28 @@ function review(versions: { id: string; at: string }[], rounds: { number: number
 }
 
 describe("comparing versions", () => {
+  it("uses the last rendered version and its frame rate when Send races a reload", async () => {
+    const { client, viewport, session, assetId } = await openStone();
+    session.setFrame(12);
+    const original = session.comparisonStart();
+    expect(original?.frame).toBe(12);
+    const loading = Promise.withResolvers<void>();
+    const setScene = viewport.setScene.bind(viewport);
+    viewport.setScene = async (scene) => {
+      await loading.promise;
+      await setScene(scene);
+    };
+    const next = fakeScene(STONE_RESONATOR);
+    for (const clip of next.clips) clip.fps *= 2;
+    await client.simulateExport(assetId, { scene: next });
+    await flush();
+    expect(session.state.get().version).not.toBe(original?.version);
+    expect(session.comparisonStart()).toEqual(original);
+    loading.resolve();
+    await flush();
+    expect(session.comparisonStart()?.version).toBe(session.state.get().version);
+  });
+
   it("renders two different scenes with the saved camera and pose, independent of the current playhead", async () => {
     const { client, session, viewport, assetId, first, shown } = await twoVersions();
     const camera = { ...viewport.getCamera(), fov: 47 };

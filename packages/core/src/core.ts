@@ -554,9 +554,7 @@ export class ArcueCore {
         const openComments = asset.session.review.comments.filter((comment) => comment.status === "sent").length;
         return { ...sceneFacts(asset.scene), files: names(files), openComments };
       },
-      get screen() {
-        return describeScreen(asset, asset.scene, asset.viewState);
-      },
+      screen: (sent) => describeScreen(asset, asset.scene, asset.viewState, sent),
       changesSince: async (version, chatId) => {
         const since: Change[] = [];
         try {

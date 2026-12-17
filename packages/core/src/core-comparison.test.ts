@@ -3,6 +3,7 @@ import type { ComparisonStart } from "@arcue/protocol";
 import { describe, expect, it } from "vitest";
 import { type ChatTest, newChatId, restartChat, setupChat } from "./chat-test-support";
 import { fakeAsset, HERO, HERO_VERSION, heroSpec, openAsset } from "./test-support";
+import { TURN_GRACE_MS } from "./version-history";
 
 const original: ComparisonStart = {
   version: HERO_VERSION,
@@ -151,6 +152,37 @@ describe("the view a chat started from", () => {
     ).toMatchObject(queued);
     const diff = await later.window.client.query("scene.diff", { assetId: later.assetId, from: queued.version });
     expect(diff.meshes[0]?.maxDistance).toBeCloseTo(0.09, 6);
+  });
+
+  it("can recover a second chat's intermediate starting version after its grace period and a restart", async () => {
+    const turns: TurnScript[] = [];
+    const test = await setupChat({
+      prepare: (fake) => {
+        fake.onTurn = (turn) => {
+          turns.push(turn);
+        };
+      },
+    });
+    await start(test);
+    const version = await save(test, 0.01);
+    const other = newChatId();
+    const read = "arcue:user:read";
+    await start(test, { ...original, version }, other, read);
+    turns[1]?.complete();
+    await test.untilIdle(other);
+    test.clock.advance(TURN_GRACE_MS + 1);
+    const last = await save(test, 0.02);
+    turns[0]?.complete();
+    await test.untilIdle();
+    const later = await restartChat(test);
+    const {
+      assetId,
+      window: { client },
+    } = later;
+    const startOfB = await client.query("chat.comparison", { assetId, chatId: other, message: read });
+    expect(startOfB.version).toBe(version);
+    const diff = await client.query("scene.diff", { assetId, from: startOfB.version, to: last });
+    expect(diff.meshes[0]?.maxDistance).toBeCloseTo(0.01, 6);
   });
 
   it("follows a renamed asset and refuses a copy even if its version is identical", async () => {

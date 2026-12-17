@@ -52,6 +52,7 @@ const REPORT_DELAY_MS = 400;
 const ADDED_FLASH_MS = 1200;
 const SCREENSHOT_WIDTH = 1280;
 const THUMBNAIL_RETRY_MS = 2000;
+const THUMBNAIL_ATTEMPTS = 3;
 
 /** Orbit controls reconstruct positions from spherical coordinates. */
 function sameCamera(a: CameraAnchor, b: CameraAnchor): boolean {
@@ -62,7 +63,6 @@ function sameCamera(a: CameraAnchor, b: CameraAnchor): boolean {
     (["position", "target", "up"] as const).every((key) => a[key].every((v, i) => close(v, b[key][i] ?? Number.NaN)))
   );
 }
-const THUMBNAIL_ATTEMPTS = 3;
 
 /** Where a split adds a pane: right of the focused one, or below it. */
 export type SplitDirection = "right" | "down";
@@ -237,7 +237,7 @@ export class AssetSession {
   #diffSequence = 0;
   #unbindViewport: (() => void) | null = null;
   #sceneOnViewport: SceneDescription | null = null;
-  #sceneShown: SceneDescription | null = null;
+  #sceneShown: { scene: SceneDescription; version: string } | null = null;
   #loadingVersion: string | null = null;
   /** The read of `#loadingVersion`'s scene, until it is on screen or fails. */
   #loading: Promise<void> | null = null;
@@ -541,8 +541,12 @@ export class AssetSession {
 
   async #applyScene(): Promise<void> {
     const viewport = this.#viewport;
-    const scene = this.state.get().scene;
-    if (!viewport || !scene || this.#sceneOnViewport === scene) return;
+    const { scene, version } = this.state.get();
+    if (!viewport || !scene || !version) return;
+    if (this.#sceneOnViewport === scene) {
+      if (this.#sceneShown?.scene === scene) this.#sceneShown.version = version;
+      return;
+    }
     this.#sceneOnViewport = scene;
     try {
       await viewport.setScene(scene);
@@ -566,7 +570,7 @@ export class AssetSession {
       this.#reconcileClip(scene, viewport);
       this.#reconcileParts(scene);
     }
-    this.#sceneShown = scene;
+    this.#sceneShown = { scene, version };
     this.state.patch({ viewportReady: true });
     void this.#applyCompare();
     viewport.setHighlight(this.#highlightedMeshes());
@@ -666,7 +670,10 @@ export class AssetSession {
 
   /** The frame on screen: rounded down while playing, to the nearest frame otherwise. */
   currentFrame(): number {
-    const clip = this.clipInfo();
+    return this.#frameOn(this.clipInfo());
+  }
+
+  #frameOn(clip: Clip | null): number {
     if (!clip) return 0;
     const { seconds, playing } = this.time.get();
     return clampFrame(secondsToFrame(seconds, clip.fps, playing ? "down" : "nearest"), clip);
@@ -1357,7 +1364,7 @@ export class AssetSession {
   /** Whether the 3D view shows the asset's current version, so a screenshot renders it. */
   showsCurrentScene(): boolean {
     const { viewportReady, scene } = this.state.get();
-    return viewportReady && scene !== null && this.#sceneShown === scene;
+    return viewportReady && scene !== null && this.#sceneShown?.scene === scene;
   }
 
   hasUnsavedBox(): boolean {
@@ -1981,9 +1988,11 @@ export class AssetSession {
 
   /** Capture the displayed frame at Send, without waiting for a debounced view.reportState. */
   comparisonStart(): ComparisonStart | undefined {
-    const { version, clip } = this.state.get();
-    if (!this.#viewport || !version || !this.#initialViewApplied) return;
-    return { version, clip, frame: this.currentFrame(), camera: this.#viewport.getCamera() };
+    if (!this.#viewport || !this.#sceneShown) return;
+    const { scene, version } = this.#sceneShown;
+    const { clip } = this.state.get();
+    const shown = scene.clips.find((candidate) => candidate.name === clip) ?? null;
+    return { version, clip: shown?.name ?? null, frame: this.#frameOn(shown), camera: this.#viewport.getCamera() };
   }
 
   viewState(): ViewState | null {

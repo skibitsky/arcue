@@ -12,7 +12,7 @@ import { FakeCodex, FakeRpcError, type TurnScript } from "@arcue/agents/testing"
  * the version it reports. With CODEX_HOME set it keeps its sign-in there and starts signed out.
  */
 
-const fake = new FakeCodex();
+export const fake = new FakeCodex();
 const capture = process.env.FAKE_CODEX_CAPTURE;
 if (capture) {
   fake.beforeAnswer = (method, params) => {
