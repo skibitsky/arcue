@@ -270,6 +270,13 @@ describe("painting", () => {
     view.setTool("comment");
   });
 
+  it("reads one rectangle for the overlapping samples of a short drag", () => {
+    const read = vi.spyOn(fake.IdPass.prototype, "read");
+    drag();
+    expect(read).toHaveBeenCalledExactlyOnceWith(177, 127, 67, 47);
+    expect(painted).toHaveLength(1);
+  });
+
   it("keeps drawing a stroke that a listener shows as a comment", () => {
     view.on("regionPainted", ({ anchor }) => {
       if (anchor) view.setOverlays([{ id: "new", number: 1, state: "draft", anchor, selected: true, pending: true }]);

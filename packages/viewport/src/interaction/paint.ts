@@ -9,6 +9,9 @@ import type { Projector } from "../render/projector";
 
 export type StrokeMode = "paint" | "add" | "erase";
 
+/** Consecutive stamps overlap. Keep the read local even for a long diagonal or looping stroke. */
+const STAMPS_PER_READ = 8;
+
 /** The selected region a Shift stroke adds to and a Ctrl or Cmd stroke erases from. */
 export interface StrokeBase {
   overlayId: string;
@@ -85,7 +88,17 @@ export class PaintStroke {
   /** Paints the queued positions. Returns whether any triangle changed. */
   process(context: StrokeContext): boolean {
     let changed = false;
-    for (const [x, y] of this.pending.splice(0)) changed = this.paintAt(context, x, y) || changed;
+    const side = Math.ceil(context.radius * 2 + 3);
+    for (let start = 0; start < this.pending.length; start += STAMPS_PER_READ) {
+      const stamps = this.pending.slice(start, start + STAMPS_PER_READ);
+      const xs = stamps.map(([x]) => Math.floor(x - context.radius - 1));
+      const ys = stamps.map(([, y]) => Math.floor(y - context.radius - 1));
+      const left = Math.min(...xs);
+      const top = Math.min(...ys);
+      const pixels = context.read(left, top, Math.max(...xs) - left + side, Math.max(...ys) - top + side);
+      for (const [x, y] of stamps) changed = this.paintAt(context, pixels, x, y) || changed;
+    }
+    this.pending.length = 0;
     if (changed) this.changedAny = true;
     return changed;
   }
@@ -96,9 +109,8 @@ export class PaintStroke {
     return { overlayId: this.overlayId, anchor: regionAnchor(this.runtime.path, this.runtime.data, this.triangles) };
   }
 
-  private paintAt(context: StrokeContext, x: number, y: number): boolean {
+  private paintAt(context: StrokeContext, pixels: IdPixels, x: number, y: number): boolean {
     const { radius } = context;
-    const pixels = context.read(x - radius - 1, y - radius - 1, radius * 2 + 3, radius * 2 + 3);
     const seed = this.findSeed(pixels, x, y, radius, context.model);
     if (!seed) return false;
     const runtime = this.runtime ?? context.model.meshes.find((candidate) => candidate.index === seed.mesh) ?? null;
