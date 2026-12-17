@@ -1,10 +1,10 @@
 import type { CameraAnchor, Clip } from "@arcue/scene";
 import type { Scene, Vector3, WebGLRenderer } from "three";
-import { Vector2 } from "three";
+import { Vector2, Vector4 } from "three";
+import { clusterPoints } from "./math/clusters";
 import { LABEL_FONT_SIZE, LABEL_HEIGHT, labelWidth, spreadLabels } from "./overlay/ghost-labels";
 import type { ResolvedAnchor } from "./render/anchor-points";
-import { anchorPoint, facesCamera } from "./render/anchor-points";
-import type { IdSample } from "./render/id-pass";
+import { anchorPoint, facesCamera, pinVisibility } from "./render/anchor-points";
 import { IdPass } from "./render/id-pass";
 import type { Palette } from "./render/palette";
 import { TOKEN_DEFAULTS } from "./render/palette";
@@ -37,23 +37,24 @@ export interface ScreenshotInput<Entry extends ScreenshotEntry> {
   height: number;
   palette: Palette;
   modelSize: number;
+  skeleton: boolean;
   /** The time to render, or null for the time on screen. */
   pose: { clip: Clip | null; seconds: number } | null;
   setPose(clip: Clip | null, seconds: number): void;
   overlays: readonly Entry[];
   paintTint(entries: readonly Entry[]): void;
-  judgeVisible(resolved: ResolvedAnchor, point: Vector3, depth: number, sample: IdSample): boolean;
   /** The ghosts' labels, read once the pose is set, nearest ghosts first. `project` places a point on the image. */
   labels?(project: (point: Vector3) => { x: number; y: number } | null): readonly ScreenshotLabel[];
 }
 
 /**
  * Renders the view at another size, camera and time into a 2D canvas: the viewport's background gradient, the model
- * with the given regions tinted and its ghosts with their frames, and a dot without a number for each pin. Everything runs in one task, so the page
- * never shows the intermediate frame. The renderer's size and target are restored also when it throws; the caller
- * restores its own pose, tint and frame afterwards.
+ * with the given regions tinted and its ghosts with their frames, and a dot without a number for each pin. All GPU
+ * commands and restoration run in one task. Only the private canvas waits for the pins' depth samples.
  */
-export function renderScreenshot<Entry extends ScreenshotEntry>(input: ScreenshotInput<Entry>): HTMLCanvasElement {
+export function renderScreenshot<Entry extends ScreenshotEntry>(
+  input: ScreenshotInput<Entry>,
+): Promise<HTMLCanvasElement> {
   const { renderer, width, height, cameraAnchor } = input;
   const camera = anchorCamera(cameraAnchor, width / height, input.modelSize);
 
@@ -62,12 +63,16 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
 
   const savedRatio = renderer.getPixelRatio();
   const savedSize = renderer.getSize(new Vector2());
+  const savedViewport = renderer.getViewport(new Vector4());
   const savedTarget = renderer.getRenderTarget();
+  // Skeleton dots use the renderer's pixel ratio. Other draws can use a rectangle in the current buffer.
+  const resize =
+    width > savedSize.x * savedRatio || height > savedSize.y * savedRatio || (input.skeleton && savedRatio !== 1);
   let pass: IdPass | null = null;
   try {
     renderer.setRenderTarget(null);
-    renderer.setPixelRatio(1);
-    renderer.setSize(width, height, false);
+    if (resize) renderer.setDrawingBufferSize(width, height, 1);
+    else renderer.setViewport(0, 0, width / savedRatio, height / savedRatio);
     renderer.render(input.scene, camera);
 
     const canvas = document.createElement("canvas");
@@ -76,7 +81,8 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
     const context = canvas.getContext("2d");
     if (context) {
       drawBackground(context, width, height, input.palette);
-      context.drawImage(renderer.domElement, 0, 0, width, height);
+      const source = renderer.domElement;
+      context.drawImage(source, 0, source.height - height, width, height, 0, 0, width, height);
       if (input.labels) {
         const projector = new Projector(camera, width, height);
         const labels = input.labels((point) => {
@@ -91,13 +97,13 @@ export function renderScreenshot<Entry extends ScreenshotEntry>(input: Screensho
     if (context && input.overlays.some((entry) => entry.resolved)) {
       pass = new IdPass(renderer, Math.round(width * idScale), Math.round(height * idScale));
       pass.render(input.scene, camera, 0);
-      drawPins(context, input, camera, pass, idScale);
+      return drawPins(context, input, camera, pass, idScale).then(() => canvas);
     }
-    return canvas;
+    return Promise.resolve(canvas);
   } finally {
     pass?.dispose();
-    renderer.setPixelRatio(savedRatio);
-    renderer.setSize(savedSize.x, savedSize.y, false);
+    if (resize) renderer.setDrawingBufferSize(savedSize.x, savedSize.y, savedRatio);
+    renderer.setViewport(savedViewport.x, savedViewport.y, savedViewport.z, savedViewport.w);
     renderer.setRenderTarget(savedTarget);
   }
 }
@@ -181,26 +187,22 @@ function drawLabels(
   context.restore();
 }
 
-function drawPins<Entry extends ScreenshotEntry>(
+async function drawPins<Entry extends ScreenshotEntry>(
   context: CanvasRenderingContext2D,
   input: ScreenshotInput<Entry>,
   camera: ViewCamera,
   pass: IdPass,
   idScale: number,
-): void {
+): Promise<void> {
   const projector = new Projector(camera, input.width, input.height);
   const scale = Math.min(2.5, Math.max(0.6, input.height / REFERENCE_HEIGHT));
   const radius = 9 * scale;
-  for (const entry of input.overlays) {
+  const pins = input.overlays.flatMap((entry) => {
     const resolved = entry.resolved;
-    if (!resolved) continue;
+    if (!resolved) return [];
     const point = anchorPoint(resolved);
     const projected = projector.project(point.x, point.y, point.z);
-    if (!projector.onScreen(projected)) continue;
-    const idX = projected.x * idScale;
-    const idY = projected.y * idScale;
-    const sample = pass.read(idX, idY, 1, 1).at(idX, idY);
-    const visible = facesCamera(resolved, camera) && input.judgeVisible(resolved, point, projected.depth, sample);
+    if (!projector.onScreen(projected)) return [];
     const state = entry.overlay.pending ? "draft" : entry.overlay.state;
     const fill =
       state === "sent"
@@ -208,6 +210,27 @@ function drawPins<Entry extends ScreenshotEntry>(
         : state === "resolved"
           ? input.palette.feedbackResolved
           : input.palette.feedback;
+    return [
+      {
+        projected,
+        fill,
+        x: projected.x * idScale,
+        y: projected.y * idScale,
+        visible: facesCamera(resolved, camera),
+        test: pinVisibility(resolved, point, projected.depth, input.modelSize),
+      },
+    ];
+  });
+  const clusters = clusterPoints(pins.filter((pin) => pin.visible));
+  const hidden = document.visibilityState === "hidden";
+  await Promise.all(
+    clusters.map(async ({ left, top, width, height, points }) => {
+      // The async GPU read polls a timer, throttled in hidden windows just like PNG encoding.
+      const pixels = hidden ? pass.read(left, top, width, height) : await pass.readAsync(left, top, width, height);
+      for (const pin of points) pin.visible = pin.test(pixels.at(pin.x, pin.y));
+    }),
+  );
+  for (const { projected, fill, visible } of pins) {
     context.save();
     context.globalAlpha = visible ? 1 : 0.42;
     context.beginPath();

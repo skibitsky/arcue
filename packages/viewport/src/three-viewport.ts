@@ -61,7 +61,14 @@ import {
   splitPaneAt,
 } from "./pane-tree";
 import type { ResolvedAnchor } from "./render/anchor-points";
-import { anchorPoint, facesCamera, regionRadius, resolveAnchor, triangleCorners } from "./render/anchor-points";
+import {
+  anchorPoint,
+  facesCamera,
+  pinVisibility,
+  regionRadius,
+  resolveAnchor,
+  triangleCorners,
+} from "./render/anchor-points";
 import type { GhostPose } from "./render/ghosts";
 import { GhostLayer } from "./render/ghosts";
 import type { IdSample } from "./render/id-pass";
@@ -950,6 +957,7 @@ export class ThreeViewport implements Viewport {
 
   setOverlays(overlays: readonly CommentOverlay[]): void {
     if (this.disposed) return;
+    const hadTint = this.strokeFinished || this.overlays.some((entry) => entry.resolved?.kind === "region");
     const previous = new Map(this.overlays.map((entry) => [entry.overlay.id, entry]));
     let anchorsChanged = overlays.length !== this.overlays.length;
     let changed = this.strokeFinished || anchorsChanged;
@@ -976,9 +984,19 @@ export class ThreeViewport implements Viewport {
     }
     if (!changed) return;
     this.syncPins();
-    this.tintDirty = true;
     for (const pane of this.panes) pane.visibilityVersion = -1;
-    this.requestRender();
+    if (hadTint || this.overlays.some((entry) => entry.resolved?.kind === "region")) this.tintDirty = true;
+    if (this.tintDirty || this.poseDirty) {
+      this.requestRender();
+      return;
+    }
+    // Surface pins are DOM overlays. Only a painted region changes the model's pixels.
+    if (this.frameRequest || !this.active || this.contextLost) return;
+    for (const pane of this.panes) {
+      if (pane.earlier) continue;
+      this.placePins(pane);
+      this.checkVisibility(pane);
+    }
   }
 
   private resolveEntry(overlay: CommentOverlay): OverlayEntry {
@@ -999,13 +1017,18 @@ export class ThreeViewport implements Viewport {
 
   private setHoveredOverlay(id: string | null): void {
     if (id === this.hoveredOverlay) return;
+    const previous = this.hoveredOverlay;
     this.hoveredOverlay = id;
     for (const pane of this.panes) pane.pins.setHovered(id);
+    const changedTint = this.overlays.some(
+      (entry) => entry.resolved?.kind === "region" && (entry.overlay.id === previous || entry.overlay.id === id),
+    );
+    if (!changedTint) return;
     this.tintDirty = true;
     this.requestRender();
   }
 
-  screenPosition(anchor: SpatialAnchor): ScreenPosition | null {
+  private projection(anchor: SpatialAnchor) {
     const model = this.model;
     if (!model) return null;
     this.ensurePose();
@@ -1018,20 +1041,25 @@ export class ThreeViewport implements Viewport {
     const point = anchorPoint(resolved);
     const projected = projector.project(point.x, point.y, point.z);
     if (!projector.onScreen(projected)) return null;
+    return { pane, camera, resolved, point, projected, x: pane.rect.x + projected.x, y: pane.rect.y + projected.y };
+  }
+
+  projectAnchor(anchor: SpatialAnchor): { x: number; y: number } | null {
+    const position = this.projection(anchor);
+    return position && { x: position.x, y: position.y };
+  }
+
+  screenPosition(anchor: SpatialAnchor): ScreenPosition | null {
+    const position = this.projection(anchor);
+    if (!position) return null;
+    const { pane, camera, resolved, point, projected, x, y } = position;
     let visible = facesCamera(resolved, camera);
     if (visible) {
-      const key = anchorKey(anchor);
-      const entry = this.overlays.find((candidate) => candidate.key === key);
-      const known = entry ? pane.surfaceVisibility.get(entry.overlay.id) : undefined;
-      if (known !== undefined) {
-        visible = known;
-      } else {
-        pane.idPass.render(this.stage.scene, camera, pane.version());
-        const sample = pane.idPass.read(projected.x, projected.y, 1, 1).at(projected.x, projected.y);
-        visible = this.judgeVisible(resolved, point, projected.depth, sample);
-      }
+      pane.idPass.render(this.stage.scene, camera, pane.version());
+      const sample = pane.idPass.read(projected.x, projected.y, 1, 1).at(projected.x, projected.y);
+      visible = this.judgeVisible(resolved, point, projected.depth, sample);
     }
-    return { x: pane.rect.x + projected.x, y: pane.rect.y + projected.y, visible };
+    return { x, y, visible };
   }
 
   on<Name extends ViewportEventName>(name: Name, listener: (payload: ViewportEvents[Name]) => void): () => void {
@@ -1092,8 +1120,9 @@ export class ThreeViewport implements Viewport {
     }
     const still = earlier ? { clip: null, frames: [] } : this.stillGhosts(options);
     this.ensurePose();
+    const liveGhosts = this.shownGhosts;
     const neutral = earlier || options.neutral ? model : null;
-    let canvas: HTMLCanvasElement;
+    let canvas: Promise<HTMLCanvasElement>;
     try {
       if (earlier) this.showVersion(true);
       if (neutral) this.showNeutral(neutral, true);
@@ -1106,6 +1135,7 @@ export class ThreeViewport implements Viewport {
         height: Math.min(4096, Math.max(1, Math.round(options.height))),
         palette: this.palette,
         modelSize: this.extent()?.size ?? 1,
+        skeleton: this.skeletonVisible && !neutral,
         setPose: (clip, seconds) => {
           model?.applyPose(clip, seconds);
           if (model && this.skeletonVisible && !neutral) this.skeleton?.update(model.worlds);
@@ -1120,7 +1150,6 @@ export class ThreeViewport implements Viewport {
             runtime.tint.upload();
           }
         },
-        judgeVisible: (resolved, point, depth, sample) => this.judgeVisible(resolved, point, depth, sample),
         labels: (project) => {
           const points = this.ghosts?.labelPoints(project) ?? [];
           return still.frames
@@ -1134,14 +1163,15 @@ export class ThreeViewport implements Viewport {
       });
     } finally {
       if (neutral) this.showNeutral(neutral, false);
-      if (earlier) this.showVersion(false);
-      else if (model) model.applyPose(this.clip, this.shownTime());
-      this.ghostKey = "";
-      this.poseDirty = true;
+      if (earlier) {
+        this.showVersion(false);
+        if (time) this.applyComparedPose();
+      } else if (model && time) model.applyPose(this.clip, this.shownTime());
+      this.poseGhostLayers(this.clip, liveGhosts);
       this.tintDirty = true;
       this.renderNow();
     }
-    const png = await pngBytes(canvas);
+    const png = await pngBytes(await canvas);
     if (!png) throw new ArcueError("internal", "The browser could not encode the screenshot.");
     return png;
   }
@@ -1181,10 +1211,6 @@ export class ThreeViewport implements Viewport {
       pane.moving = pane.rig.step(now);
       if (pane.moving) again = true;
     }
-    const hovered = this.pointer.pane;
-    if (hovered && !hovered.moving && !this.gesture && hovered.rig.revision !== hovered.hoverRevision) {
-      this.scheduleHover();
-    }
     this.renderNow();
     if (timeChanged) this.emitTime();
     if (again || this.stroke?.hasPending) this.requestRender();
@@ -1196,18 +1222,21 @@ export class ThreeViewport implements Viewport {
     this.poseDirty = false;
     for (const pane of this.panes) pane.touch();
     this.model?.applyPose(this.clip, this.shownTime());
-    const compared = this.compared;
-    if (compared) {
-      const name = this.clip?.name;
-      const clip =
-        name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
-      const frame = this.clip ? this.shownTime() * this.clip.fps : 0;
-      compared.applyPose(clip, clip ? clampToClip(frameToSeconds(frame, clip.fps), clip) : 0);
-    }
+    this.applyComparedPose();
     this.poseGhostLayers(
       this.clip,
       this.ghostsAt(this.clip, this.shownTime(), this.rangeFrames(), this.ghostView, this.playing),
     );
+  }
+
+  private applyComparedPose(): void {
+    const compared = this.compared;
+    if (!compared) return;
+    const name = this.clip?.name;
+    const clip =
+      name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
+    const frame = this.clip ? this.shownTime() * this.clip.fps : 0;
+    compared.applyPose(clip, clip ? clampToClip(frameToSeconds(frame, clip.fps), clip) : 0);
   }
 
   setGhosts(ghosts: GhostView): void {
@@ -1370,6 +1399,10 @@ export class ThreeViewport implements Viewport {
       }
     }
     for (const pane of this.panes) if (!pane.earlier) this.checkVisibility(pane);
+    const hovered = this.pointer.pane;
+    if (hovered && !this.playing && !hovered.moving && !this.gesture && hovered.version() !== hovered.hoverVersion) {
+      this.scheduleHover();
+    }
   }
 
   /** Shows the compared version in place of the shown one while the earlier pane draws, and the shown one otherwise. */
@@ -1387,11 +1420,12 @@ export class ThreeViewport implements Viewport {
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
     if (width <= 0 || height <= 0 || this.disposed) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+    if (this.sized && width === this.width && height === this.height && ratio === this.renderer.getPixelRatio()) return;
     this.width = width;
     this.height = height;
     this.sized = true;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
-    this.renderer.setSize(width, height, false);
+    this.renderer.setDrawingBufferSize(width, height, ratio);
     this.layoutPanes();
     this.frameUnframed();
     this.renderNow();
@@ -1591,7 +1625,7 @@ export class ThreeViewport implements Viewport {
    * is hidden.
    */
   private checkVisibility(pane: Pane): void {
-    if (this.contextLost || !this.model || !this.active) return;
+    if (this.contextLost || !this.model || !this.active || this.poseDirty) return;
     const version = pane.version();
     if (pane.visibilityInFlight || version === pane.visibilityVersion) return;
     const now = performance.now();
@@ -1612,7 +1646,7 @@ export class ThreeViewport implements Viewport {
     });
     Promise.all(reads)
       .then((groups) => {
-        if (this.disposed || token !== this.readToken || !this.panes.includes(pane)) return;
+        if (!this.currentRead(pane, version, token)) return;
         for (const { candidate, sample } of groups.flat()) {
           const resolved = candidate.entry.resolved;
           if (!resolved) continue;
@@ -1628,20 +1662,33 @@ export class ThreeViewport implements Viewport {
       .finally(() => {
         pane.visibilityInFlight = false;
         if (this.disposed || this.playing || !this.panes.includes(pane)) return;
-        if (pane.visibilityVersion !== pane.version()) this.checkVisibility(pane);
+        if (
+          pane.visibilityVersion !== pane.version() &&
+          !this.poseDirty &&
+          pane.rig.revision === pane.lastCameraRevision
+        ) {
+          this.placePins(pane);
+          this.checkVisibility(pane);
+        }
       });
   }
 
+  /** A time change can already be queued while the pane still has the last drawn pose's version. */
+  private currentRead(pane: Pane, version: number, token: number): boolean {
+    return (
+      !this.disposed &&
+      !this.contextLost &&
+      this.active &&
+      token === this.readToken &&
+      !this.poseDirty &&
+      this.panes.includes(pane) &&
+      pane.version() === version
+    );
+  }
+
   private judgeVisible(resolved: ResolvedAnchor, point: Vector3, depth: number, sample: IdSample): boolean {
-    if (sample.mesh < 0) return true;
     const size = this.model ? extentOf(this.model.scene.bounds).size : 1;
-    let tolerance = Math.max(depth * 0.005, size * 0.002);
-    if (sample.mesh === resolved.runtime.index) {
-      if (resolved.kind === "surface" && sample.triangle === resolved.triangle) return true;
-      if (resolved.kind === "region" && resolved.triangleSet.has(sample.triangle)) return true;
-    }
-    if (resolved.kind === "region") tolerance = Math.max(tolerance, regionRadius(resolved, point));
-    return sample.depth >= depth - tolerance;
+    return pinVisibility(resolved, point, depth, size)(sample);
   }
 
   private onPointerDown(event: PointerEvent): void {
@@ -1815,7 +1862,7 @@ export class ThreeViewport implements Viewport {
     const pane = this.pointer.pane;
     if (!this.model || !pane || this.gesture || this.disposed || this.contextLost || !this.active) return;
     if (pane.earlier) {
-      pane.hoverRevision = pane.rig.revision;
+      pane.hoverVersion = pane.version();
       this.overModel = false;
       this.updateBrush();
       this.updateCursor();
@@ -1828,20 +1875,21 @@ export class ThreeViewport implements Viewport {
     }
     this.ensurePose();
     pane.rig.view.updateMatrixWorld();
-    pane.idPass.render(this.stage.scene, pane.rig.view, pane.version());
-    const { x, y } = this.pointer;
+    const version = pane.version();
+    pane.idPass.render(this.stage.scene, pane.rig.view, version);
+    const pointer = this.pointer;
+    const { x, y } = pointer;
     const token = this.readToken;
-    pane.hoverRevision = pane.rig.revision;
+    pane.hoverVersion = version;
     this.hoverInFlight = true;
     pane.idPass
       .readAsync(x, y, 1, 1)
       .then((pixels) => {
-        if (this.disposed || this.pointer.pane !== pane) return;
-        if (token !== this.readToken) {
-          this.hoverAgain = true;
+        if (this.disposed || this.gesture || this.contextLost || this.pointer.pane !== pane) return;
+        if (this.pointer !== pointer || !this.currentRead(pane, version, token)) {
+          this.hoverAgain = !this.playing;
           return;
         }
-        if (this.gesture || this.contextLost) return;
         const pick = this.anchorFromSample(pane, pixels.at(x, y), x, y);
         this.overModel = pick !== null;
         this.updateBrush();

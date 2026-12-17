@@ -57,7 +57,7 @@ export class Pane {
   visibilityVersion = -1;
   lastVisibilityAt = 0;
   visibilityInFlight = false;
-  hoverRevision = -1;
+  hoverVersion = -1;
   moving = false;
   /** Looks from its side but waits for the model and a size to fit it. */
   unframed = false;

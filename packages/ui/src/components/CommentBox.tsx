@@ -38,7 +38,7 @@ function usePinPlacement(ref: RefObject<HTMLElement | null>, session: AssetSessi
     const layer = element?.parentElement;
     if (!element || !layer) return;
     const place = () => {
-      const position = target ? session.screenPosition(target) : null;
+      const position = target ? session.projectAnchor(target) : null;
       const placement = placeBox(
         position,
         { width: element.offsetWidth, height: element.offsetHeight },

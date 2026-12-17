@@ -55,7 +55,7 @@ export class IdPixels {
 export class IdPass {
   private readonly target: WebGLRenderTarget;
   private readonly renderer: WebGLRenderer;
-  private renderedVersion = -1;
+  private rendered: { version: number; pixel?: IdPixels } | null = null;
 
   constructor(renderer: WebGLRenderer, width = 1, height = 1) {
     this.renderer = renderer;
@@ -82,44 +82,57 @@ export class IdPass {
     const h = Math.max(1, Math.round(height));
     if (w === this.target.width && h === this.target.height) return;
     this.target.setSize(w, h);
-    this.renderedVersion = -1;
+    this.invalidate();
   }
 
   invalidate(): void {
-    this.renderedVersion = -1;
+    this.rendered = null;
   }
 
   /** Renders the pass unless it was last rendered for the same view version. */
   render(scene: Scene, camera: Camera, version: number): void {
-    if (version === this.renderedVersion) return;
+    if (version === this.rendered?.version) return;
     const previousTarget = this.renderer.getRenderTarget();
     const previousMask = camera.layers.mask;
-    camera.layers.set(PICK_LAYER);
-    this.renderer.setRenderTarget(this.target);
-    this.renderer.render(scene, camera);
-    this.renderer.setRenderTarget(previousTarget);
-    camera.layers.mask = previousMask;
-    this.renderedVersion = version;
+    this.invalidate();
+    try {
+      camera.layers.set(PICK_LAYER);
+      this.renderer.setRenderTarget(this.target);
+      this.renderer.render(scene, camera);
+      this.rendered = { version };
+    } finally {
+      camera.layers.mask = previousMask;
+      this.renderer.setRenderTarget(previousTarget);
+    }
   }
 
   /** Reads the pixels of a rectangle in CSS pixels from the top left, clipped to the target. */
   read(x: number, y: number, width: number, height: number): IdPixels {
+    const frame = this.rendered;
+    if (width === 1 && height === 1 && frame?.pixel?.contains(x, y)) return frame.pixel;
     const rect = this.clip(x, y, width, height);
     const data = new Float32Array(Math.max(1, rect.width * rect.height) * 4);
     if (rect.width > 0 && rect.height > 0) {
       this.renderer.readRenderTargetPixels(this.target, rect.x, rect.glY, rect.width, rect.height, data);
     }
-    return new IdPixels(rect.x, rect.y, rect.width, rect.height, data);
+    const pixels = new IdPixels(rect.x, rect.y, rect.width, rect.height, data);
+    if (frame && width === 1 && height === 1) frame.pixel = pixels;
+    return pixels;
   }
 
   /** Like `read`, without stalling the GPU; the result describes the pass as it was rendered when this was called. */
   async readAsync(x: number, y: number, width: number, height: number): Promise<IdPixels> {
+    // Hover, click and pin visibility often need the same pixel. A late read fills only its own frame.
+    const frame = this.rendered;
+    if (width === 1 && height === 1 && frame?.pixel?.contains(x, y)) return frame.pixel;
     const rect = this.clip(x, y, width, height);
     const data = new Float32Array(Math.max(1, rect.width * rect.height) * 4);
     if (rect.width > 0 && rect.height > 0) {
       await this.renderer.readRenderTargetPixelsAsync(this.target, rect.x, rect.glY, rect.width, rect.height, data);
     }
-    return new IdPixels(rect.x, rect.y, rect.width, rect.height, data);
+    const pixels = new IdPixels(rect.x, rect.y, rect.width, rect.height, data);
+    if (frame && width === 1 && height === 1) frame.pixel = pixels;
+    return pixels;
   }
 
   private clip(x: number, y: number, width: number, height: number) {
@@ -133,6 +146,7 @@ export class IdPass {
   }
 
   dispose(): void {
+    this.invalidate();
     this.target.dispose();
   }
 }

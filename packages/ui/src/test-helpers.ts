@@ -277,6 +277,9 @@ export class TestViewport implements Viewport {
   setHighlight(meshes: readonly string[] | null) {
     this.highlighted = meshes ? [...meshes] : null;
   }
+  projectAnchor() {
+    return this.screenPosition();
+  }
   screenPosition(): ScreenPosition {
     return { x: 200, y: 150, visible: true };
   }

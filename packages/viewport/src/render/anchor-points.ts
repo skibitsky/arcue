@@ -4,6 +4,7 @@ import { DoubleSide, Vector3 } from "three";
 import type { AnchorVertices } from "../math/context";
 import { anchorVertices } from "../math/context";
 import { findTriangle, regionTriangles } from "../math/regions";
+import type { IdSample } from "./id-pass";
 import type { MeshRuntime, Model } from "./model";
 import { cameraEye } from "./view-camera";
 
@@ -26,6 +27,20 @@ export interface ResolvedRegion {
 }
 
 export type ResolvedAnchor = ResolvedSurface | ResolvedRegion;
+
+/** Snapshot all pose-dependent values before starting an asynchronous depth read. */
+export function pinVisibility(resolved: ResolvedAnchor, point: Vector3, depth: number, modelSize: number) {
+  const radius = resolved.kind === "region" ? regionRadius(resolved, point) : 0;
+  const minimum = depth - Math.max(depth * 0.005, modelSize * 0.002, radius);
+  const mesh = resolved.runtime.index;
+  return (sample: IdSample): boolean => {
+    if (sample.mesh < 0 || sample.depth >= minimum) return true;
+    if (sample.mesh !== mesh) return false;
+    return resolved.kind === "surface"
+      ? sample.triangle === resolved.triangle
+      : resolved.triangleSet.has(sample.triangle);
+  };
+}
 
 /** Matches an anchor to the scene on screen, or null when its mesh is hidden or its mesh or vertices are not in it. */
 export function resolveAnchor(model: Model, anchor: SpatialAnchor): ResolvedAnchor | null {

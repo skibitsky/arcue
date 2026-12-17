@@ -33,6 +33,7 @@ const fake = vi.hoisted(() => {
     pendingReads: [] as (() => void)[],
     failNextRender: false,
     renderer: {
+      domElement: { height: 300 },
       capabilities: { getMaxAnisotropy: () => 1 },
       ratio: 1,
       width: 1,
@@ -47,6 +48,13 @@ const fake = vi.hoisted(() => {
         state.renderer.width = width;
         state.renderer.height = height;
       },
+      setDrawingBufferSize: (width: number, height: number, ratio: number) => {
+        state.renderer.width = width;
+        state.renderer.height = height;
+        state.renderer.ratio = ratio;
+      },
+      getViewport: <Out extends { set(x: number, y: number, width: number, height: number): Out }>(out: Out) =>
+        out.set(0, 0, state.renderer.width, state.renderer.height),
       getRenderTarget: () => null,
       setRenderTarget: () => {},
       shadowMap: { autoUpdate: true },
@@ -262,6 +270,13 @@ describe("painting", () => {
     view.setTool("comment");
   });
 
+  it("reads one rectangle for the overlapping samples of a short drag", () => {
+    const read = vi.spyOn(fake.IdPass.prototype, "read");
+    drag();
+    expect(read).toHaveBeenCalledExactlyOnceWith(177, 127, 67, 47);
+    expect(painted).toHaveLength(1);
+  });
+
   it("keeps drawing a stroke that a listener shows as a comment", () => {
     view.on("regionPainted", ({ anchor }) => {
       if (anchor) view.setOverlays([{ id: "new", number: 1, state: "draft", anchor, selected: true, pending: true }]);
@@ -366,6 +381,27 @@ describe("hover", () => {
     expect(hovers).toEqual([]);
   });
 
+  it.each(["cursor", "camera", "queued pose", "drawn pose", "model"])(
+    "discards an old hover after a change of %s and probes the current view",
+    async (change) => {
+      view.setClip(BEND);
+      fake.deferReads = true;
+      hoverAt(200, 150);
+      expect(fake.pendingReads).toHaveLength(1);
+      if (change === "cursor") send("pointermove", 230, 150, { buttons: 0 });
+      if (change === "camera") view.setCamera({ ...view.getCamera(), fov: 40 });
+      if (change === "model") await view.setScene(stripScene());
+      if (change.endsWith("pose")) view.setTime(0.25);
+      if (change === "drawn pose") runFrames();
+      fake.sample = { mesh: 0, triangle: 1, depth: 1 };
+      await resolveReads();
+      expect(hovers).toEqual([]);
+      runFrames();
+      await resolveReads();
+      expect(hovers).toMatchObject([{ vertices: surface(1).vertices }]);
+    },
+  );
+
   it("probes again when a drag ends", async () => {
     hoverAt(200, 150);
     await settle();
@@ -391,6 +427,24 @@ describe("hover", () => {
     await settle();
     expect(hovers.at(-1)).toBeNull();
   });
+
+  it("refreshes a stationary cursor after scrubbing and replacing the model", async () => {
+    hoverAt(200, 150);
+    await settle();
+    expect(hovers.at(-1)?.vertices).toEqual(surface(0).vertices);
+    fake.sample = NO_HIT;
+    view.setClip(BEND);
+    view.setTime(0.25);
+    runFrames();
+    runFrames();
+    await settle();
+    expect(hovers.at(-1)).toBeNull();
+    fake.sample = { mesh: 0, triangle: 1, depth: 1 };
+    await view.setScene(stripScene());
+    runFrames();
+    await settle();
+    expect(hovers.at(-1)?.vertices).toEqual(surface(1).vertices);
+  });
 });
 
 describe("pin visibility", () => {
@@ -414,11 +468,40 @@ describe("pin visibility", () => {
     expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
   });
 
+  it("places and hovers a surface pin without redrawing the unchanged model", () => {
+    const render = vi.spyOn(fake.renderer, "render");
+    view.setOverlays([{ ...pinned, id: "c2", pending: true }]);
+    pin("c2").dispatchEvent(new PointerEvent("pointerenter"));
+    runFrames();
+    expect(pin("c2").classList.contains("is-offscreen")).toBe(false);
+    expect(pin("c2").classList.contains("is-hovered")).toBe(true);
+    expect(render).not.toHaveBeenCalled();
+    view.setOverlays([{ ...pinned, anchor: region(scene, [0]) }]);
+    runFrames();
+    expect(render).toHaveBeenCalledOnce();
+    view.setOverlays([pinned]);
+    runFrames();
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(tintAlpha(0)).toBe(0);
+  });
+
   it("drops a read that an anchor change made stale", async () => {
     view.setOverlays([{ ...pinned, anchor: surface(1) }]);
     fake.sample = NO_HIT;
     await resolveReads();
     runFrames();
+    expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
+  });
+
+  it.each(["camera", "pose"])("never fades a pin with an older %s's depth sample", async (change) => {
+    if (change === "camera") view.setCamera({ ...view.getCamera(), fov: 40 });
+    else view.setClip(BEND);
+    runFrames();
+    fake.sample = NO_HIT;
+    await resolveReads();
+    expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
+    expect(fake.pendingReads).toHaveLength(1);
+    await resolveReads();
     expect(pin("c1").classList.contains("is-hidden-surface")).toBe(false);
   });
 });
@@ -453,6 +536,93 @@ describe("playback", () => {
 });
 
 describe("screenshots", () => {
+  it.each(["visible", "hidden"] as const)(
+    "restores the live pose and keeps pin order when capturing a %s window",
+    async (visibility) => {
+      const scene = stripScene();
+      await view.setScene(scene);
+      view.setClip(BEND);
+      view.setTime(0.5);
+      runFrames();
+      const model = models.at(-1);
+      if (!model) throw new Error("Missing model");
+      const original = model.worlds.slice();
+      const fills: { color: string; opacity: number }[] = [];
+      const context: Partial<CanvasRenderingContext2D> = {
+        save() {},
+        restore() {},
+        fillRect() {},
+        translate() {},
+        scale() {},
+        drawImage() {},
+        createRadialGradient: () => ({ addColorStop() {} }),
+        beginPath() {},
+        arc() {},
+        stroke() {},
+        globalAlpha: 1,
+        fillStyle: "",
+        fill() {
+          fills.push({ color: String(this.fillStyle), opacity: this.globalAlpha ?? 0 });
+        },
+      };
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValueOnce(context as CanvasRenderingContext2D);
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+      const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+      const dataUrl = vi
+        .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+        .mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+      const read = vi.spyOn(fake.IdPass.prototype, "read");
+      fake.deferReads = true;
+      const shot = view.screenshot({
+        width: 100,
+        height: 100,
+        time: { kind: "frame", clip: BEND, frame: 0 },
+        overlays: [
+          { id: "c1", number: 1, state: "sent", anchor: surface(0), selected: false },
+          { id: "c2", number: 2, state: "draft", anchor: region(scene, [1]), selected: false },
+        ],
+      });
+      expect(model.worlds).toEqual(original);
+      expect(read).toHaveBeenCalledTimes(visibility === "hidden" ? 1 : 0);
+      expect(fake.pendingReads).toHaveLength(visibility === "visible" ? 1 : 0);
+      expect(encode).not.toHaveBeenCalled();
+      await view.setScene(stripScene());
+      await resolveReads();
+      await shot;
+      expect(encode).toHaveBeenCalledTimes(visibility === "visible" ? 1 : 0);
+      expect(dataUrl).toHaveBeenCalledTimes(visibility === "hidden" ? 1 : 0);
+      expect(fills.map((pin) => pin.opacity)).toEqual([1, 0.42]);
+      expect(fills[0]?.color).not.toBe(fills[1]?.color);
+    },
+  );
+
+  it("uses the existing high-DPI buffer when the screenshot fits, then restores the full viewport", async () => {
+    await view.setScene(stripScene());
+    runFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    const resize = vi.spyOn(fake.renderer, "setDrawingBufferSize");
+    const setSize = vi.spyOn(fake.renderer, "setSize");
+    fake.renderer.setPixelRatio(2);
+    await view.screenshot({ width: 601, height: 451 });
+    expect(setSize).not.toHaveBeenCalled();
+    expect(resize).not.toHaveBeenCalled();
+    expect(fake.renderer.viewports.slice(-2)).toEqual([
+      [0, 0, 300.5, 225.5],
+      [0, 0, 400, 300],
+    ]);
+    await view.screenshot({ width: 900, height: 600 });
+    expect(resize.mock.calls).toEqual([
+      [900, 600, 1],
+      [400, 300, 2],
+    ]);
+    view.setSkeletonVisible(true);
+    await view.screenshot({ width: 600, height: 450 });
+    expect(resize.mock.calls.slice(-2)).toEqual([
+      [600, 450, 1],
+      [400, 300, 2],
+    ]);
+  });
+
   it("restores the pose, tint and renderer size when rendering fails", async () => {
     const scene = stripScene();
     await view.setScene(scene);
@@ -467,7 +637,7 @@ describe("screenshots", () => {
       { id: "c1", number: 1, state: "draft", anchor: region(scene, [0]), selected: false },
     ];
     await expect(
-      view.screenshot({ width: 64, height: 48, time: { kind: "frame", clip: BEND, frame: 0 }, overlays }),
+      view.screenshot({ width: 640, height: 480, time: { kind: "frame", clip: BEND, frame: 0 }, overlays }),
     ).rejects.toThrow("The GPU went away.");
     expect(applyPose).toHaveBeenLastCalledWith(expect.objectContaining({ name: BEND }), 0.5);
     expect([fake.renderer.width, fake.renderer.height]).toEqual([400, 300]);
@@ -1073,10 +1243,16 @@ describe("panes", () => {
 
   it("gives screen positions in the focused pane, from the view's top left", () => {
     const anchor = surface(0);
+    const read = vi.spyOn(fake.IdPass.prototype, "read");
+    const position = view.projectAnchor(anchor);
+    expect(read).not.toHaveBeenCalled();
     const single = view.screenPosition(anchor);
+    expect(position).toEqual({ x: single?.x, y: single?.y });
+    expect(read).toHaveBeenCalledTimes(1);
     const camera = view.getCamera();
     view.setPanes(layoutTree("quad", [camera, camera, camera, camera]), { focused: 3 });
     const quad = view.screenPosition(anchor);
+    expect(view.projectAnchor(anchor)).toEqual({ x: quad?.x, y: quad?.y });
     expect(single).not.toBeNull();
     expect(quad?.x).toBeGreaterThanOrEqual(200);
     expect(quad?.y).toBeGreaterThanOrEqual(150);
@@ -1154,6 +1330,11 @@ describe("comparing versions", () => {
     view.setClip(BEND);
     view.setTime(0.5);
     runFrames();
+    expect(apply).toHaveBeenLastCalledWith(clip, 1);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    apply.mockClear();
+    await view.screenshot({ width: 64, height: 48, earlier, time: { kind: "frame", clip: BEND, frame: 3 } });
+    expect(apply).toHaveBeenCalledWith(clip, 3 / 15);
     expect(apply).toHaveBeenLastCalledWith(clip, 1);
   });
 
