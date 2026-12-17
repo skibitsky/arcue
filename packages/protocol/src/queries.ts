@@ -1,6 +1,15 @@
 import type { SceneDescription } from "@arcue/scene";
 import { z } from "zod";
-import { agentStatusSchema, chatIdSchema, chatItemSchema, chatStateSchema, chatSummarySchema } from "./agents";
+import {
+  agentStatusSchema,
+  chatIdSchema,
+  chatItemSchema,
+  chatMessageIdSchema,
+  chatStateSchema,
+  chatSummarySchema,
+  comparisonStartSchema,
+} from "./agents";
+import { indexSchema } from "./anchors";
 import { assetIdSchema, assetSummarySchema, bytesSchema, commentIdSchema } from "./assets";
 import { changeEntrySchema } from "./changes";
 import { fileRoleSchema, textureSlotSchema } from "./composition";
@@ -20,6 +29,7 @@ const assetRef = { assetId: assetIdSchema };
 export const sceneDescriptionSchema = z.custom<SceneDescription>();
 
 const versionIdSchema = z.string().min(1);
+const poseSchema = z.object({ clip: z.string().min(1), frame: indexSchema });
 
 /** Numbers the transports carry as a Float32Array. */
 export const float32Schema = z.custom<Float32Array>((value) => value instanceof Float32Array, "Expected numbers.");
@@ -81,6 +91,16 @@ export const queries = {
     input: z.object({ chatId: chatIdSchema, before: z.string() }),
     output: z.object({ items: z.array(chatItemSchema), earlier: z.string().nullable() }),
   }),
+  "chat.comparison": query({
+    description:
+      "Get the starting version, camera and pose of a turn on this model. Give the originating user message id, or omit it during the chat's current turn on the model.",
+    input: z.object({ ...assetRef, chatId: chatIdSchema, message: chatMessageIdSchema.optional() }),
+    output: comparisonStartSchema.extend({
+      chatId: chatIdSchema,
+      message: chatMessageIdSchema,
+      asset: z.string().min(1),
+    }),
+  }),
   "chat.list": query({
     description:
       "The agent chats, the one that changed last first, a page at a time, without the deleted ones. search keeps the chats whose name, first message or models' names hold it. Without before it gives the first page; before takes the cursor a page gave as `next`, which is null after the last page.",
@@ -132,16 +152,18 @@ export const queries = {
   }),
   "scene.diff": query({
     description:
-      "Tell what changed at rest between an earlier version of the asset, one asset.list names in earlierVersions or changes.list shows, and the version on screen or another such version: each mesh by node path, whether it is the same, moved, remeshed, added or removed, how many of its vertices moved and how far the farthest moved, in meters. A remeshed mesh is measured to the other version's surface. distances adds each vertex's distance, for drawing.",
+      "Compare two versions at rest, or at the same clip and frame with pose. Each mesh is matched by node path. Reports additions, removals, remeshing, how many source vertices moved and their maximum distance in meters. A remeshed mesh is measured to the other surface. distances adds per-vertex distances.",
     input: z.object({
       ...assetRef,
       from: versionIdSchema,
       to: versionIdSchema.optional(),
       distances: z.boolean().optional(),
+      pose: poseSchema.optional(),
     }),
     output: z.object({
       from: versionIdSchema,
       to: versionIdSchema,
+      pose: poseSchema.optional(),
       /** Distances up to this many meters count as unmoved. */
       threshold: z.number().nonnegative(),
       meshes: z.array(meshDiffSchema),

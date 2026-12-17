@@ -61,11 +61,22 @@ export {
   visibleMeshes,
   withPartVisible,
 } from "./parts";
+export type { Pose } from "./pose";
+export { clampToClip, createPose, poseAt, worldMatrices } from "./pose";
 export { countInRanges, decodeRanges, encodeRanges, rangesContain, rangesWithin } from "./ranges";
 export type { SceneDescription } from "./scene";
 export { collectTransferables } from "./scene";
 export type { Skeleton } from "./skeleton";
 export { skeletonNodes } from "./skeleton";
+export type { MeshPose, PosedMesh } from "./skinning";
+export {
+  jointMatrices,
+  meshPoseAt,
+  meshSkinMatrices,
+  PosedVertexCache,
+  posedVertex,
+  representativeVertices,
+} from "./skinning";
 export type {
   AxisDirection,
   CoordinateAxes,

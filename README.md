@@ -81,7 +81,7 @@ You need Node 22.16 or later and pnpm.
 ```sh
 pnpm install
 pnpm --filter @arcue/desktop dev      # desktop app
-pnpm verify desktop chat-overlap      # isolated sample with a scripted agent
+pnpm verify desktop chat              # scripted edits, matched renders and restart
 pnpm dev                              # web version at http://localhost:5173
 pnpm --filter @arcue/desktop package  # desktop app with its arcue command, in apps/desktop/out
 ```

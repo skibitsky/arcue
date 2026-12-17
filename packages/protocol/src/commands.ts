@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { agentProviderIdSchema, chatAnswerSchema, chatIdSchema, chatQueuedSchema } from "./agents";
+import {
+  agentProviderIdSchema,
+  chatAnswerSchema,
+  chatIdSchema,
+  chatMessageIdSchema,
+  chatQueuedSchema,
+  comparisonStartSchema,
+} from "./agents";
 import { cameraAnchorSchema, frameRangeSchema, indexSchema, spatialAnchorSchema, timeSelectionSchema } from "./anchors";
 import { assetIdSchema, bytesSchema, commentIdSchema } from "./assets";
 import { memberRoleSchema, textureSlotSchema } from "./composition";
@@ -27,11 +34,16 @@ const assetRef = { assetId: assetIdSchema };
 const commentRef = { assetId: assetIdSchema, commentId: commentIdSchema };
 const chatRef = { chatId: chatIdSchema };
 const commentTextSchema = z.string().trim().min(1);
-/** The id of a message the person wrote in an agent chat, which a window picks so it can show the message at once. */
-const userItemId = z.string().regex(/^arcue:user:[\w-]{1,64}$/);
 /** A clip's name in the file, such as "Armature|Charge". */
 const clipNameSchema = z.string().min(1);
 const versionIdSchema = z.string().min(1);
+const comparedFrames = z.object({
+  from: versionIdSchema,
+  to: versionIdSchema,
+  clip: clipNameSchema.nullable(),
+  frame: indexSchema,
+  camera: cameraAnchorSchema,
+});
 /** An absolute path, or one relative to the model's folder. */
 const compositionMemberSchema = z.string().min(1);
 const compositionOutput = z.object({
@@ -291,7 +303,8 @@ export const commands = {
       text: z.string().max(100_000),
       when: z.enum(["now", "queue"]).default("now"),
       /** The id the message takes in the chat, so a window can show it before the core does. */
-      itemId: userItemId.optional(),
+      itemId: chatMessageIdSchema.optional(),
+      comparison: comparisonStartSchema.optional(),
     }),
     output: z.object({ delivered: z.enum(["turn", "steer", "queue"]) }),
   }),
@@ -307,7 +320,7 @@ export const commands = {
       "Start the chat's queued messages after a stop. With an item id, send that message, which failed to send, again first.",
     runsIn: "core",
     internal: true,
-    input: z.object({ ...chatRef, itemId: userItemId.optional() }),
+    input: z.object({ ...chatRef, itemId: chatMessageIdSchema.optional() }),
     output: z.void(),
   }),
   "chat.unqueue": command({
@@ -617,6 +630,13 @@ export const commands = {
     runsIn: "view",
     input: z.object({ ...assetRef, version: versionIdSchema.nullable(), heatmap: z.boolean().optional() }),
     output: z.void(),
+  }),
+  "view.compareFrames": command({
+    description:
+      "Show the earlier version beside the specified current version at one frame and camera. Return two 800 × 500 lit PNGs without overlays. Fails if either version changes or the frame is unavailable.",
+    runsIn: "view",
+    input: comparedFrames.extend(assetRef),
+    output: comparedFrames.extend({ before: bytesSchema, after: bytesSchema }),
   }),
   "view.setGhosts": command({
     description: `Show or hide ghosts: see-through poses of the clip at other frames, teal before the frame on screen and lilac after it. Fields left out keep their values. mode "around" draws before and after poses, step frames apart (null: about a tenth of a second), and hides them while the clip plays; "across" spreads poses evenly over the selected range, or the whole clip, and keeps them while it plays. Up to ${MAX_GHOSTS} on each side and ${MAX_GHOST_POSES} poses across.`,

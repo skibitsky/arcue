@@ -288,6 +288,121 @@ describe("arcue mcp", () => {
   });
 
   describe("open_model", () => {
+    const start = {
+      chatId: "chat_00000000000000000000000001",
+      message: "arcue:user:raise",
+      asset: "asset_00000000000000000000000002",
+      version: "v1",
+      clip: "Armature|Walk",
+      frame: 12,
+      camera: { position: [1, 2, 3], target: [0, 0, 0], up: [0, 1, 0], fov: 35 },
+    };
+    const pair = { from: "v1", to: "v3", clip: start.clip, frame: start.frame, camera: start.camera };
+    const request = () => ({ path: model, compare: true, turn: start.message });
+    const chat = () => connect({ core: "serve", chatId: start.chatId });
+    const exported = () => ({
+      ...heroAsset(),
+      key: start.asset,
+      version: "v3",
+      earlierVersions: ["v2"],
+      baseline: "v2",
+    });
+    const diff = (pose?: unknown) => ({
+      from: "v1",
+      to: "v3",
+      threshold: 0.00001,
+      meshes: [
+        {
+          mesh: "Body",
+          change: pose ? "moved" : "same",
+          vertices: 9,
+          moved: pose ? 2 : 0,
+          maxDistance: pose ? 0.02 : 0,
+        },
+      ],
+      ...(pose ? { pose } : {}),
+    });
+    const later = Uint8Array.of(...png, 1);
+    const turns = (overrides: FakeCoreOptions["answers"] = {}) =>
+      serve({
+        "asset.list": () => ({ assets: [exported()] }),
+        "asset.openInView": () => ({ assetId: "a1", shown: "window" }),
+        "asset.reload": () => ({ version: "v3" }),
+        "chat.comparison": () => start,
+        "view.compareFrames": () => ({ ...pair, before: png, after: later }),
+        "scene.diff": (input) => diff(isRecord(input) ? input.pose : undefined),
+        ...overrides,
+      });
+
+    it("uses the originating turn even when the asset baseline belongs to another chat", async () => {
+      const core = await turns();
+      const result = await call(await chat(), "open_model", { ...request(), expectedVersion: "v3" });
+      expect(result.isError).toBeFalsy();
+      expect(requestsNamed(core, "chat.comparison")[0]).toEqual({
+        assetId: "a1",
+        chatId: start.chatId,
+        message: start.message,
+      });
+      expect(requestsNamed(core, "view.compareFrames")).toEqual([{ assetId: "a1", ...pair }]);
+      expect(result.structuredContent).toEqual({
+        comparison: { start, ...pair, rest: diff(), posed: diff({ clip: start.clip, frame: 12 }) },
+      });
+      expect(images(result)).toEqual([png, later].map((image) => Buffer.from(image).toString("base64")));
+      expect(texts(result)[0]).toContain("Nothing moved at rest.");
+      expect(texts(result)[0]).toContain('Changed at clip "Armature|Walk", frame 12');
+      expect(texts(result)[0]).toContain("2 of 9 vertices moved, up to 2 cm");
+    });
+
+    it("can resolve the current turn automatically and use a requested frame instead", async () => {
+      const core = await turns({ "view.compareFrames": () => ({ ...pair, frame: 8, before: png, after: later }) });
+      const result = await call(await chat(), "open_model", { path: model, compare: true, frame: 8 });
+      expect(result.isError).toBeFalsy();
+      expect(requestsNamed(core, "chat.comparison")[0]).toEqual({ assetId: "a1", chatId: start.chatId });
+      expect(requestsNamed(core, "view.compareFrames")).toEqual([{ assetId: "a1", ...pair, frame: 8 }]);
+    });
+
+    it.each([
+      "wrong turn",
+      "wrong asset",
+      "unchanged",
+      "expected export",
+      "stale diff",
+      "wrong pose",
+      "wrong image",
+      "changed while drawing",
+      "failed reload",
+      "no turn",
+    ])("gives no successful comparison or images for %s", async (failure) => {
+      let reloads = 0;
+      const core = await turns({
+        "chat.comparison": () => {
+          if (failure === "no turn") throw new ArcueError("not-found", "Unknown turn");
+          if (failure === "wrong turn") return { ...start, message: "arcue:user:other" };
+          if (failure === "wrong asset") return { ...start, asset: "other" };
+          if (failure === "unchanged") return { ...start, version: "v3" };
+          return start;
+        },
+        "asset.reload": () => ({ version: ++reloads > 1 && failure === "changed while drawing" ? "v4" : "v3" }),
+        "asset.list": () => ({ assets: [{ ...exported(), status: failure === "failed reload" ? "failed" : "ready" }] }),
+        "scene.diff": (input) => {
+          const pose = isRecord(input) ? input.pose : undefined;
+          if (failure === "stale diff") return { ...diff(pose), to: "v2" };
+          if (failure === "wrong pose" && pose) return diff();
+          return diff(pose);
+        },
+        "view.compareFrames": () => ({ ...pair, before: png, after: later, frame: failure === "wrong image" ? 7 : 12 }),
+      });
+      const result = await call(await chat(), "open_model", {
+        ...request(),
+        expectedVersion: failure === "expected export" ? "v4" : "v3",
+      });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(images(result)).toEqual([]);
+      expect(requestsNamed(core, "view.compare")).toEqual([]);
+      if (failure === "changed while drawing") expect(reloads).toBe(2);
+    });
+
     it("shows a model in the session's view at a clip it names by its display name, and names the page", async () => {
       const core = await serve({
         "scene.get": scene,

@@ -41,8 +41,8 @@ export const assetSummarySchema = z.object({
    */
   earlierVersions: z.array(z.string().min(1)).optional(),
   /**
-   * One of `earlierVersions` that a comparison starts from: the version on screen when the agent started on the
-   * person's latest message in Arcue's chat. Absent when Arcue no longer holds it.
+   * A held starting version for unscoped comparisons when one turn is active, or the latest one finished.
+   * A chat uses chat.comparison for its own starting version.
    */
   baseline: z.string().min(1).optional(),
   /**

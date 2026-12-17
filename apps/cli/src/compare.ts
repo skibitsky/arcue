@@ -1,25 +1,67 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AssetSummary, CoreClient, QueryOutput } from "@arcue/protocol";
 
+type Start = QueryOutput<"chat.comparison">;
+type Loaded = AssetSummary & { version: string };
+const changed = () => new Error("The model changed during comparison. Check the latest version and compare again.");
+
+async function summary(client: CoreClient, assetId: string): Promise<AssetSummary> {
+  const { assets } = await client.query("asset.list", {});
+  const asset = assets.find((entry) => entry.assetId === assetId);
+  if (!asset) throw new Error("Arcue closed the model.");
+  return asset;
+}
+
+async function reload(client: CoreClient, assetId: string, expected?: string): Promise<Loaded> {
+  const { version } = await client.execute("asset.reload", { assetId });
+  const asset = await summary(client, assetId);
+  if (asset.status !== "ready" || asset.version !== version) throw changed();
+  if (expected !== undefined && expected !== version) {
+    throw new Error(`Expected version ${expected} of ${asset.name}, but observed ${version}. Check the latest edit.`);
+  }
+  return { ...asset, version };
+}
+
 /**
- * Reads an open model's file again, so that its latest export is on screen, and returns the model and the version to
- * compare it with: the one the chat holds from before the agent's change, or else the latest version before it that
- * Arcue still holds. Fails, without reading it, for a model that is still loading for the first time, and when Arcue
- * holds no earlier version.
+ * The agent's starting version is immutable. Only a caller outside a chat can fall back to another held version.
  */
 export async function versionBefore(
   client: CoreClient,
   assetId: string,
-): Promise<{ asset: AssetSummary; version: string }> {
-  const summary = async () => {
-    const { assets } = await client.query("asset.list", {});
-    const asset = assets.find((entry) => entry.assetId === assetId);
-    if (!asset) throw new Error("Arcue closed the model.");
-    return asset;
-  };
-  const before = await summary();
-  if (before.version !== null) await client.execute("asset.reload", { assetId });
-  const asset = before.version === null ? before : await summary();
+  start?: Start,
+  expected?: string,
+): Promise<{ asset: Loaded; version: string }> {
+  const before = await summary(client, assetId);
+  if (before.version === null) throw noEarlierVersion(before.name);
+  if (start && start.asset !== before.key) throw changed();
+  const asset = await reload(client, assetId, expected);
+  if (before.key !== asset.key || before.path !== asset.path) throw changed();
+  if (start) {
+    if (start.version === asset.version)
+      throw new Error(`${asset.name} still shows the starting version ${start.version}. No new export was observed.`);
+    return { asset, version: start.version };
+  }
   return { asset, version: asset.baseline ?? earlierVersion(asset) };
+}
+
+/** Only return evidence if the same two versions produced the measurements and images and the export is still current. */
+export async function compareTurn(client: CoreClient, asset: Loaded, start: Start, clip: string | null, frame: number) {
+  const { assetId, version: to } = asset;
+  const { version: from, camera } = start;
+  const pair = { assetId, from, to };
+  const measured = async (pose?: { clip: string; frame: number }) => {
+    const diff = await client.query("scene.diff", { ...pair, ...(pose ? { pose } : {}) });
+    if (diff.from !== from || diff.to !== to || !isDeepStrictEqual(diff.pose, pose)) throw changed();
+    return diff;
+  };
+  const rest = await measured();
+  const posed = clip === null ? null : await measured({ clip, frame });
+  const { before, after, ...rendered } = await client.execute("view.compareFrames", { ...pair, clip, frame, camera });
+  if (!isDeepStrictEqual(rendered, { from, to, clip, frame, camera })) throw changed();
+  // A file save during rendering may still be waiting for the file watcher's stability check.
+  const latest = await reload(client, assetId, to);
+  if (latest.key !== start.asset || latest.path !== asset.path) throw changed();
+  return { before, after, comparison: { start, ...rendered, rest, posed } };
 }
 
 /** The latest version before the one on screen that Arcue still holds. */
@@ -44,9 +86,21 @@ export async function compareInView(client: CoreClient, asset: AssetSummary, ver
 /** What changed at rest from the version to the one `asset` has on screen. */
 export async function describeChange(client: CoreClient, asset: AssetSummary, version: string): Promise<string> {
   const shown = asset.version ?? undefined;
-  return describeDiff(
-    await client.query("scene.diff", { assetId: asset.assetId, from: version, ...(shown ? { to: shown } : {}) }),
-  );
+  const diff = await client.query("scene.diff", {
+    assetId: asset.assetId,
+    from: version,
+    ...(shown ? { to: shown } : {}),
+  });
+  const current = await summary(client, asset.assetId);
+  if (
+    diff.from !== version ||
+    diff.to !== shown ||
+    current.version !== shown ||
+    current.status !== "ready" ||
+    current.key !== asset.key
+  )
+    throw changed();
+  return describeDiff(diff);
 }
 
 /** Why a comparison failed, for a result that still shows the model. */
@@ -54,7 +108,7 @@ export function compareFailure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** What changed at rest from one version to the other, a line per mesh that changed. */
+/** A line per mesh that changed, at rest or at the exact measured frame. */
 export function describeDiff(diff: QueryOutput<"scene.diff">): string {
   const lines = diff.meshes.flatMap((mesh) => {
     const moved = `${mesh.moved.toLocaleString("en-US")} of ${mesh.vertices.toLocaleString("en-US")} vertices`;
@@ -69,8 +123,9 @@ export function describeDiff(diff: QueryOutput<"scene.diff">): string {
     }
     return [];
   });
-  const head = `Beside it, the earlier version ${diff.from}.`;
-  return lines.length === 0 ? `${head} Nothing moved at rest.` : [`${head} Changed at rest:`, ...lines].join("\n");
+  const head = diff.pose ? "" : `Beside it, the earlier version ${diff.from}. `;
+  const where = diff.pose ? `at clip "${diff.pose.clip}", frame ${diff.pose.frame}` : "at rest";
+  return lines.length === 0 ? `${head}Nothing moved ${where}.` : [`${head}Changed ${where}:`, ...lines].join("\n");
 }
 
 function formatDistance(meters: number): string {

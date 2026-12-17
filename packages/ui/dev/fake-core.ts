@@ -482,6 +482,7 @@ export class FakeCoreClient implements CoreClient {
       comments: refused === null ? (sent?.comments ?? []) : [...queued],
       ...(sent ? { round: sent.round } : {}),
       delivery: idle ? "turn" : "steer",
+      ...(args.comparison ? { comparison: args.comparison } : {}),
       ...(key === null ? {} : { asset: key }),
     };
     const now = this.#now().getTime();
@@ -1260,6 +1261,9 @@ export class FakeCoreClient implements CoreClient {
     "view.split": () => {},
     "view.closePane": () => {},
     "view.compare": () => {},
+    "view.compareFrames": () => {
+      throw new ArcueError("unavailable", "No window to render both versions.");
+    },
     "view.frame": () => {},
     "view.setDisplayMode": () => {},
     "view.setSkeleton": () => {},
@@ -1378,6 +1382,19 @@ export class FakeCoreClient implements CoreClient {
   readonly #queries: QueryHandlers = {
     "agent.status": () => ({ providers: [...this.#agents] }),
     "chat.get": ({ chatId }) => this.#chats.get(chatId)?.state ?? emptyChat(this.#provider()),
+    "chat.comparison": ({ assetId, chatId, message }) => {
+      const state = this.#chats.get(chatId)?.state;
+      const key = this.#asset(assetId).summary.key;
+      const item = state?.items.findLast(
+        (entry) =>
+          entry.kind === "user" &&
+          (message ? entry.id === message : state.status !== "idle" && entry.delivery === "turn"),
+      );
+      if (!key || item?.kind !== "user" || item.asset !== key || !item.comparison || item.failed !== undefined) {
+        throw new ArcueError("not-found", "There is no comparison for this turn.");
+      }
+      return { chatId, message: item.id, asset: key, ...item.comparison };
+    },
     "chat.earlier": () => {
       this.#provider();
       return { items: [], earlier: null };
@@ -1412,13 +1429,14 @@ export class FakeCoreClient implements CoreClient {
       const start = Math.max(0, end - CHANGES_PAGE);
       return { changes: changes.slice(start, end).reverse(), earlier: start > 0 ? String(start) : null };
     },
-    "scene.diff": ({ assetId, from, to, distances }) => {
+    "scene.diff": ({ assetId, from, to, distances, pose }) => {
       const older = this.#sceneOf(assetId, from);
       const newer = this.#sceneOf(assetId, to);
-      const { meshes, threshold } = diffScenes(older.scene, newer.scene);
+      const { meshes, threshold } = diffScenes(older.scene, newer.scene, pose);
       return {
         from: older.version,
         to: newer.version,
+        ...(pose ? { pose } : {}),
         threshold,
         meshes: meshes.map(({ older, newer, ...mesh }) => (distances ? { ...mesh, older, newer } : mesh)),
       };

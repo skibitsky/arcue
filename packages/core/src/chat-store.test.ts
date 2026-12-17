@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { handOverKey } from "./asset-keys";
 import { ChatStore, type ChatWrite, LIST_PAGE } from "./chat-store";
 import { Ulids } from "./comment-ids";
-import { ArcueDatabase } from "./database";
+import { ArcueDatabase, MIGRATIONS } from "./database";
 import { openTestDatabase, testDatabaseFile } from "./test-database";
 
 const HEAD = JSON.stringify({ format: 1, queue: [], items: [] });
@@ -232,6 +232,60 @@ describe("chat rows", () => {
     expect(other.record(id)).toMatchObject({ status: "idle", driver: null, drivenAt: null, revision: 2 });
     expect(other.summary(id, 0)).toMatchObject({ status: "idle", unread: true });
     expect(other.changesSince(before)).toEqual([{ id, changed: before + 1, by: "core_b", deleted: false }]);
+  });
+});
+
+describe("versions used by saved comparisons", () => {
+  const asset = "asset_a";
+  const start = (version: string) => ({ asset, comparison: { version } });
+  const user = (version: string) => ({ kind: "user", ...start(version) });
+
+  it("finds queued, active and finished starts across cores, including after a handover", () => {
+    const { db, store, path, ids } = setup();
+    const reader = open(path, "core_b").store;
+    const id = ids.next(1);
+    make(store, id, 1000, {
+      models: [{ asset, at: 1000 }],
+      head: JSON.stringify({ queue: [start("queued")], items: [user("working")] }),
+      blocks: [
+        { seq: 0, at: 1, items: JSON.stringify([user("saved"), user("saved"), { kind: "agent", text: "other" }]) },
+      ],
+    });
+    for (const version of ["queued", "working", "saved"]) expect(reader.needsVersion(asset, version)).toBe(true);
+    expect(reader.needsVersion(asset, "other")).toBe(false);
+    expect(reader.needsVersion("asset_copy", "saved")).toBe(false);
+    db.transaction((sql) => handOverKey(sql, asset, "asset_b"));
+    for (const version of ["queued", "working", "saved"]) expect(reader.needsVersion("asset_b", version)).toBe(true);
+    expect(store.write(id, change({ revision: 1, head: HEAD }))).toBe(2);
+    expect(reader.needsVersion("asset_b", "queued")).toBe(false);
+    expect(reader.needsVersion("asset_b", "saved")).toBe(true);
+    expect(
+      store.write(id, change({ revision: 1, blocks: [{ seq: 1, at: 2, items: JSON.stringify([user("stale")]) }] })),
+    ).toBeNull();
+    expect(reader.needsVersion("asset_b", "stale")).toBe(false);
+  });
+
+  it("indexes existing comparisons on upgrade without rewriting or requiring readable old blocks", () => {
+    const file = testDatabaseFile();
+    onTestFinished(() => file.remove());
+    const older = ArcueDatabase.open(openTestDatabase(file.path), {
+      log: () => undefined,
+      now: () => 1,
+      migrations: MIGRATIONS.slice(0, 4),
+    });
+    const store = new ChatStore(older, "older");
+    const id = new Ulids("chat_").next(1);
+    const blocks = [JSON.stringify([user("saved"), { kind: "user", asset }]), "not json", '["comparison", null]'].map(
+      (items, seq) => ({ seq, at: 1, items }),
+    );
+    make(store, id, 1000, { models: [{ asset, at: 1000 }], blocks });
+    const before = store.blocks(id, null, 10);
+    older.close();
+    const { db, store: upgraded } = open(file.path, "newer");
+    expect(db.readOnly).toBeNull();
+    expect(upgraded.blocks(id, null, 10)).toEqual(before);
+    expect(upgraded.needsVersion(asset, "saved")).toBe(true);
+    expect(upgraded.needsVersion(asset, "missing")).toBe(false);
   });
 });
 

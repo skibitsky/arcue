@@ -65,6 +65,8 @@ export interface ScreenshotOptions {
   ghosts?: Partial<GhostSettings> | null;
   /** Draws the model lit, with the parts a view shows by default and without the skeleton, whatever the view shows. */
   neutral?: boolean;
+  /** Draw the earlier pane of a comparison. The exact scene must still be loaded. */
+  earlier?: SceneDescription;
 }
 
 /** What decides a screenshot's ghosts. */

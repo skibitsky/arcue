@@ -29,7 +29,7 @@ export const CHANGES_FORMAT = 1;
 export const changeCauseSchema = z.discriminatedUnion("kind", [
   /** The version on screen when Arcue started keeping the model's history: the original. */
   z.object({ kind: z.literal("opened") }),
-  /** The files changed while no agent worked on the model in Arcue, as when it was exported from Blender. */
+  /** An external save with no single known origin, including a save during overlapping chats. */
   z.object({ kind: z.literal("outside") }),
   /** Arcue changed the model's composition file, as a person asked it to in its window, or undid such a change. */
   z.object({ kind: z.literal("arcue") }),

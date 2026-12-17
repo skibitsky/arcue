@@ -1,3 +1,4 @@
+import { composeInto, multiplyInto } from "./mat4";
 import type { Quat, Vec3 } from "./math";
 import type { SceneNode } from "./node";
 
@@ -11,49 +12,14 @@ export interface Trs {
 }
 
 export function composeMatrix({ translation, rotation, scale }: Trs): Matrix4 {
-  const [x, y, z, w] = rotation;
-  const [sx, sy, sz] = scale;
-  const x2 = x + x;
-  const y2 = y + y;
-  const z2 = z + z;
-  const xx = x * x2;
-  const xy = x * y2;
-  const xz = x * z2;
-  const yy = y * y2;
-  const yz = y * z2;
-  const zz = z * z2;
-  const wx = w * x2;
-  const wy = w * y2;
-  const wz = w * z2;
-  return Float64Array.of(
-    (1 - (yy + zz)) * sx,
-    (xy + wz) * sx,
-    (xz - wy) * sx,
-    0,
-    (xy - wz) * sy,
-    (1 - (xx + zz)) * sy,
-    (yz + wx) * sy,
-    0,
-    (xz + wy) * sz,
-    (yz - wx) * sz,
-    (1 - (xx + yy)) * sz,
-    0,
-    translation[0],
-    translation[1],
-    translation[2],
-    1,
-  );
+  const out = new Float64Array(16);
+  composeInto(out, 0, translation, 0, rotation, 0, scale, 0);
+  return out;
 }
 
 export function multiplyMatrices(a: Matrix4, b: Matrix4): Matrix4 {
   const out = new Float64Array(16);
-  for (let column = 0; column < 4; column++) {
-    for (let row = 0; row < 4; row++) {
-      let sum = 0;
-      for (let k = 0; k < 4; k++) sum += (a[k * 4 + row] ?? 0) * (b[column * 4 + k] ?? 0);
-      out[column * 4 + row] = sum;
-    }
-  }
+  multiplyInto(out, 0, a, 0, b, 0);
   return out;
 }
 

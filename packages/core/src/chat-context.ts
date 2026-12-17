@@ -1,4 +1,4 @@
-import type { Change, ViewState } from "@arcue/protocol";
+import type { Change, ComparisonStart, ViewState } from "@arcue/protocol";
 import { type SceneDescription, skeletonNodes, viewLabel, visibleMeshes } from "@arcue/scene";
 import { z } from "zod";
 import { type RigType, rigType } from "./rig-type";
@@ -160,18 +160,32 @@ export function describeScreen(
   model: { name: string; path: string; version: string | null },
   scene: SceneDescription | null,
   view: ViewState | null,
+  sent?: ComparisonStart,
 ): string {
-  const version = model.version === null ? "" : `, version ${model.version.slice(0, 7)}`;
+  const starting = sent?.version ?? model.version;
+  const version = starting === null ? "" : `, version ${starting.slice(0, 7)}`;
   const shown = `The person is looking at ${quotedName(model.name)} (${quotedPath(model.path)})${version}`;
-  const seen = describeView(scene, view);
-  return seen === null ? `${shown}.` : `${shown}: ${seen}.`;
+  const seen = describeView(
+    scene,
+    sent ? { ...sent, display: view?.display ?? { mode: "lit", skeleton: false } } : view,
+  );
+  const current =
+    starting !== model.version && model.version !== null
+      ? ` The model has changed since they sent this. The latest version is ${model.version.slice(0, 7)}.`
+      : "";
+  return (seen === null ? `${shown}.` : `${shown}: ${seen}.`) + current;
 }
 
 /** The clip, frame and camera the person looks at, and how the model is drawn when it isn't the default; null before the window reported them. */
-export function describeView(scene: SceneDescription | null, view: ViewState | null): string | null {
+export function describeView(
+  scene: SceneDescription | null,
+  view: Pick<ViewState, "camera" | "clip" | "frame" | "display" | "unseen"> | null,
+): string | null {
   if (view === null || view.unseen) return null;
   const clip = scene && view.clip !== null ? findClip(scene, view.clip) : null;
-  const time = clip ? `clip ${quotedName(clip.displayName)} at frame ${view.frame}` : "the rest pose";
+  const time = view.clip
+    ? `clip ${quotedName(clip?.displayName ?? view.clip)} at frame ${view.frame}`
+    : "the rest pose";
   const camera = viewLabel(view.camera.position, view.camera.target, view.camera.projection);
   const shown = [
     view.display.mode === "lit" ? null : `in ${view.display.mode}`,

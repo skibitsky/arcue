@@ -4,6 +4,7 @@ import type {
   CommandInput,
   Comment,
   CompareView,
+  ComparisonStart,
   CoreClient,
   DisplayMode,
   FrameRange,
@@ -52,6 +53,16 @@ const ADDED_FLASH_MS = 1200;
 const SCREENSHOT_WIDTH = 1280;
 const THUMBNAIL_RETRY_MS = 2000;
 const THUMBNAIL_ATTEMPTS = 3;
+
+/** Orbit controls reconstruct positions from spherical coordinates. */
+function sameCamera(a: CameraAnchor, b: CameraAnchor): boolean {
+  const close = (x: number, y: number) => Math.abs(x - y) <= 1e-8 * Math.max(1, Math.abs(x), Math.abs(y));
+  return (
+    (a.projection ?? "perspective") === (b.projection ?? "perspective") &&
+    close(a.fov, b.fov) &&
+    (["position", "target", "up"] as const).every((key) => a[key].every((v, i) => close(v, b[key][i] ?? Number.NaN)))
+  );
+}
 
 /** Where a split adds a pane: right of the focused one, or below it. */
 export type SplitDirection = "right" | "down";
@@ -226,7 +237,7 @@ export class AssetSession {
   #diffSequence = 0;
   #unbindViewport: (() => void) | null = null;
   #sceneOnViewport: SceneDescription | null = null;
-  #sceneShown: SceneDescription | null = null;
+  #sceneShown: { scene: SceneDescription; version: string } | null = null;
   #loadingVersion: string | null = null;
   /** The read of `#loadingVersion`'s scene, until it is on screen or fails. */
   #loading: Promise<void> | null = null;
@@ -534,8 +545,12 @@ export class AssetSession {
 
   async #applyScene(): Promise<void> {
     const viewport = this.#viewport;
-    const scene = this.state.get().scene;
-    if (!viewport || !scene || this.#sceneOnViewport === scene) return;
+    const { scene, version } = this.state.get();
+    if (!viewport || !scene || !version) return;
+    if (this.#sceneOnViewport === scene) {
+      if (this.#sceneShown?.scene === scene) this.#sceneShown.version = version;
+      return;
+    }
     this.#sceneOnViewport = scene;
     try {
       await viewport.setScene(scene);
@@ -559,7 +574,7 @@ export class AssetSession {
       this.#reconcileClip(scene, viewport);
       this.#reconcileParts(scene);
     }
-    this.#sceneShown = scene;
+    this.#sceneShown = { scene, version };
     this.state.patch({ viewportReady: true });
     void this.#applyCompare();
     viewport.setHighlight(this.#highlightedMeshes());
@@ -659,7 +674,10 @@ export class AssetSession {
 
   /** The frame on screen: rounded down while playing, to the nearest frame otherwise. */
   currentFrame(): number {
-    const clip = this.clipInfo();
+    return this.#frameOn(this.clipInfo());
+  }
+
+  #frameOn(clip: Clip | null): number {
     if (!clip) return 0;
     const { seconds, playing } = this.time.get();
     return clampFrame(secondsToFrame(seconds, clip.fps, playing ? "down" : "nearest"), clip);
@@ -872,6 +890,54 @@ export class AssetSession {
     this.#scheduleReport();
   }
 
+  /** Capture the exact two scenes while they are both in the viewport. Encoding may outlive either scene. */
+  async compareFrames({ from, to, clip, frame, camera }: Omit<CommandInput<"view.compareFrames">, "assetId">) {
+    const sequence = this.#compareSequence;
+    await this.#loadScene();
+    await this.#loading;
+    const viewport = this.#viewport;
+    const changed = () => new ArcueError("conflict", "The model or comparison changed. Compare again.");
+    const current = () => {
+      const { summary, version } = this.state.get();
+      return (
+        !this.#disposed &&
+        this.#viewport === viewport &&
+        this.showsCurrentScene() &&
+        summary.status === "ready" &&
+        version === to &&
+        summary.version === to
+      );
+    };
+    if (!viewport || !current() || sequence !== this.#compareSequence) throw changed();
+    await this.compare(from);
+    const earlier = this.#comparedScene;
+    const matches = () =>
+      current() &&
+      sequence + 1 === this.#compareSequence &&
+      this.state.get().compare?.version === from &&
+      this.#comparedOnViewport === earlier &&
+      viewport.getLayout().compared !== null;
+    if (!earlier || !matches()) throw changed();
+    const available = (scene: SceneDescription | null) =>
+      clip === null ? frame === 0 : scene?.clips.some((entry) => entry.name === clip && frame <= lastFrame(entry));
+    if (!available(earlier) || !available(this.state.get().scene)) {
+      throw new ArcueError("invalid-input", "The requested frame must exist in both versions.");
+    }
+    this.setClip(clip, frame);
+    this.setCamera(camera, false);
+    const time: TimeSelection = clip === null ? { kind: "none" } : { kind: "frame", clip, frame };
+    const shot = { width: 800, height: 500, time, camera, neutral: true, ghosts: null };
+    const [before, after] = await Promise.all([viewport.screenshot({ ...shot, earlier }), viewport.screenshot(shot)]);
+    if (
+      !matches() ||
+      this.state.get().clip !== clip ||
+      this.currentFrame() !== frame ||
+      !sameCamera(viewport.getCamera(), camera)
+    )
+      throw changed();
+    return { before, after };
+  }
+
   /** The scene of the version to compare with, once the version the core just loaded shows; null once superseded. */
   async #comparedVersion(version: string, sequence: number): Promise<SceneDescription | null> {
     await this.#loadScene();
@@ -880,8 +946,9 @@ export class AssetSession {
     if (version === shown || version === summary.version) {
       throw new ArcueError("invalid-input", `Version ${version} is the one on screen.`);
     }
-    const { scene } = await this.#client.query("scene.get", { assetId: this.assetId, version });
-    return scene;
+    const result = await this.#client.query("scene.get", { assetId: this.assetId, version });
+    if (result.version !== version) throw new ArcueError("conflict", "The earlier version changed.");
+    return result.scene;
   }
 
   /**
@@ -1301,7 +1368,7 @@ export class AssetSession {
   /** Whether the 3D view shows the asset's current version, so a screenshot renders it. */
   showsCurrentScene(): boolean {
     const { viewportReady, scene } = this.state.get();
-    return viewportReady && scene !== null && this.#sceneShown === scene;
+    return viewportReady && scene !== null && this.#sceneShown?.scene === scene;
   }
 
   hasUnsavedBox(): boolean {
@@ -1914,6 +1981,15 @@ export class AssetSession {
       this.#cancelReport = null;
       void this.reportState();
     });
+  }
+
+  /** Capture the displayed frame at Send, without waiting for a debounced view.reportState. */
+  comparisonStart(): ComparisonStart | undefined {
+    if (!this.#viewport || !this.#sceneShown) return;
+    const { scene, version } = this.#sceneShown;
+    const { clip } = this.state.get();
+    const shown = scene.clips.find((candidate) => candidate.name === clip) ?? null;
+    return { version, clip: shown?.name ?? null, frame: this.#frameOn(shown), camera: this.#viewport.getCamera() };
   }
 
   viewState(): ViewState | null {

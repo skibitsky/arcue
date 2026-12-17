@@ -9,10 +9,10 @@ import type {
   SurfaceAnchor,
 } from "@arcue/scene";
 import { defaultPartView, diffScenes } from "@arcue/scene";
+import { stripScene } from "@arcue/scene/testing";
 import { type Material, Mesh, type Object3D, Points } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { regionAnchor } from "./math/regions";
-import { stripScene } from "./math/test-fixture";
 import { cameraSide } from "./math/view-side";
 import { layoutOf, layoutTree, paneSplits } from "./pane-tree";
 import { Model } from "./render/model";
@@ -1295,6 +1295,47 @@ describe("comparing versions", () => {
   beforeEach(async () => {
     shownScene = raised(0.2);
     await view.setScene(shownScene);
+  });
+
+  it("captures only the requested earlier scene, without heat, then restores the pane and heatmap", async () => {
+    const earlier = stripScene();
+    await view.setCompare(earlier);
+    view.setHeatmap({ diff: diffScenes(earlier, shownScene), older: earlier, newer: shownScene });
+    runFrames();
+    expect(heatAlpha(models[1], 3)).toBeGreaterThan(0);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    const rendered: { left: boolean | undefined; right: boolean | undefined; heat: number }[] = [];
+    vi.spyOn(fake.renderer, "render").mockImplementation(() => {
+      rendered.push({ left: models[1]?.root.visible, right: models[0]?.root.visible, heat: heatAlpha(models[1], 3) });
+    });
+    const shot = { width: 64, height: 48, neutral: true, earlier };
+    await view.screenshot(shot);
+    expect(rendered[0]).toEqual({ left: true, right: false, heat: 0 });
+    expect(rendered.at(-1)).toMatchObject({ left: false, right: true });
+    expect(heatAlpha(models[1], 3)).toBeGreaterThan(0);
+    await view.setCompare(stripScene());
+    await expect(view.screenshot(shot)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("matches the frame when the earlier clip has a different frame rate", async () => {
+    const earlier = stripScene();
+    const clip = earlier.clips[0];
+    if (!clip) throw new Error("Missing clip");
+    clip.fps = 15;
+    clip.frameCount = 16;
+    await view.setCompare(earlier);
+    const previous = models[1];
+    if (!previous) throw new Error("Missing earlier model");
+    const apply = vi.spyOn(previous, "applyPose");
+    view.setClip(BEND);
+    view.setTime(0.5);
+    runFrames();
+    expect(apply).toHaveBeenLastCalledWith(clip, 1);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob([])));
+    apply.mockClear();
+    await view.screenshot({ width: 64, height: 48, earlier, time: { kind: "frame", clip: BEND, frame: 3 } });
+    expect(apply).toHaveBeenCalledWith(clip, 3 / 15);
+    expect(apply).toHaveBeenLastCalledWith(clip, 1);
   });
 
   it("shows the earlier version on the left with the same camera, and keeps the focus on the right", async () => {

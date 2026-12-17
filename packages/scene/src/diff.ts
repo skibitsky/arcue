@@ -1,7 +1,10 @@
 import { sameTopology } from "./fingerprint";
 import { sourceIndices } from "./geometry";
 import type { Mesh } from "./mesh";
+import { poseAt, worldMatrices } from "./pose";
 import type { SceneDescription } from "./scene";
+import { meshPoseAt, posedSourcePositions } from "./skinning";
+import { frameToSeconds, lastFrame } from "./time";
 import { TriangleTree } from "./triangle-tree";
 import { VertexIndex } from "./vertex-index";
 
@@ -31,7 +34,7 @@ export interface MeshDiff {
   /** The farthest a vertex moved, in meters; 0 for an added or removed mesh. */
   maxDistance: number;
   /**
-   * How far each source vertex of the older mesh is from the newer mesh, and each of the newer from the older, at rest:
+   * How far each source vertex of the older mesh is from the newer mesh, and each of the newer from the older:
    * the distance to the same vertex when the triangles stayed, otherwise to the nearest point of the other surface.
    * Null for the side without the mesh.
    */
@@ -48,21 +51,24 @@ export interface SceneDiff {
   threshold: number;
 }
 
+type Frame = { clip: string; frame: number };
+type Surface = Pick<Mesh, "topology" | "sourceVertexCount" | "indices" | "sourceVertex"> & { points: Float32Array };
+
 /**
- * What changed between two versions of a model at rest, mesh by mesh, matched by node path. Each source vertex gets
+ * What changed at rest or at the same frame in each version, mesh by mesh, matched by node path. Each source vertex gets
  * its distance from the other version: to the same vertex while the mesh keeps its triangles, otherwise to the nearest
  * point of the other version's surface. A mesh without vertices in one version counts as added or removed.
  */
-export function diffScenes(older: SceneDescription, newer: SceneDescription): SceneDiff {
+export function diffScenes(older: SceneDescription, newer: SceneDescription, at?: Frame): SceneDiff {
   const threshold = Math.max(
     MOVED_SHARE * Math.max(sizeOf(newer), sizeOf(older), 1e-3),
     NOISE_SHARE * Math.max(reachOf(newer), reachOf(older)),
   );
-  const before = meshesByPath(older);
-  const after = meshesByPath(newer);
+  const before = meshesByPath(older, at);
+  const after = meshesByPath(newer, at);
   const meshes: MeshDiff[] = [];
   let maxDistance = 0;
-  const whole = (path: string, mesh: Mesh, change: "added" | "removed"): MeshDiff => {
+  const whole = (path: string, mesh: Surface, change: "added" | "removed"): MeshDiff => {
     const vertices = mesh.sourceVertexCount;
     return { mesh: path, change, vertices, moved: vertices, maxDistance: 0, older: null, newer: null };
   };
@@ -84,12 +90,10 @@ export function diffScenes(older: SceneDescription, newer: SceneDescription): Sc
   return { meshes, maxDistance, threshold };
 }
 
-function diffMesh(path: string, older: Mesh, newer: Mesh, threshold: number): MeshDiff {
+function diffMesh(path: string, older: Surface, newer: Surface, threshold: number): MeshDiff {
   const kept = sameTopology(older.topology, newer.topology);
-  const newerDistances = kept
-    ? vertexDistances(older.restPositions, newer.restPositions)
-    : surfaceDistances(newer.restPositions, older);
-  const olderDistances = kept ? newerDistances : surfaceDistances(older.restPositions, newer);
+  const newerDistances = kept ? vertexDistances(older.points, newer.points) : surfaceDistances(newer.points, older);
+  const olderDistances = kept ? newerDistances : surfaceDistances(older.points, newer);
   let moved = 0;
   let maxDistance = 0;
   for (const distance of newerDistances) {
@@ -131,12 +135,12 @@ function vertexDistances(from: Float32Array, to: Float32Array): Float32Array {
 /**
  * Each point's distance to the nearest point of `surface`, or to its nearest vertex when it has no triangles.
  */
-function surfaceDistances(points: Float32Array, surface: Mesh): Float32Array {
+function surfaceDistances(points: Float32Array, surface: Surface): Float32Array {
   const count = Math.floor(points.length / 3);
   const distances = new Float32Array(count);
   const triangles = sourceIndices(surface.indices, surface.sourceVertex);
-  const tree = triangles.length >= 3 ? new TriangleTree(surface.restPositions, triangles) : null;
-  const index = tree ? null : new VertexIndex(surface.restPositions);
+  const tree = triangles.length >= 3 ? new TriangleTree(surface.points, triangles) : null;
+  const index = tree ? null : new VertexIndex(surface.points);
   for (let vertex = 0; vertex < count; vertex++) {
     const x = points[vertex * 3] ?? 0;
     const y = points[vertex * 3 + 1] ?? 0;
@@ -147,13 +151,30 @@ function surfaceDistances(points: Float32Array, surface: Mesh): Float32Array {
   return distances;
 }
 
-function meshesByPath(scene: SceneDescription): Map<string, Mesh> {
-  const meshes = new Map<string, Mesh>();
-  for (const node of scene.nodes) {
-    const mesh = node.mesh === null ? undefined : scene.meshes[node.mesh];
-    if (mesh && !meshes.has(node.path)) meshes.set(node.path, mesh);
+function meshesByPath(scene: SceneDescription, at?: Frame): Map<string, Surface> {
+  const meshes = new Map<string, Surface>();
+  const posed = at && positionsAt(scene, at);
+  for (const [index, node] of scene.nodes.entries()) {
+    if (node.mesh === null || meshes.has(node.path)) continue;
+    const mesh = scene.meshes[node.mesh];
+    if (!mesh) continue;
+    const { topology, sourceVertexCount, indices, sourceVertex } = mesh;
+    const points = posed ? posed(mesh, index, node.mesh) : mesh.restPositions;
+    meshes.set(node.path, { topology, sourceVertexCount, indices, sourceVertex, points });
   }
   return meshes;
+}
+
+function positionsAt(scene: SceneDescription, at: Frame) {
+  const clip = scene.clips.find((clip) => clip.name === at.clip);
+  if (!clip) throw new RangeError(`Missing clip "${at.clip}".`);
+  if (!Number.isInteger(at.frame) || at.frame < 0 || at.frame > lastFrame(clip)) {
+    throw new RangeError(`No frame ${at.frame} in "${at.clip}".`);
+  }
+  const pose = poseAt(scene, clip, frameToSeconds(at.frame, clip.fps));
+  const worlds = worldMatrices(scene.nodes, pose);
+  return (mesh: Mesh, node: number, index: number) =>
+    posedSourcePositions(mesh, meshPoseAt(scene, node, index, pose, worlds));
 }
 
 function sizeOf(scene: SceneDescription): number {

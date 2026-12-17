@@ -1,11 +1,28 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { z } from "zod";
 import { desktopEnv } from "../e2e/environment.ts";
+
+export const toolConfig = z.object({
+  mcp_servers: z.object({
+    arcue: z.object({
+      command: z.string(),
+      cwd: z.string(),
+      args: z.array(z.string()),
+      env: z.record(z.string(), z.string()),
+      disabled_tools: z.array(z.string()),
+    }),
+  }),
+});
+
+export async function desktopTools(config: string) {
+  return toolConfig.parse(JSON.parse(await readFile(config, "utf8"))).mcp_servers.arcue;
+}
 
 export async function withDesktopTools<T>(
   command: string,

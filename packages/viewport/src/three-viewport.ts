@@ -11,7 +11,19 @@ import type {
 } from "@arcue/protocol";
 import { ArcueError, DEFAULT_GHOSTS, MAX_PANES, paneLeaves } from "@arcue/protocol";
 import type { CameraAnchor, Clip, PartView, SceneDescription, SpatialAnchor, SurfaceAnchor, Vec3 } from "@arcue/scene";
-import { defaultPartView, frameToSeconds, lastFrame, secondsToFrame, viewLabel, visibleMeshes } from "@arcue/scene";
+import {
+  clampToClip,
+  defaultPartView,
+  frameToSeconds,
+  lastFrame,
+  meshPoseAt,
+  poseAt,
+  posedVertex,
+  secondsToFrame,
+  viewLabel,
+  visibleMeshes,
+  worldMatrices,
+} from "@arcue/scene";
 import type { Vector3 } from "three";
 import { Emitter } from "./events";
 import type { StrokeMode } from "./interaction/paint";
@@ -31,8 +43,6 @@ import {
   resolveTimeSelection,
   shownTime,
 } from "./math/playback";
-import { clampToClip, poseAt, worldMatrices } from "./math/pose";
-import { jointMatrices, meshSkinMatrices, posedVertex } from "./math/skinning";
 import { cameraSide, sideCamera, type ViewSide } from "./math/view-side";
 import { DividerHandles, type LineMove } from "./overlay/dividers";
 import { installStyles } from "./overlay/styles";
@@ -1071,17 +1081,7 @@ export class ThreeViewport implements Viewport {
     const scene = model.scene;
     const pose = poseAt(scene, at.clip, at.seconds);
     const worlds = worldMatrices(scene.nodes, pose);
-    const skeleton = runtime.data.skeleton === null ? undefined : scene.skeletons[runtime.data.skeleton];
-    const bindMatrix = runtime.data.bindMatrix;
-    const meshPose = {
-      skin:
-        runtime.posedMesh.joints && skeleton && bindMatrix
-          ? meshSkinMatrices(jointMatrices(skeleton, worlds), bindMatrix)
-          : null,
-      bindMatrix,
-      nodeWorld: worlds.subarray(runtime.node * 16, runtime.node * 16 + 16),
-      morphWeights: pose.morphWeights[runtime.index] ?? new Float32Array(),
-    };
+    const meshPose = meshPoseAt(scene, runtime.node, runtime.index, pose, worlds);
     try {
       const context = anchorContext({
         scene,
@@ -1109,17 +1109,22 @@ export class ThreeViewport implements Viewport {
   async screenshot(options: ScreenshotOptions): Promise<Uint8Array> {
     if (this.disposed) throw new ArcueError("unavailable", "The 3D view is closed.");
     if (this.contextLost) throw new ArcueError("unavailable", "The 3D view lost its graphics context.");
-    const model = this.model;
+    const earlier = options.earlier !== undefined;
+    const model = earlier ? this.compared : this.model;
+    if (earlier && (!model || model.scene !== options.earlier || !this.comparing)) {
+      throw new ArcueError("conflict", "The earlier version is no longer on screen.");
+    }
     const time = options.time && model ? resolveTimeSelection(model.scene.clips, options.time) : null;
     if (options.time && model && !time) {
       throw new ArcueError("not-found", "The screenshot's clip is not in the scene.");
     }
-    const still = this.stillGhosts(options);
+    const still = earlier ? { clip: null, frames: [] } : this.stillGhosts(options);
     this.ensurePose();
     const liveGhosts = this.shownGhosts;
-    const neutral = options.neutral === true ? model : null;
+    const neutral = earlier || options.neutral ? model : null;
     let canvas: Promise<HTMLCanvasElement>;
     try {
+      if (earlier) this.showVersion(true);
       if (neutral) this.showNeutral(neutral, true);
       this.poseGhostLayers(still.clip, still.frames);
       canvas = renderScreenshot({
@@ -1129,15 +1134,22 @@ export class ThreeViewport implements Viewport {
         width: Math.min(4096, Math.max(1, Math.round(options.width))),
         height: Math.min(4096, Math.max(1, Math.round(options.height))),
         palette: this.palette,
-        modelSize: model ? extentOf(model.scene.bounds).size : 1,
+        modelSize: this.extent()?.size ?? 1,
         skeleton: this.skeletonVisible && !neutral,
         setPose: (clip, seconds) => {
           model?.applyPose(clip, seconds);
-          if (model && this.skeletonVisible) this.skeleton?.update(model.worlds);
+          if (model && this.skeletonVisible && !neutral) this.skeleton?.update(model.worlds);
         },
         pose: time,
-        overlays: model ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
-        paintTint: (entries) => this.paintTint(entries, null, new Set()),
+        overlays: model && !earlier ? (options.overlays ?? []).map((overlay) => this.resolveEntry(overlay)) : [],
+        paintTint: (entries) => {
+          if (!earlier || !model) return this.paintTint(entries, null, new Set());
+          this.comparedHeat = null;
+          for (const runtime of model.meshes) {
+            runtime.tint.clear();
+            runtime.tint.upload();
+          }
+        },
         labels: (project) => {
           const points = this.ghosts?.labelPoints(project) ?? [];
           return still.frames
@@ -1151,7 +1163,10 @@ export class ThreeViewport implements Viewport {
       });
     } finally {
       if (neutral) this.showNeutral(neutral, false);
-      if (model && time) model.applyPose(this.clip, this.shownTime());
+      if (earlier) {
+        this.showVersion(false);
+        if (time) this.applyComparedPose();
+      } else if (model && time) model.applyPose(this.clip, this.shownTime());
       this.poseGhostLayers(this.clip, liveGhosts);
       this.tintDirty = true;
       this.renderNow();
@@ -1165,8 +1180,11 @@ export class ThreeViewport implements Viewport {
   private showNeutral(model: Model, neutral: boolean): void {
     model.setDisplayMode(neutral ? "lit" : this.displayMode);
     model.setVisibleMeshes(visibleMeshes(model.scene.parts, neutral ? undefined : this.partView));
-    this.ghosts?.syncVisibility();
-    if (this.skeleton) this.skeleton.object.visible = !neutral && this.skeletonVisible;
+    const earlier = model === this.compared;
+    const ghosts = earlier ? this.comparedGhosts : this.ghosts;
+    const skeleton = earlier ? this.comparedSkeleton : this.skeleton;
+    ghosts?.syncVisibility();
+    if (skeleton) skeleton.object.visible = !neutral && this.skeletonVisible;
   }
 
   private requestRender(): void {
@@ -1204,17 +1222,21 @@ export class ThreeViewport implements Viewport {
     this.poseDirty = false;
     for (const pane of this.panes) pane.touch();
     this.model?.applyPose(this.clip, this.shownTime());
-    const compared = this.compared;
-    if (compared) {
-      const name = this.clip?.name;
-      const clip =
-        name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
-      compared.applyPose(clip, clip ? clampToClip(this.shownTime(), clip) : 0);
-    }
+    this.applyComparedPose();
     this.poseGhostLayers(
       this.clip,
       this.ghostsAt(this.clip, this.shownTime(), this.rangeFrames(), this.ghostView, this.playing),
     );
+  }
+
+  private applyComparedPose(): void {
+    const compared = this.compared;
+    if (!compared) return;
+    const name = this.clip?.name;
+    const clip =
+      name === undefined ? null : (compared.scene.clips.find((candidate) => candidate.name === name) ?? null);
+    const frame = this.clip ? this.shownTime() * this.clip.fps : 0;
+    compared.applyPose(clip, clip ? clampToClip(frameToSeconds(frame, clip.fps), clip) : 0);
   }
 
   setGhosts(ghosts: GhostView): void {
@@ -1312,7 +1334,7 @@ export class ThreeViewport implements Viewport {
     if (!this.comparedGhosts || !compared) return;
     const comparedClip = clip ? (compared.scene.clips.find((candidate) => candidate.name === clip.name) ?? null) : null;
     this.comparedGhosts.set(
-      comparedClip ? poses.map((pose) => ({ ...pose, seconds: clampToClip(pose.seconds, comparedClip) })) : [],
+      comparedClip ? frames.map((ghost) => this.ghostPose(ghost, comparedClip)) : [],
       comparedClip,
     );
   }

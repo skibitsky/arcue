@@ -1,6 +1,15 @@
 import type { DisplayMode } from "@arcue/protocol";
-import type { Clip, MaterialGroup, Mesh, SceneDescription } from "@arcue/scene";
-import { VIEWPORT_UV_SETS } from "@arcue/scene";
+import type { Clip, MaterialGroup, Mesh, MeshPose, Pose, PosedMesh, SceneDescription } from "@arcue/scene";
+import {
+  createPose,
+  jointMatrices,
+  meshSkinMatrices,
+  PosedVertexCache,
+  poseAt,
+  representativeVertices,
+  VIEWPORT_UV_SETS,
+  worldMatrices,
+} from "@arcue/scene";
 import type { Material, MeshBasicMaterial, MeshStandardMaterial, Side, Texture } from "three";
 import {
   Bone,
@@ -17,12 +26,8 @@ import {
   Mesh as ThreeMesh,
   Skeleton as ThreeSkeleton,
 } from "three";
-import type { Pose } from "../math/pose";
-import { createPose, poseAt, worldMatrices } from "../math/pose";
 import type { TriangleAdjacency } from "../math/regions";
 import { triangleAdjacency } from "../math/regions";
-import type { MeshPose, PosedMesh } from "../math/skinning";
-import { jointMatrices, meshSkinMatrices, PosedVertexCache, representativeVertices } from "../math/skinning";
 import {
   clayMaterial,
   idMaterial,

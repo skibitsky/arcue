@@ -6,6 +6,7 @@ import type {
   ChatItem,
   ChatModel,
   ChatState,
+  ComparisonStart,
   CoreClient,
 } from "@arcue/protocol";
 import { isAgentPage } from "../agents";
@@ -651,6 +652,7 @@ export class ChatSession {
     text: string,
     when: "now" | "queue" = "now",
     comments: readonly string[] = [],
+    comparison?: ComparisonStart,
   ): Promise<boolean> {
     if (this.busy()) return false;
     const itemId = `arcue:user:${newId()}`;
@@ -680,6 +682,7 @@ export class ChatSession {
         text,
         when,
         itemId,
+        ...(model && comparison ? { comparison } : {}),
       });
       const view = this.state.get();
       const shown = view.chat?.items.some((item) => item.id === itemId) ?? false;

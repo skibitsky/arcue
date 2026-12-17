@@ -448,6 +448,26 @@ export class ChatStore {
     return maybeText(row?.briefed_version);
   }
 
+  /** Finished blocks are indexed on insert. Only the live heads of chats on this model need to be inspected. */
+  needsVersion(asset: string, version: string): boolean {
+    if (this.#db.readOnly !== null) return true;
+    return (
+      this.#db.get(
+        `WITH keys(id) AS (SELECT ? UNION ALL SELECT id FROM asset_alias WHERE to_id = ?),
+              paths(value) AS (VALUES ('$.queue'), ('$.items'))
+         SELECT 1 FROM chat_baseline WHERE asset_id IN keys AND version = ?
+         UNION ALL
+         SELECT 1 FROM chat, paths, json_each(CASE WHEN json_valid(head) THEN head END, paths.value) AS item
+         WHERE chat.id IN (SELECT chat_id FROM chat_model WHERE asset_id IN keys)
+           AND instr(head, ?) AND item.type = 'object'
+           AND item.value ->> '$.asset' IN keys
+           AND item.value ->> '$.comparison.version' = ?
+         LIMIT 1`,
+        [asset, asset, version, version, version],
+      ) !== undefined
+    );
+  }
+
   /**
    * The chats besides `except` whose turn another core runs on the model now, by its permanent id, as their head says.
    * A chat whose core stopped saying it drives it before `staleBefore` runs no turn.
