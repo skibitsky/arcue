@@ -116,6 +116,12 @@
   --shadow-window: 0 24px 60px rgba(0, 0, 0, 0.5);
   --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
   --shadow-tooltip: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --shadow-logo: 0 14px 34px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.04);
+
+  /* The first-run welcome. Its Continue button glows in the logo's orange once it lights up, which marks that page
+     alone, and its white buttons brighten under the pointer. */
+  --welcome-glow: rgba(244, 122, 30, 0.18);
+  --welcome-white-hover: #fff;
 
   /* Motion. Feedback answers the input at once and settles fast; what arrives decelerates softly, what moves between
      two places departs and lands, and what leaves accelerates away. */

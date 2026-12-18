@@ -1,4 +1,4 @@
-import { AgentStartError, CodexProvider, type ToolServer } from "@arcue/agents";
+import { type AgentInstaller, AgentStartError, CodexProvider, type ToolServer } from "@arcue/agents";
 import { type CodexHome, FakeCodex } from "@arcue/agents/testing";
 import type { ChatChange, ChatItem, ChatState, ChatSummary, EventPayload } from "@arcue/protocol";
 import { onTestFinished } from "vitest";
@@ -30,6 +30,8 @@ export interface ChatSetup {
   /** Whether Arcue's own sign-in for Codex is signed in. */
   ownSignedIn?: boolean;
   missing?: boolean;
+  /** Downloads Codex for the provider, which offers the download only with it. */
+  install?: AgentInstaller;
   readOnlyFolders?: string[];
   prepare?: (fake: FakeCodex) => void;
   /** Whether the person set Codex up in Arcue before; true unless a test says otherwise. */
@@ -92,6 +94,7 @@ export async function setupChat(options: ChatSetup = {}): Promise<ChatTest> {
         log,
         clientVersion: "0.2.0",
         ...(options.readOnlyFolders ? { readOnlyFolders: options.readOnlyFolders } : {}),
+        ...(options.install ? { install: options.install } : {}),
         start: async ({ ownSignIn }) => {
           if (options.missing) throw new AgentStartError("missing", "Codex is not installed.");
           starts.push(ownSignIn);

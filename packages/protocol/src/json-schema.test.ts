@@ -8,6 +8,7 @@ describe("protocolJsonSchemas", () => {
 
   it("covers every command and query except internal ones", () => {
     const internal = [
+      "agent.cancelInstall",
       "agent.cancelSignIn",
       "agent.check",
       "agent.configure",
@@ -18,6 +19,9 @@ describe("protocolJsonSchemas", () => {
       "agent.signOut",
       "agent.skipWindowsSandbox",
       "asset.rename",
+      "blender.cancelDownload",
+      "blender.download",
+      "blender.locate",
       "chat.answer",
       "chat.delete",
       "chat.rename",

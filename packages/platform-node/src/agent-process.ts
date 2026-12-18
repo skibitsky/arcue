@@ -107,6 +107,7 @@ export class NodeAgentHost implements AgentHost {
             env: this.#env,
             log: this.#log,
             searchPath: () => this.#searchPath(),
+            ...(this.#fetch ? { fetch: this.#fetch } : {}),
           }));
   }
 

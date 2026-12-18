@@ -306,6 +306,7 @@ const paths = {
     </>
   ),
   arrowUp: <path d="M12 19V5.5M6.5 11L12 5.5 17.5 11" />,
+  arrowRight: <path d="M5 12h13.5M13 6.5l5.5 5.5-5.5 5.5" />,
   search: (
     <>
       <circle cx="11" cy="11" r="6" />

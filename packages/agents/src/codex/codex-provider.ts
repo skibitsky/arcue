@@ -180,7 +180,8 @@ export class CodexProvider implements AgentProvider {
   #session: Session | null = null;
   #installing: Promise<AgentStatus> | null = null;
   #downloading: Promise<void> | null = null;
-  readonly #stopDownload = new AbortController();
+  /** Stops the download running now, as when the person cancels it or the provider is disposed. */
+  #stopDownload: AbortController | null = null;
   #starting: Promise<Session> | null = null;
   #crashes: number[] = [];
   #gaveUp = false;
@@ -338,30 +339,47 @@ export class CodexProvider implements AgentProvider {
     if (!download || this.#disposed) {
       throw new AgentProblemError(problem("other", "Arcue can't download ChatGPT on this computer."));
     }
-    if (this.#starting) await this.#starting.catch(() => undefined);
-    const before = this.#status.state;
-    this.#update({ state: "installing", progress: null, problem: null });
-    this.#downloading = download({
-      progress: (fraction) => {
-        if (this.#status.state === "installing") this.#update({ progress: fraction });
-      },
-      signal: this.#stopDownload.signal,
-    });
+    const stop = new AbortController();
+    this.#stopDownload = stop;
     try {
-      await this.#downloading;
-    } catch (error) {
-      this.#log(`Codex download failed: ${String(error)}`);
-      const reason =
-        error instanceof AgentInstallError && error.reason === "other"
-          ? problem("other", error.message)
-          : problem("network", "Arcue couldn't download ChatGPT. Check your connection and try again.");
-      this.#update({ state: before, progress: null, problem: reason });
-      throw new AgentProblemError(reason);
+      if (this.#starting) await this.#starting.catch(() => undefined);
+      if (stop.signal.aborted) return this.#status;
+      const before = { state: this.#status.state, problem: this.#status.problem };
+      this.#update({ state: "installing", progress: null, problem: null });
+      this.#downloading = download({
+        progress: (fraction, bytes) => {
+          if (this.#status.state !== "installing") return;
+          this.#update({ progress: fraction, ...(bytes === undefined ? {} : { downloadBytes: bytes }) });
+        },
+        signal: stop.signal,
+      });
+      try {
+        await this.#downloading;
+      } catch (error) {
+        if (stop.signal.aborted && !this.#disposed) {
+          this.#log("Codex download stopped");
+          this.#update({ ...before, progress: null, downloadBytes: undefined });
+          return this.#status;
+        }
+        this.#log(`Codex download failed: ${String(error)}`);
+        const reason =
+          error instanceof AgentInstallError && error.reason === "other"
+            ? problem("other", error.message)
+            : problem("network", "Arcue couldn't download ChatGPT. Check your connection and try again.");
+        this.#update({ state: before.state, progress: null, downloadBytes: undefined, problem: reason });
+        throw new AgentProblemError(reason);
+      } finally {
+        this.#downloading = null;
+      }
     } finally {
-      this.#downloading = null;
+      if (this.#stopDownload === stop) this.#stopDownload = null;
     }
-    this.#update({ progress: null });
+    this.#update({ progress: null, downloadBytes: undefined });
     return this.restart();
+  }
+
+  cancelInstall(): void {
+    this.#stopDownload?.abort();
   }
 
   async openThread(options: ThreadOptions): Promise<AgentThread> {
@@ -495,7 +513,7 @@ export class CodexProvider implements AgentProvider {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    this.#stopDownload.abort();
+    this.#stopDownload?.abort();
     if (this.#session) this.#end(this.#session, null);
     this.#listeners.clear();
   }

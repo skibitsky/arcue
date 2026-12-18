@@ -229,11 +229,18 @@ export const commands = {
   }),
   "agent.connect": command({
     description:
-      "Set an agent up to chat in Arcue: download its program when needed, then use the account it is signed in to, or when it is signed out, start a sign-in whose address the window opens in the browser. The agent counts as connected once it is signed in to a plan that can use it; agent.changed reports the progress and settings.changed the result. Until the person sets an agent up or signs out, Arcue uses the account the agent's other apps on this computer are signed in to by itself.",
+      "Set an agent up to chat in Arcue: download its program when needed, then use the account it is signed in to, or when it is signed out, start a sign-in whose address the window opens in the browser. With signIn false it stops before a sign-in, so the window can ask for one with its own button. The agent counts as connected once it is signed in to a plan that can use it; agent.changed reports the progress and settings.changed the result. Until the person sets an agent up or signs out, Arcue uses the account the agent's other apps on this computer are signed in to by itself.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ provider: agentProviderIdSchema, signIn: z.boolean().default(true) }),
+    output: z.object({ url: z.url().nullable() }),
+  }),
+  "agent.cancelInstall": command({
+    description: "Stop downloading an agent's program, which agent.connect or agent.install started.",
     runsIn: "core",
     internal: true,
     input: z.object({ provider: agentProviderIdSchema }),
-    output: z.object({ url: z.url().nullable() }),
+    output: z.void(),
   }),
   "agent.configure": command({
     description:
@@ -283,6 +290,30 @@ export const commands = {
     internal: true,
     input: z.object({ provider: agentProviderIdSchema }),
     output: z.void(),
+  }),
+  "blender.download": command({
+    description:
+      "Download the Blender Arcue supports from blender.org into Arcue's own folder, after the person asked for it, and check it against the checksum Arcue pins; a download that stopped picks up where it was. blender.changed reports the progress. Fails with unavailable where blender.org has no build for this computer.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({}),
+    output: z.void(),
+  }),
+  "blender.cancelDownload": command({
+    description:
+      "Stop the Blender download blender.download started. What arrived stays, so the next download picks up there.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({}),
+    output: z.void(),
+  }),
+  "blender.locate": command({
+    description:
+      "Keep a Blender the person showed Arcue, so that agents in chats run it: Arcue checks by its files, without running it, that it is Blender's program or app, and reads its version. Fails with invalid-input when the path isn't Blender or is in a folder where chats change files.",
+    runsIn: "core",
+    internal: true,
+    input: z.object({ path: z.string().trim().min(1).max(4096) }),
+    output: z.object({ path: z.string(), version: z.string() }),
   }),
   "blender.remember": command({
     description:

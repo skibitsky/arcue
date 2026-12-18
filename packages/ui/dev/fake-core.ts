@@ -5,6 +5,7 @@ import type {
   AssetInspection,
   AssetSummary,
   AssetWarning,
+  BlenderSetup,
   ChangeCause,
   ChangeEntry,
   ChatChange,
@@ -77,6 +78,13 @@ export interface FakeCoreOptions {
   replyDelayMs?: number;
   /** The settings the core starts with. */
   settings?: Settings;
+  /** Where getting Blender stands; null, as in a browser, unless given. */
+  blender?: BlenderSetup | null;
+  /**
+   * Plays the first-run setup out over time: Blender's download and the agent's, and a sign-in that ends on its own.
+   * Without it the agent connects at once.
+   */
+  simulateSetup?: boolean;
   now?: () => Date;
 }
 
@@ -180,11 +188,15 @@ export class FakeCoreClient implements CoreClient {
   #eventsMuted = false;
   #settings: Settings = { coordinates: "y-up" };
   #agents: AgentStatus[];
+  #blender: BlenderSetup | null;
+  #blenderTimer: ReturnType<typeof setTimeout> | null = null;
+  #agentTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: FakeCoreOptions) {
     this.#options = options;
     this.#settings = structuredClone(options.settings ?? this.#settings);
     this.#agents = [...(options.agents ?? [])];
+    this.#blender = options.blender ?? null;
     for (const seed of options.chats ?? []) {
       const provider = this.#agents[0]?.provider ?? "codex";
       const status = seed.status ?? "idle";
@@ -213,6 +225,88 @@ export class FakeCoreClient implements CoreClient {
     this.#agents = this.#agents.map((entry) => (entry.provider === status.provider ? status : entry));
     this.#emit("agent.changed", { status });
   }
+
+  /** Reports where getting Blender stands, as the core does when it changes. */
+  simulateBlender(setup: BlenderSetup): void {
+    this.#blender = setup;
+    this.#emit("blender.changed", { setup });
+  }
+
+  #downloadBlender(): void {
+    const setup = this.#blender;
+    if (!setup?.download) throw new ArcueError("unavailable", "Arcue can't download Blender here.");
+    if (this.#blenderTimer) return;
+    const offer = setup.download;
+    const step = (received: number) => {
+      if (received >= offer.bytes) {
+        this.simulateBlender({ ...setup, state: "unpacking", received: offer.bytes, problem: null });
+        this.#blenderTimer = setTimeout(() => {
+          this.#blenderTimer = null;
+          const install = { path: "/Arcue/blender/Blender.app", version: offer.version, source: "downloaded" as const };
+          this.simulateBlender({ state: "found", installs: [install], download: offer, received: null, problem: null });
+        }, 1200);
+        return;
+      }
+      this.simulateBlender({ ...setup, state: "downloading", received, problem: null });
+      this.#blenderTimer = setTimeout(() => step(Math.min(offer.bytes, received + offer.bytes / 60)), 150);
+    };
+    step(setup.received ?? 0);
+  }
+
+  #cancelBlender(): void {
+    if (this.#blenderTimer) clearTimeout(this.#blenderTimer);
+    this.#blenderTimer = null;
+    const setup = this.#blender;
+    if (setup?.state === "downloading") this.simulateBlender({ ...setup, state: "missing", received: null });
+  }
+
+  /** Gets the agent ready as the core would: downloads its program, then signs in when asked. */
+  #connectSlowly(provider: AgentProviderId, signIn: boolean): Promise<{ url: string | null }> {
+    const status = this.#agents.find((entry) => entry.provider === provider);
+    if (!status) noAgents();
+    if (status.state === "missing" || status.state === "outdated") {
+      const bytes = 156_572_468;
+      return new Promise((resolve) => {
+        const step = (progress: number) => {
+          if (progress >= 1) {
+            this.#agentTimer = null;
+            this.simulateAgent({ ...status, state: "signed-out", progress: null, problem: null });
+            resolve(signIn ? this.#connectSlowly(provider, true) : { url: null });
+            return;
+          }
+          this.simulateAgent({ ...status, state: "installing", progress, downloadBytes: bytes, problem: null });
+          this.#agentTimer = setTimeout(() => step(Math.min(1, progress + 0.04)), 120);
+        };
+        this.#cancelAgent = () => {
+          if (this.#agentTimer) clearTimeout(this.#agentTimer);
+          this.#agentTimer = null;
+          this.simulateAgent({ ...status, progress: null, problem: null });
+          resolve({ url: null });
+        };
+        step(0);
+      });
+    }
+    if (status.state !== "signed-out" || !signIn) return Promise.resolve({ url: null });
+    this.simulateAgent({ ...status, state: "signing-in", ownSignIn: true });
+    this.#agentTimer = setTimeout(() => {
+      this.#agentTimer = null;
+      this.simulateAgent({
+        ...status,
+        state: "ready",
+        ownSignIn: true,
+        account: { label: "maya@example.com", plan: "plus" },
+      });
+      this.#agentSettings(provider, { connected: true, ownSignIn: true });
+    }, 2500);
+    this.#cancelAgent = () => {
+      if (this.#agentTimer) clearTimeout(this.#agentTimer);
+      this.#agentTimer = null;
+      this.simulateAgent({ ...status, state: "signed-out" });
+    };
+    return Promise.resolve({ url: "https://auth.openai.com/oauth/authorize?client=arcue" });
+  }
+
+  #cancelAgent: () => void = () => undefined;
 
   #agentSettings(provider: AgentProviderId, change: AgentSettings): void {
     const agents = { ...this.#settings.agents, [provider]: { ...this.#settings.agents?.[provider], ...change } };
@@ -1278,13 +1372,21 @@ export class FakeCoreClient implements CoreClient {
     "agent.check": () => {
       if (!this.#agents.length) noAgents();
     },
-    "agent.cancelSignIn": () => noAgents(),
+    "agent.cancelSignIn": () => {
+      if (!this.#options.simulateSetup) noAgents();
+      this.#cancelAgent();
+    },
+    "agent.cancelInstall": () => {
+      if (!this.#options.simulateSetup) noAgents();
+      this.#cancelAgent();
+    },
     "agent.signOut": (args) => {
       if (!this.#agents.length) noAgents();
       this.#agentSettings(args.provider, { connected: false });
     },
     "agent.connect": (args) => {
       if (!this.#agents.length) noAgents();
+      if (this.#options.simulateSetup) return this.#connectSlowly(args.provider, args.signIn);
       this.#agentSettings(args.provider, { connected: true });
       return { url: null };
     },
@@ -1312,6 +1414,16 @@ export class FakeCoreClient implements CoreClient {
     "agent.install": () => noAgents(),
     "agent.restart": () => noAgents(),
     "blender.remember": () => noAgents(),
+    "blender.download": () => this.#downloadBlender(),
+    "blender.cancelDownload": () => this.#cancelBlender(),
+    "blender.locate": ({ path }) => {
+      if (!this.#blender) noAgents();
+      if (!/blender/i.test(path)) throw new ArcueError("invalid-input", `Arcue can't tell that ${path} is Blender.`);
+      const install = { path, version: /\d+\.\d+/.exec(path)?.[0] ?? "4.2.3", source: "located" as const };
+      this.#cancelBlender();
+      this.simulateBlender({ ...this.#blender, state: "found", installs: [install], received: null, problem: null });
+      return { path, version: install.version };
+    },
     "chat.send": (args) => this.#send(args),
     "chat.stop": ({ chatId }) =>
       this.#setChat(chatId, (chat) => {
@@ -1381,6 +1493,7 @@ export class FakeCoreClient implements CoreClient {
 
   readonly #queries: QueryHandlers = {
     "agent.status": () => ({ providers: [...this.#agents] }),
+    "blender.setup": () => ({ setup: this.#blender }),
     "chat.get": ({ chatId }) => this.#chats.get(chatId)?.state ?? emptyChat(this.#provider()),
     "chat.comparison": ({ assetId, chatId, message }) => {
       const state = this.#chats.get(chatId)?.state;

@@ -48,6 +48,8 @@ export const settingsSchema = z.object({
   authorName: authorSchema.shape.name.optional(),
   agents: z.partialRecord(agentProviderIdSchema, agentSettingsSchema).optional(),
   versionHistory: versionHistorySettingsSchema.optional(),
+  /** True once the person finished the desktop app's first-run setup: Blender and an agent. */
+  setupDone: z.boolean().optional(),
 });
 
 export type CoordinateConvention = z.output<typeof coordinateConventionSchema>;

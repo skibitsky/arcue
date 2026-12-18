@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agentStatusSchema, chatChangeSchema, chatIdSchema, chatModelSchema, chatSummarySchema } from "./agents";
 import { assetIdSchema, assetSummarySchema } from "./assets";
+import { blenderSetupSchema } from "./blender";
 import { changeEntrySchema } from "./changes";
 import type { EventDefinition } from "./definitions";
 import { event } from "./definitions";
@@ -12,6 +13,10 @@ export const events = {
   "agent.changed": event({
     description: "An agent's state, account, usage or problem changed.",
     payload: z.object({ status: agentStatusSchema }),
+  }),
+  "blender.changed": event({
+    description: "Where getting Blender for chats' agents stands changed: a search, a download's progress or its end.",
+    payload: z.object({ setup: blenderSetupSchema }),
   }),
   "chat.changed": event({
     description:

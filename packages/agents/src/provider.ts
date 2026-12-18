@@ -16,10 +16,11 @@ export type StartAgentProcess = (options: { ownSignIn: boolean }) => Promise<Age
 
 /**
  * Downloads an agent's program, after which `StartAgentProcess` runs it. Reports the share downloaded, or null while
- * the size is unknown. Rejects with `AgentInstallError`, and stops when the signal aborts.
+ * the size is unknown, with the download's size in bytes once known. Rejects with `AgentInstallError`, and stops when
+ * the signal aborts.
  */
 export type AgentInstaller = (options: {
-  progress: (fraction: number | null) => void;
+  progress: (fraction: number | null, bytes?: number) => void;
   signal: AbortSignal;
 }) => Promise<void>;
 
@@ -219,6 +220,8 @@ export interface AgentProvider {
    * `AgentProblemError` when the download fails or the agent cannot be installed here; see `status.installable`.
    */
   install(): Promise<AgentStatus>;
+  /** Stops the download `install` started, which then resolves with the agent as it was before, without a problem. */
+  cancelInstall(): void;
   /** Rejects with `AgentProblemError` when the agent cannot hold a conversation now. */
   openThread(options: ThreadOptions): Promise<AgentThread>;
   dispose(): void;

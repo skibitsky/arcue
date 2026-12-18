@@ -33,13 +33,13 @@ const TRIPLES: Record<CodexPlatform, string> = {
   "win32-x64": "x86_64-pc-windows-msvc",
 };
 
-export type Fetch = (url: string, init: { signal: AbortSignal }) => Promise<Response>;
+export type Fetch = (url: string, init: { signal: AbortSignal; headers?: Record<string, string> }) => Promise<Response>;
 
 export interface CodexInstallOptions {
   /** Where Arcue keeps its Codex: `agents/codex` in its data folder. */
   folder: string;
   fetch?: Fetch;
-  progress?: (fraction: number | null) => void;
+  progress?: (fraction: number | null, bytes?: number) => void;
   signal?: AbortSignal;
   release?: CodexRelease;
   platform?: string;
@@ -91,7 +91,7 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
   const release = options.release ?? CODEX_RELEASE;
   const platform = codexPlatform(options.platform);
   const pinned = platform ? release.packages[platform] : undefined;
-  if (!platform || !pinned) throw new AgentInstallError("other", "Codex doesn't run on this computer.");
+  if (!platform || !pinned) throw new AgentInstallError("other", "ChatGPT doesn't run on this computer.");
   const fetcher: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
   const final = join(options.folder, `${release.version}-${platform}`);
   const binary = join(final, "bin", binaryName(platform));
@@ -113,18 +113,19 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
       await extractTarGz(archive, unpacked, { strip: "package/", maxBytes: pinned.unpackedSize + 1024 * 1024 });
     } catch (error) {
       if (error instanceof ArchiveError)
-        throw new AgentInstallError("other", `Arcue couldn't unpack Codex: ${error.message}`);
+        throw new AgentInstallError("other", `Arcue couldn't unpack ChatGPT: ${error.message}`);
       throw error;
     }
     const vendor = join(unpacked, "vendor", TRIPLES[platform]);
     await checkLayout(vendor, release.version, platform);
+    if (options.signal?.aborted) throw new AgentInstallError("network", "The download stopped.");
     await moveAside(final, binary, work, there);
     await place(vendor, final, binary);
     return binary;
   } catch (error) {
     if (error instanceof AgentInstallError) throw error;
     if (options.signal?.aborted) throw new AgentInstallError("network", "The download stopped.");
-    throw fileProblem(error) ?? new AgentInstallError("other", `Arcue couldn't install Codex: ${errorText(error)}`);
+    throw fileProblem(error) ?? new AgentInstallError("other", `Arcue couldn't add ChatGPT: ${errorText(error)}`);
   } finally {
     await rm(work, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -153,14 +154,14 @@ async function download(
       throw new AgentInstallError("network", `Arcue couldn't reach the npm registry: ${errorText(error)}`);
     }
     if (!response.ok || !response.body) {
-      throw new AgentInstallError("network", `The npm registry answered ${response.status} for Codex.`);
+      throw new AgentInstallError("network", `The download server answered ${response.status}.`);
     }
     const length = Number(response.headers.get("content-length"));
     const total = Number.isSafeInteger(length) && length > 0 ? length : null;
     const hash = createHash("sha512");
     let received = 0;
     let reported = 0;
-    options.progress?.(total === null ? null : 0);
+    options.progress?.(total === null ? null : 0, total ?? undefined);
     try {
       for await (const chunk of response.body) {
         clearTimeout(timer);
@@ -168,7 +169,7 @@ async function download(
         const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
         received += bytes.length;
         if (received > MAX_DOWNLOAD_BYTES)
-          throw new AgentInstallError("other", "The Codex download is larger than expected.");
+          throw new AgentInstallError("other", "The ChatGPT download is larger than expected.");
         hash.update(bytes);
         let offset = 0;
         while (offset < bytes.length) {
@@ -178,7 +179,7 @@ async function download(
         const now = Date.now();
         if (total !== null && now - reported >= PROGRESS_MS) {
           reported = now;
-          options.progress?.(Math.min(received / total, 1));
+          options.progress?.(Math.min(received / total, 1), total);
         }
       }
     } catch (error) {
@@ -186,13 +187,13 @@ async function download(
       const disk = fileProblem(error);
       if (disk) throw disk;
       const reason = stall.signal.aborted && !options.signal?.aborted ? "It stopped receiving data." : errorText(error);
-      throw new AgentInstallError("network", `The Codex download stopped: ${reason}`);
+      throw new AgentInstallError("network", `The ChatGPT download stopped: ${reason}`);
     }
     const digest = `sha512-${hash.digest("base64")}`;
     if (digest !== pinned.integrity) {
-      throw new AgentInstallError("other", "The Codex download didn't match the version Arcue expects.");
+      throw new AgentInstallError("other", "The ChatGPT download didn't match the version Arcue expects.");
     }
-    options.progress?.(1);
+    options.progress?.(1, total ?? received);
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", stop);
@@ -206,7 +207,7 @@ async function checkLayout(vendor: string, version: string, platform: CodexPlatf
   try {
     manifest = JSON.parse(await readFile(join(vendor, "codex-package.json"), "utf8"));
   } catch {
-    throw new AgentInstallError("other", "The Codex download has no codex-package.json.");
+    throw new AgentInstallError("other", "The ChatGPT download is missing a file Arcue expects.");
   }
   const fields = typeof manifest === "object" && manifest !== null ? (manifest as Record<string, unknown>) : {};
   const binary = join(vendor, "bin", binaryName(platform));
@@ -215,7 +216,7 @@ async function checkLayout(vendor: string, version: string, platform: CodexPlatf
     () => false,
   );
   if (fields.version !== version || fields.target !== TRIPLES[platform] || !executable) {
-    throw new AgentInstallError("other", "The Codex download isn't the build Arcue expects.");
+    throw new AgentInstallError("other", "The ChatGPT download isn't the build Arcue expects.");
   }
 }
 
@@ -297,7 +298,7 @@ function runs(binary: string): Promise<boolean> {
 function fileProblem(error: unknown): AgentInstallError | null {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === "ENOSPC" || code === "EDQUOT") {
-    return new AgentInstallError("other", "There isn't enough free disk space for Codex. It needs about 650 MB.");
+    return new AgentInstallError("other", "There isn't enough free disk space for ChatGPT. It needs about 650 MB.");
   }
   if (code === "EACCES" || code === "EPERM" || code === "EROFS" || code === "ENOTDIR") {
     const path = (error as NodeJS.ErrnoException).path;

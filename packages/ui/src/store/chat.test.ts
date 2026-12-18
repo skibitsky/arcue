@@ -236,9 +236,13 @@ class AgentCore {
   calls: { name: string; input: unknown }[] = [];
   #waits: (() => void)[] = [];
   connectUrl: string | null = null;
+  holdConnect = false;
   readonly client = {
     execute: (name: string, input: unknown) => {
       this.calls.push({ name, input });
+      if (name === "agent.connect" && this.holdConnect) {
+        return new Promise((resolve) => this.#waits.push(() => resolve({ url: this.connectUrl })));
+      }
       if (name === "agent.connect") return Promise.resolve({ url: this.connectUrl });
       return new Promise<void>((resolve) => this.#waits.push(resolve));
     },
@@ -327,6 +331,20 @@ describe("AgentsStore", () => {
     expect(agents.state.get().error).toMatch(/only the agent's own pages/);
     agents.open("codex", "javascript:alert(1)");
     expect(opened).toHaveLength(2);
+  });
+
+  it("opens no browser for a sign-in the person stopped before its address came", async () => {
+    const core = new AgentCore();
+    const opened: string[] = [];
+    const agents = new AgentsStore(core.client, (url) => opened.push(url) > 0);
+    core.connectUrl = "https://auth.openai.com/oauth/authorize?x=1";
+    core.holdConnect = true;
+    const connecting = agents.connect("codex");
+    void agents.cancelSignIn("codex");
+    core.finish();
+    await connecting;
+    expect(opened).toEqual([]);
+    expect(agents.state.get().signInUrl).toBeNull();
   });
 });
 

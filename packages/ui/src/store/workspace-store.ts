@@ -22,6 +22,7 @@ import { objectUrls } from "../image-urls";
 import type { SlowMoment } from "../slowness";
 import type { RoundSender, SessionHost, ToastInput } from "./asset-session";
 import { AssetSession, messageOf, NEW_COMMENT_OVERLAY } from "./asset-session";
+import { BlenderStore } from "./blender";
 import type { OpenModel } from "./chat";
 import { AgentsStore, ChatSession, chatModelOf, openModelOf } from "./chat";
 import { newChatId } from "./chat-ids";
@@ -242,6 +243,13 @@ export class WorkspaceStore {
   readonly imageUrls: ImageUrls;
   readonly state: Store<WorkspaceState>;
   readonly agents: AgentsStore;
+  /** Blender for the agent, which the first-run setup gets. */
+  readonly blender: BlenderStore;
+  /**
+   * Whether the first-run setup shows in place of the workspace, which then takes no commands from the keyboard or the
+   * app's menu.
+   */
+  setupShowing = false;
   /** The list of chats, which the window reads as it starts so it opens at once. */
   readonly chats: ChatList;
   /** Text typed in each chat's box and not sent yet, by chat, the most recently typed last. */
@@ -313,6 +321,7 @@ export class WorkspaceStore {
     });
     this.#historyView = `${this.state.get().chat.id}:false`;
     this.agents = new AgentsStore(options.client, options.openUrl ?? browserOpen);
+    this.blender = new BlenderStore(options.client);
     this.#visibility = options.visibility ?? documentVisibility;
     this.chats = new ChatList(options.client, {
       setTimer: this.#setTimer,
@@ -366,6 +375,7 @@ export class WorkspaceStore {
         for (const chat of this.#chats.values()) chat.moveModel(model);
       }),
       this.agents.start(),
+      this.blender.start(),
       this.agents.state.subscribe(() => this.#onAgents()),
       this.state.subscribe(() => this.#closeHistoryOnMove()),
       this.state.subscribe(() => this.#updateSeen()),
@@ -866,7 +876,7 @@ export class WorkspaceStore {
    */
   async resync(): Promise<void> {
     await this.loadSettings();
-    await this.agents.load();
+    await Promise.all([this.agents.load(), this.blender.load()]);
     await Promise.all(
       [...this.#sessions.values()].map(async (session) => {
         if (!(await session.refresh())) this.#removeAsset(session.assetId);
@@ -1312,6 +1322,21 @@ export class WorkspaceStore {
     } catch (error) {
       if (this.state.get().settings === optimistic) this.state.patch({ settings: previous });
       this.notify({ message: messageOf(error), kind: "alert" });
+    }
+  }
+
+  /** Marks the first-run setup done, so the window shows the workspace from now on. */
+  async finishSetup(): Promise<boolean> {
+    const previous = this.state.get().settings;
+    const optimistic = previous ? { ...previous, setupDone: true } : null;
+    if (optimistic) this.state.patch({ settings: optimistic });
+    try {
+      this.state.patch({ settings: await this.client.execute("settings.set", { setupDone: true }) });
+      return true;
+    } catch (error) {
+      if (optimistic && this.state.get().settings === optimistic) this.state.patch({ settings: previous });
+      this.notify({ message: messageOf(error), kind: "alert" });
+      return false;
     }
   }
 

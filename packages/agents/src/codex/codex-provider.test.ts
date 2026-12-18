@@ -318,7 +318,7 @@ describe("CodexProvider", () => {
 
   it("downloads Codex when it is missing, reports the progress, then starts the copy it got", async () => {
     let installed = false;
-    let report: (fraction: number | null) => void = () => undefined;
+    let report: (fraction: number | null, bytes?: number) => void = () => undefined;
     let finish: () => void = () => undefined;
     const { provider, statuses, next } = setup({
       start: async () => {
@@ -341,10 +341,11 @@ describe("CodexProvider", () => {
     await settle();
     expect(provider.status).toMatchObject({ state: "installing", progress: null, problem: null });
     const checked = provider.check();
-    report(0.4);
-    expect(provider.status.progress).toBe(0.4);
+    report(0.4, 156_572_468);
+    expect(provider.status).toMatchObject({ progress: 0.4, downloadBytes: 156_572_468 });
     finish();
     expect(await installing).toMatchObject({ state: "ready", progress: null, version: "0.177.4" });
+    expect(provider.status.downloadBytes).toBeUndefined();
     expect((await checked).state).toBe("ready");
     expect(statuses.map((status) => status.state)).toContain("installing");
   });
@@ -407,6 +408,50 @@ describe("CodexProvider", () => {
     provider.dispose();
     expect(aborted).toBe(true);
     expect(await installing).toBeInstanceOf(AgentProblemError);
+  });
+
+  it("goes back to where it stood without a problem when the person stops the download", async () => {
+    const { provider } = setup({
+      start: () => Promise.reject(new AgentStartError("missing", "Arcue couldn't find Codex on this computer.")),
+      install: ({ signal }) =>
+        new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new AgentInstallError("network", "The download stopped.")));
+        }),
+    });
+    await provider.check();
+    const installing = provider.install();
+    await settle();
+    expect(provider.status.state).toBe("installing");
+    provider.cancelInstall();
+    expect(await installing).toMatchObject({ state: "missing", progress: null, problem: null });
+    provider.cancelInstall();
+    const again = provider.install();
+    await settle();
+    expect(provider.status.state).toBe("installing");
+    provider.dispose();
+    await expect(again).rejects.toBeInstanceOf(AgentProblemError);
+  });
+
+  it("downloads nothing when the person stops it while Codex is still starting", async () => {
+    let fail = () => {};
+    let downloads = 0;
+    const { provider } = setup({
+      start: () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new AgentStartError("missing", "Arcue couldn't find Codex on this computer."));
+        }),
+      install: async () => {
+        downloads += 1;
+      },
+    });
+    const checking = provider.check();
+    const installing = provider.install();
+    await settle();
+    provider.cancelInstall();
+    fail();
+    await checking;
+    expect(await installing).toMatchObject({ state: "missing", progress: null });
+    expect(downloads).toBe(0);
   });
 
   it("reports a missing Codex without throwing from check", async () => {

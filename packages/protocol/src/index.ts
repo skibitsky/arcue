@@ -66,6 +66,8 @@ export {
 } from "./assets";
 export type { Author } from "./author";
 export { authorSchema } from "./author";
+export type { BlenderDownload, BlenderInstallInfo, BlenderSetup } from "./blender";
+export { blenderDownloadSchema, blenderInstallSchema, blenderSetupSchema } from "./blender";
 export type {
   AcceptedBridge,
   BridgeInfo,
